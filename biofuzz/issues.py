@@ -408,6 +408,12 @@ def file_issues(report: dict, api: Api, run_url: str = "", dry_run: bool = False
             done["suppressed"].append((sig, f["suppressed"].get("link", "")))
             log(f"suppressed: {sig} ({f['suppressed'].get('reason', '')})")
             continue
+        if f.get("kind") == "crash" and re.match(r"\w+ in harnesses/", f.get("signature", "")):
+            # No frame of the project is on the stack: the harness itself tripped. That is a
+            # problem to fix in bio-fuzz, shown in the job summary, not an issue about the project.
+            done.setdefault("harness", []).append((sig, ""))
+            log(f"harness problem, not filed: {sig}")
+            continue
         issue = existing.get(sig)
         if issue is None:
             log(f"open [{f.get('priority')}]: {title(project, f)}")

@@ -179,3 +179,10 @@ def test_readiness_block_is_replaced_and_regression_raises_priority_once():
     # a known finding keeps the block when its hit count is updated
     file_issues(_report(kind="crash", priority="mid", signature="ValueError in monai/x.py:f: bad"), gh, log=quiet)
     assert "- again" in gh.issues[0]["body"]
+
+
+def test_a_crash_inside_the_harness_itself_is_not_filed():
+    gh = FakeGitHub()
+    done = file_issues(_report(kind="crash", priority="mid", signature="TypeError in harnesses/fuzz_x.py:_check: bad"),
+                       gh, log=quiet)
+    assert not gh.issues and len(done["harness"]) == 1
