@@ -1,0 +1,45 @@
+# Adding a project
+
+1. `projects/<name>/project.yaml`:
+
+   ```yaml
+   name: mylib
+   display_name: MyLib
+   description: One line about the project.
+   repo: https://github.com/org/mylib
+   branch: main
+   packages: [mylib]            # instrumented and measured for coverage
+   install:
+     - pip install "mylib @ git+https://github.com/org/mylib@{commit}"
+   targets:                     # optional per-target settings
+     slow_target: {timeout: 120, max_seconds: 12600, workers: 2, plateau_seconds: 0, dict: smiles, regression: false}
+   known_issues: []             # optional: findings tracked elsewhere
+   ```
+
+2. One executable `projects/<name>/harnesses/fuzz_<target>.py` per target:
+
+   ```python
+   #!/usr/bin/env python3
+   from biofuzz import harness
+
+   with harness.instrumented_imports("mylib"):
+       import mylib
+
+   def test_one_input(data: bytes) -> None:
+       p = harness.Params(data)
+       mode = p.pick(["fast", "exact"])
+       x = p.floats(p.int(1, 64), -1e3, 1e3)
+       harness.note("mode", mode)                                  # shown in issues
+       harness.code(f"mylib.f(x, mode={mode!r})", imports=["import mylib"])  # standalone reproducer
+       got, want = mylib.f(x, mode=mode), reference_f(x)
+       harness.check(abs(got - want) < 1e-9, f"f(mode={mode!r}) disagrees with the reference",
+                     check="f matches reference", expected=want, got=got,
+                     why="Every caller of f gets the wrong number.")
+
+   if __name__ == "__main__":
+       harness.run(test_one_input)
+   ```
+
+3. Optional seeds in `projects/<name>/seeds/<target>/`.
+
+The workflows pick up new projects and targets automatically.

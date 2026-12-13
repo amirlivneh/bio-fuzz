@@ -1,0 +1,19 @@
+# Continuous fuzzing
+
+[`.github/workflows/fuzz.yml`](../.github/workflows/fuzz.yml) runs every 6 hours on GitHub-hosted
+runners (free for public repositories), one job per (project, target), each fuzzing for 2 hours
+by default (with more than 20 targets, the jobs run in two waves on the 20 free runners, which still
+fits in the 6-hour interval). Runs never overlap, so fuzzing is effectively nonstop. Each job installs the project at
+the latest commit of its default branch, restores the target's corpus from the **Actions cache**
+(the corpus is never committed), re-checks open issues, fuzzes, minimizes the corpus and the failing inputs, files issues,
+saves the corpus under a new cache key and prunes older ones. A manual run can pick a project and
+the fuzzing time.
+
+The `dashboard` job ([dashboard.yml](../.github/workflows/dashboard.yml)) then appends the run to
+`history.json` and rebuilds the [dashboard](https://amirlivneh.github.io/bio-fuzz/), including
+line-by-line coverage reports per target, and deploys it with GitHub Pages (Settings → Pages →
+Source: GitHub Actions). The dashboard's state is kept in the Actions cache, never committed. Run
+the `dashboard` workflow by hand to republish without fuzzing.
+
+[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs the unit tests and a 30-second smoke
+fuzz of every target on each pull request.

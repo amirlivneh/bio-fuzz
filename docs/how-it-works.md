@@ -1,0 +1,99 @@
+# How it works
+
+Each harness is an [Atheris](https://github.com/google/atheris) (libFuzzer for Python) target. The
+project under test is instrumented, so libFuzzer's coverage feedback guides the search. Harnesses
+decode **everything** from the fuzzer input with `biofuzz.harness.Params`: which API, its mode
+and flags, sizes, numeric parameters, and the data. That way coverage steers the settings as well
+as the data, which reaches code that fixed-setting fuzzing never touches.
+
+Failures come in two kinds:
+
+* **wrong result** (a failed check: the code ran but returned the wrong answer), priority **high**
+  by default;
+* **crash** (an uncaught exception on a valid input), **native crash**, **hang** or **out of
+  memory**, priority **mid** or **low**.
+
+Priority follows the evidence, not only the kind: an exception that the project raises on purpose
+with a message (a *validation error*) is not filed at all; a wrong result that
+needs unusual settings starts lower than one at default settings; and a finding that also fails on
+the latest release is raised one step by the readiness pass below.
+
+## Getting more out of each hour
+
+* Each job runs one libFuzzer worker per CPU on a shared corpus (`--workers`, or `workers:` per
+  target) and stops early once no input has reached new code for 30 minutes (`plateau_seconds:`).
+* The harness's own branches are instrumented too, and `harness.feature(...)` and
+  `harness.profile(name, values)` turn decisions that coverage cannot see (which memory layout,
+  whether a value was NaN, zero, tiny or huge) into coverage, so libFuzzer keeps such inputs.
+* A target can have a libFuzzer dictionary in `dicts/<target>.dict` (SMILES atoms and bonds,
+  reaction arrows).
+* Coverage is reported two ways: all lines executed, and **lines reached by fuzzing**, which leaves
+  out the lines that run just by importing the package. The dashboard lists the files with the most
+  unreached lines, which is where the next harness should go.
+* Before an issue is filed, the failing input is shrunk (`--minimize`), preferring inputs with
+  every setting at its default (`harness.setting(name, value, default)`).
+
+## Known bugs never block fuzzing
+
+* Python exceptions and failed checks are caught inside the harness, recorded once per
+  **signature** (the check, or the exception type, the innermost function in the project and the
+  message with its numbers blanked out; no line numbers, so a bug keeps its signature as upstream
+  code moves, but a new crash in a function with a known crash gets its own issue), and fuzzing
+  continues.
+* Hangs, out-of-memory and native crashes end the libFuzzer process. The runner replays the input
+  to find where it hangs or crashes (Python stack via `faulthandler`), records it, removes it from
+  the corpus so it cannot crash the next start, and restarts fuzzing for the time left.
+* A finding that already has an open issue only updates that issue. Jobs fail only when a harness
+  itself is broken, never because of findings.
+* A known bug that hides deeper code can be switched off in its harness (for example, chemprop's
+  `FUZZ_FAIL_ON_*` variables), and a bug tracked elsewhere (such as a dependency's) can be listed
+  under `known_issues` in `project.yaml`: it is still reported in the run, but no issue is filed.
+
+## Issues
+
+Each new finding opens one issue in this repository (never upstream), labelled `fuzz-finding`,
+`project: <name>` and `priority: high|mid|low`. Issues are written to be read by a person:
+
+* a title that says what is wrong in plain words;
+* **What goes wrong**, and **Why it matters**;
+* expected vs got;
+* the input, described (for example the transforms, image shape and affine, or the SMILES and flags);
+* a **standalone reproducer** script that needs only the project, plus a one-line replay of the raw
+  fuzzer input;
+* environment, traceback and fuzzer details in collapsed sections.
+
+Later runs keep each issue current: a known finding updates "Last seen" and the hit count; an issue
+closed as *completed* is reopened if the bug comes back; *not planned* stops tracking. Before
+fuzzing, every run also replays the saved input of each open issue at the new upstream commit, and
+labels issues whose input stopped failing `no-longer-reproduces` (with one comment), so fixes are
+easy to spot. The same replay moves an issue to a finer signature when the signature format gains
+detail (e.g. the message class), so the bug is not filed twice. The priority label is set once, so a priority changed by hand is kept.
+
+What is **not** filed: an out-of-memory or hang that does not reproduce when its input is replayed
+alone (counted in the job summary), an error that the project raises itself with a message
+(it most likely rejects the input on purpose; listed in the job log), and a crash with no frame of the project on the stack (a
+problem in the harness, also listed in the summary).
+
+## Is it worth reporting upstream?
+
+After fuzzing, the `readiness` job answers the questions a maintainer asks first, and writes the
+answers into an **Upstream status** block at the top of each open issue:
+
+* **Does it affect a release?** The saved input is replayed on the last three release tags
+  (label `affects-release`).
+* **Is it a regression?** If an older release passes, the issue names the range of releases in
+  which it broke (label `regression`).
+* **Is it already known?** Open and closed upstream issues and pull requests that mention the
+  failing function or message are linked.
+* **Did behavior change silently?** The whole corpus is run on the latest release and on the
+  development branch, and every checked output is compared; a difference opens a `behavior-change`
+  issue (set `regression: false` on a target to skip it).
+
+New issues start as `triage: needs-triage`; move them by hand to `triage: confirmed`,
+`upstream-candidate`, `reported-upstream` or `fixed-upstream`. Other labels: `default-settings`,
+`validation-error`, `upstream-pr`.
+
+[`upstream-prs.yml`](../.github/workflows/upstream-prs.yml) fuzzes open upstream pull requests that
+touch the package once a day, with the saved corpora, and files only findings that are new compared
+with the tracker (label `upstream-pr`), so a bug can be reported while the pull request is still
+open. The pull request's code runs in a job without write access.
