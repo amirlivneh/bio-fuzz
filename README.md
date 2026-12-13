@@ -18,6 +18,9 @@ parameters** of each API together with its data.
 |---|---|---|
 | [`chemprop`](projects/chemprop) | [chemprop/chemprop](https://github.com/chemprop/chemprop) `main` | `molgraph`, `reaction`, `mol_featurizers`, `data_pipeline`, `metrics`, `model`, `train_config` |
 | [`monai`](projects/monai) | [Project-MONAI/MONAI](https://github.com/Project-MONAI/MONAI) `dev` | `spatial`, `intensity`, `metrics`, `losses`, `sliding_window`, `networks` |
+| [`deepchem`](projects/deepchem) | [deepchem/deepchem](https://github.com/deepchem/deepchem) `master` | `metrics`, `transformers`, `splitters`, `featurizers` |
+| [`boltz`](projects/boltz) | [jwohlwend/boltz](https://github.com/jwohlwend/boltz) `main` | `alignment`, `lddt`, `a3m` |
+| [`biomni`](projects/biomni) | [snap-stanford/Biomni](https://github.com/snap-stanford/Biomni) `main` | `restriction`, `pcr`, `orfs`, `primers` |
 
 ### What the harnesses check
 
@@ -43,6 +46,32 @@ parameters** of each API together with its data.
 | `losses` | DiceLoss vs its documented formula; Tversky(0.5, 0.5) equals Dice; reductions consistent; finite gradients; perfect prediction scores zero |
 | `sliding_window` | patch-wise inference equals whole-image inference for voxel-wise predictors, over patch size, overlap, blending, padding, batching, buffering and output form (tensor, tuple, dict, upsampled) |
 | `networks` | UNet, BasicUNet, AttentionUnet, SegResNet, DynUNet, DenseNet121 over architecture settings: output shape, finite output, batch invariance in eval mode, determinism, state_dict round trip |
+
+**DeepChem**:
+
+| Target | Oracles |
+|---|---|
+| `metrics` | `dc.metrics.Metric` over every classification and regression score, multitask, thresholds and label formats vs scikit-learn/SciPy (differential); class labels vs one-hot give the same score; concordance index vs brute force; BEDROC independent of sample order |
+| `transformers` | Normalization, MinMax, Log, Clipping, Power and Balancing transformers: `untransform` undoes `transform`; outputs have their documented properties (mean 0/std 1, range [0, 1], clipped, powers); balanced class weights; input dataset not modified |
+| `splitters` | Random, index, stratified, group, scaffold, molecular-weight, MaxMin, Butina and fingerprint splitters over fractions and seeds: train/valid/test disjoint and covering, requested sizes, groups and scaffolds kept together, same seed same split, k-fold partitions |
+| `featurizers` | Circular (Morgan) fingerprints, MACCS keys, RDKit descriptors and graph-convolution features over their settings: the same molecule written as different SMILES or as a Mol object gets the same features; fingerprints match RDKit (differential); one node per atom and two edges per bond |
+
+**Boltz**:
+
+| Target | Oracles |
+|---|---|
+| `alignment` | weighted rigid (Kabsch) alignment of Boltz-1 and Boltz-2 on random, planar, collinear, tiny and huge point clouds with weights and masks: rigid, no reflection, optimal vs a float64 NumPy Kabsch (differential), exact recovery of a rotation, v1 equals v2, batch independence; weighted RMSD vs NumPy |
+| `lddt` | lDDT (global and per atom) vs its definition; perfect and rigidly moved predictions score 1; range [0, 1]; atom renumbering invariance; v1 equals v2 |
+| `a3m` | A3M (plain and gzip) and CSV MSA parsers vs a reference parser over gaps, insertions, duplicates, rare residues, comments, taxonomy and `max_seqs`; CSV equals A3M |
+
+**Biomni** (the deterministic molecular-biology tools the agent calls):
+
+| Target | Oracles |
+|---|---|
+| `restriction` | `digest_sequence` fragments vs Biopython's digestion (differential) over enzymes (including type IIS), planted sites and linear/circular topology; fragment coordinates; `find_restriction_sites` positions are 0-based as documented |
+| `pcr` | `align_sequences` vs brute-force primer matching with one mismatch; every `pcr_simple` product starts with the forward primer and ends with the reverse primer's complement; the planted amplicon is found |
+| `orfs` | `annotate_open_reading_frames` vs a brute-force ORF scan on both strands; every ORF is ATG..stop with correct coordinates, frame and translation; `filter_subsets` drops only what the docstring says |
+| `primers` | `design_primer` returns a primer inside the window that meets the GC/Tm limits; same answer for lowercase sequences; `find_sequence_mutations` vs its definition |
 
 ## How it works
 
@@ -95,8 +124,9 @@ easy to spot. The priority label is set once, so a priority changed by hand is k
 ## Continuous fuzzing
 
 [`.github/workflows/fuzz.yml`](.github/workflows/fuzz.yml) runs every 6 hours on GitHub-hosted
-runners (free for public repositories), one job per (project, target), each fuzzing for 4.5 hours
-by default. Runs never overlap, so fuzzing is effectively nonstop. Each job installs the project at
+runners (free for public repositories), one job per (project, target), each fuzzing for 2 hours
+by default (with more than 20 targets, the jobs run in two waves on the 20 free runners, which still
+fits in the 6-hour interval). Runs never overlap, so fuzzing is effectively nonstop. Each job installs the project at
 the latest commit of its default branch, restores the target's corpus from the **Actions cache**
 (the corpus is never committed), re-checks open issues, fuzzes, minimizes the corpus, files issues,
 saves the corpus under a new cache key and prunes older ones. A manual run can pick a project and

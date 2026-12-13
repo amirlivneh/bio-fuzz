@@ -20,8 +20,8 @@ on:
   workflow_dispatch:
     inputs:
       seconds_per_target:
-        description: Fuzzing time per target, in seconds (default 16200 = 4.5 h)
-        default: "16200"
+        description: Fuzzing time per target, in seconds (default 7200 = 2 h, so all targets fit in two waves of 20 runners within the 6 h cron interval)
+        default: "7200"
       project:
         description: Only this project (empty = all)
         default: ""
@@ -69,7 +69,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     env:
-      SECONDS_PER_TARGET: ${{ inputs.seconds_per_target || '16200' }}
+      SECONDS_PER_TARGET: ${{ inputs.seconds_per_target || '7200' }}
       CACHE_PREFIX: corpus-${{ matrix.project }}-${{ matrix.target }}-
       FILE_ISSUES: ${{ github.event_name == 'schedule' || inputs.file_issues }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

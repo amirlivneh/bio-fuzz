@@ -1,0 +1,10 @@
+name: deepchem
+display_name: DeepChem
+description: Deep learning toolkit for drug discovery, materials science, quantum chemistry and biology.
+repo: https://github.com/deepchem/deepchem
+branch: master
+packages: [deepchem]
+install:
+  - pip install "numpy<2" "deepchem @ git+https://github.com/deepchem/deepchem@{commit}" scikit-learn scipy
+targets: {}
+known_issues: []

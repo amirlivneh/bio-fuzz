@@ -28,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        project: [chemprop, monai]
+        project: [chemprop, monai, deepchem, boltz, biomni]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

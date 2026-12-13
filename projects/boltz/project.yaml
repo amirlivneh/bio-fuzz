@@ -1,0 +1,10 @@
+name: boltz
+display_name: Boltz
+description: Open biomolecular structure and binding-affinity prediction model.
+repo: https://github.com/jwohlwend/boltz
+branch: main
+packages: [boltz]
+install:
+  - pip install "boltz @ git+https://github.com/jwohlwend/boltz@{commit}"
+targets: {}
+known_issues: []

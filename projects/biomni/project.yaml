@@ -1,0 +1,10 @@
+name: biomni
+display_name: Biomni
+description: General-purpose biomedical AI agent; bio-fuzz checks its deterministic molecular-biology tools.
+repo: https://github.com/snap-stanford/Biomni
+branch: main
+packages: [biomni]
+install:
+  - pip install "biomni @ git+https://github.com/snap-stanford/Biomni@{commit}" biopython pandas requests beautifulsoup4 tqdm
+targets: {}
+known_issues: []

@@ -235,7 +235,8 @@ def classify(exc: BaseException) -> tuple[str, str, str]:
     name = type(exc).__name__
     if isinstance(exc, WrongResult):
         return "wrong-result", f"wrong result: {exc.check}", exc.priority
-    if isinstance(exc, AssertionError):
+    if isinstance(exc, AssertionError) and not (frames and _is_target_frame(frames[-1].filename)):
+        # A bare assert in the harness is a failed check; an assert inside the target is a crash.
         harness_frames = [f for f in frames if _is_harness_frame(f.filename)]
         f = (harness_frames or frames)[-1]
         line = (f.line or "").strip()
@@ -437,6 +438,16 @@ def _reproduce(test_one_input: Callable[[bytes], None], path: str, as_json: bool
 
 def run(test_one_input: Callable[[bytes], None], about: str | None = None) -> None:
     """Entry point for a harness. See the module docstring for the modes."""
+    if not REPLAY and "--reproduce" not in sys.argv and "--finding" not in sys.argv:
+        # Also give libFuzzer coverage of the harness's own decisions (which API, mode, shape), so
+        # inputs that pick new settings are kept in the corpus even when the target code they reach
+        # has few branches (e.g. vectorized numerics).
+        try:
+            import atheris
+
+            test_one_input = atheris.instrument_func(test_one_input)
+        except Exception:  # noqa: BLE001 - instrumentation is an optimization only
+            pass
     test_one_input = _wrap(test_one_input)
     if "--reproduce" in sys.argv:
         _reproduce(test_one_input, _arg_after("--reproduce"), as_json=False)
