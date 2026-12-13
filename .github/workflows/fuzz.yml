@@ -5,7 +5,7 @@
 #   4. fuzz for a fixed time, keeping going past every failure, then minimize the corpus;
 #   5. open, update or reopen one GitHub issue per finding signature (with a priority label);
 #   6. save the grown corpus under a new cache key and prune older ones;
-# then append the run to the dashboard on the gh-pages branch.
+# then append the run to the dashboard and publish it with GitHub Pages (dashboard.yml).
 #
 # Runs never overlap (concurrency group below). A run takes about 5 hours, so with the 6-hour
 # schedule a new run starts shortly after the previous one ends and fuzzing is effectively
@@ -169,44 +169,10 @@ jobs:
     name: Update dashboard
     needs: fuzz
     if: always() && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    uses: ./.github/workflows/dashboard.yml
     permissions:
-      contents: write  # push to gh-pages
+      contents: read
       issues: read
-    concurrency:
-      group: dashboard
-      cancel-in-progress: false
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: pip install pyyaml
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: fuzz-*
-          path: artifacts
-      - name: Check out gh-pages (created on the first run)
-        run: |
-          if git ls-remote --exit-code --heads origin gh-pages >/dev/null; then
-            git fetch --depth 1 origin gh-pages
-            git worktree add site FETCH_HEAD
-            git -C site checkout -B gh-pages
-          else
-            git worktree add --orphan -b gh-pages site
-          fi
-      - name: Append this run and rebuild
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          python dashboard/build.py --artifacts artifacts --site site --repo "${{ github.repository }}"
-          cat dashboard-summary.md >> "$GITHUB_STEP_SUMMARY"
-          echo "Dashboard: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/" >> "$GITHUB_STEP_SUMMARY"
-      - name: Publish
-        working-directory: site
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
-          git commit -q -m "Dashboard: run ${{ github.run_id }}" || exit 0
-          git push origin gh-pages
+      actions: write
+      pages: write
+      id-token: write

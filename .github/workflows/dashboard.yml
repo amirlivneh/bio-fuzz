@@ -1,0 +1,98 @@
+# Rebuild the coverage dashboard and publish it with GitHub Pages (Source: "GitHub Actions").
+#
+# Called by continuous-fuzzing after every run, where it adds that run's fuzz-* artifacts to the
+# history. Run it by hand (Actions → dashboard → Run workflow) to republish without fuzzing, for
+# example after changing dashboard/index.html.
+#
+# The previous site (history.json and per-target coverage reports) is the dashboard's only state.
+# It is carried between runs in the Actions cache; nothing is committed. If the cache is gone, the
+# old gh-pages branch is used once as a seed, otherwise the history starts empty.
+
+name: dashboard
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read    # open issues shown on the dashboard
+      actions: write  # prune older dashboard caches
+    concurrency:
+      group: dashboard
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pyyaml
+      - name: Download this run's fuzzing results (none when run by hand)
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: fuzz-*
+          path: artifacts
+      - name: Restore the previous site
+        id: restore
+        uses: actions/cache/restore@v4
+        with:
+          path: site
+          key: dashboard-site-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: dashboard-site-
+      - name: Seed from the old gh-pages branch (cache miss only)
+        if: steps.restore.outputs.cache-matched-key == ''
+        run: |
+          mkdir -p site
+          if git ls-remote --exit-code --heads origin gh-pages >/dev/null; then
+            git fetch --depth 1 origin gh-pages
+            git archive FETCH_HEAD | tar -x -C site
+          fi
+      - name: Append this run and rebuild
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p artifacts
+          python dashboard/build.py --artifacts artifacts --site site --repo "${{ github.repository }}"
+          cat dashboard-summary.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Save the site for the next run
+        uses: actions/cache/save@v4
+        with:
+          path: site
+          key: dashboard-site-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Prune older dashboard caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          keep="dashboard-site-${{ github.run_id }}-${{ github.run_attempt }}"
+          gh api "repos/${{ github.repository }}/actions/caches?key=dashboard-site-&per_page=100" \
+            --jq '.actions_caches[] | select(.key != "'"$keep"'") | .id' |
+            while read -r id; do gh api -X DELETE "repos/${{ github.repository }}/actions/caches/$id" || true; done
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
+      - run: |
+          echo "Dashboard: ${{ steps.deployment.outputs.page_url }}" >> "$GITHUB_STEP_SUMMARY"

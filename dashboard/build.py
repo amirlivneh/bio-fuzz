@@ -4,7 +4,7 @@
     python dashboard/build.py --artifacts artifacts --site site [--repo OWNER/NAME]
 
 ``--artifacts`` holds the ``fuzz-<project>-<target>`` artifacts of the fuzz workflow, each with
-``stats.json``, ``coverage.json`` and ``coverage-html/``. ``--site`` is the gh-pages checkout;
+``stats.json``, ``coverage.json`` and ``coverage-html/``. ``--site`` is the previous site (restored from the Actions cache);
 ``history.json`` there is the dashboard's only state. With ``--repo`` (and ``GITHUB_TOKEN``), the
 open fuzz-finding issues are listed on the page with their priority.
 

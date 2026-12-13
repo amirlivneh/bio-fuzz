@@ -140,9 +140,11 @@ the latest commit of its default branch, restores the target's corpus from the *
 saves the corpus under a new cache key and prunes older ones. A manual run can pick a project and
 the fuzzing time.
 
-The `dashboard` job then appends the run to `history.json` on the `gh-pages` branch and rebuilds
-the [dashboard](https://amirlivneh.github.io/bio-fuzz/), including line-by-line coverage reports
-per target. Serve it with GitHub Pages: Settings → Pages → Deploy from a branch → `gh-pages` / root.
+The `dashboard` job ([dashboard.yml](.github/workflows/dashboard.yml)) then appends the run to
+`history.json` and rebuilds the [dashboard](https://amirlivneh.github.io/bio-fuzz/), including
+line-by-line coverage reports per target, and deploys it with GitHub Pages (Settings → Pages →
+Source: GitHub Actions). The dashboard's state is kept in the Actions cache, never committed. Run
+the `dashboard` workflow by hand to republish without fuzzing.
 
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs the unit tests and a 30-second smoke
 fuzz of every target on each pull request.
