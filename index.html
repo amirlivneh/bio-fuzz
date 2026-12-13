@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>bio-fuzz dashboard</title>
+<style>
+.viz-root {
+  color-scheme: light;
+  --surface-0: #f7f7f7; --surface-1: #ffffff; --border: #e3e3e3; --grid: #ececec;
+  --text-primary: #191919; --text-secondary: #666666;
+  --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --s5: #ee7fac; --s6: #008a17; --s7: #6a4ce2; --s8: #ec4647;
+  --critical: #c62828; --good: #1b7f3b;
+}
+@media (prefers-color-scheme: dark) {
+  .viz-root {
+    color-scheme: dark;
+    --surface-0: #111111; --surface-1: #191919; --border: #2e2e2e; --grid: #262626;
+    --text-primary: #efefef; --text-secondary: #9c9c9c;
+    --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef; --s8: #eb6263;
+    --critical: #ef6b6b; --good: #4cc26f;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.viz-root { background: var(--surface-0); color: var(--text-primary); min-height: 100vh; padding: 24px; }
+main { max-width: 1200px; margin: 0 auto; }
+h1 { font-size: 22px; margin: 0 0 4px; }
+h2 { font-size: 15px; margin: 0 0 2px; }
+.sub { color: var(--text-secondary); margin: 0 0 20px; }
+a { color: var(--s1); }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.tile, .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
+.tile .label { color: var(--text-secondary); font-size: 12px; }
+.tile .value { font-size: 28px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.tile .delta { font-size: 12px; color: var(--text-secondary); }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(520px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.card .desc { color: var(--text-secondary); font-size: 12px; margin: 0 0 8px; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--text-secondary); margin-bottom: 4px; }
+.legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; background: var(--c); }
+.chart { position: relative; }
+.chart svg { display: block; width: 100%; height: 240px; overflow: visible; }
+.chart text { fill: var(--text-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
+.tip { position: absolute; pointer-events: none; background: var(--surface-1); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 12px; box-shadow: 0 4px 14px rgba(0,0,0,.12); white-space: nowrap; display: none; z-index: 2; }
+.tip .row { display: flex; gap: 10px; justify-content: space-between; }
+.tip .row b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.tip .sw { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 5px; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { text-align: right; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+th:first-child, td:first-child { text-align: left; }
+th { color: var(--text-secondary); font-weight: 500; font-size: 12px; }
+.status-bad { color: var(--critical); font-weight: 600; }
+.status-ok { color: var(--good); }
+ul.findings { margin: 6px 0 0; padding-left: 18px; }
+details summary { cursor: pointer; color: var(--text-secondary); }
+.prio { display: inline-block; min-width: 38px; text-align: center; border-radius: 10px; padding: 0 6px; font-size: 11px; font-weight: 600; border: 1px solid var(--border); }
+.prio-high { color: var(--critical); } .prio-mid { color: var(--s4); } .prio-low { color: var(--text-secondary); }
+section.project { margin: 28px 0 8px; }
+section.project > h2 { font-size: 18px; margin-bottom: 2px; }
+td.l, th.l { text-align: left; }
+.empty { color: var(--text-secondary); padding: 40px 0; text-align: center; }
+</style>
+</head>
+<body>
+<div class="viz-root">
+<main>
+  <h1>bio-fuzz dashboard</h1>
+  <p class="sub">Continuous, coverage-guided fuzzing (Atheris/libFuzzer) of open-source life-science software, run every 6 hours by GitHub Actions in <a href="https://github.com/amirlivneh/bio-fuzz">bio-fuzz</a>. The corpus is kept in the Actions cache, so every run starts where the last one stopped.</p>
+  <div id="app"><p class="empty">Loading…</p></div>
+</main>
+</div>
+<script>
+const SERIES_VARS = ["--s1", "--s2", "--s3", "--s4", "--s5", "--s6", "--s7", "--s8"];
+const css = (v) => getComputedStyle(document.querySelector(".viz-root")).getPropertyValue(v).trim();
+const fmtInt = (n) => n == null ? "–" : Math.round(n).toLocaleString();
+const fmtPct = (n) => n == null ? "–" : n.toFixed(1) + "%";
+const fmtDate = (d) => d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+const fmtDateTime = (d) => d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+
+function niceTicks(lo, hi, n = 4) {
+  if (lo === hi) { hi = lo + 1; }
+  const step0 = (hi - lo) / n, mag = 10 ** Math.floor(Math.log10(step0));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= step0);
+  const t = [], end = Math.ceil(hi / step - 1e-9) * step;
+  for (let v = Math.floor(lo / step + 1e-9) * step; v <= end + step * 1e-9; v += step) t.push(+v.toFixed(10));
+  return t;
+}
+
+// series: [{name, colorVar, points: [{x: Date, y: number}]}]
+function lineChart(el, series, yFmt, opts = {}) {
+  const W = Math.max(320, Math.round(el.clientWidth || 560)), H = 240, m = { l: 52, r: 16, t: 10, b: 26 };
+  const all = series.flatMap((s) => s.points);
+  if (!all.length) { el.innerHTML = '<p class="empty">No data yet</p>'; return; }
+  const xs = all.map((p) => +p.x), ys = all.map((p) => p.y);
+  let x0 = Math.min(...xs), x1 = Math.max(...xs); if (x0 === x1) { x0 -= 864e5; x1 += 864e5; }
+  let yLo = opts.zero ? 0 : Math.min(...ys), yHi = Math.max(...ys);
+  const ticks = niceTicks(yLo, yHi); yLo = ticks[0]; yHi = ticks[ticks.length - 1];
+  const sx = (x) => m.l + (x - x0) / (x1 - x0) * (W - m.l - m.r);
+  const sy = (y) => H - m.b - (y - yLo) / (yHi - yLo || 1) * (H - m.t - m.b);
+  let svg = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(opts.label || "")}">`;
+  for (const t of ticks) svg += `<line x1="${m.l}" x2="${W - m.r}" y1="${sy(t)}" y2="${sy(t)}" stroke="${css("--grid")}" stroke-width="1"/><text x="${m.l - 8}" y="${sy(t) + 4}" text-anchor="end">${yFmt(t)}</text>`;
+  const nx = Math.min(6, new Set(xs).size);
+  for (let i = 0; i < nx; i++) { const x = x0 + (x1 - x0) * (nx === 1 ? 0.5 : i / (nx - 1)); svg += `<text x="${sx(x)}" y="${H - 6}" text-anchor="middle">${fmtDate(new Date(x))}</text>`; }
+  for (const s of series) {
+    const c = css(s.colorVar), pts = s.points;
+    if (!pts.length) continue;
+    svg += `<path d="${pts.map((p, i) => (i ? "L" : "M") + sx(+p.x).toFixed(1) + "," + sy(p.y).toFixed(1)).join("")}" fill="none" stroke="${c}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>`;
+    if (pts.length <= 40) for (const p of pts) svg += `<circle cx="${sx(+p.x)}" cy="${sy(p.y)}" r="3" fill="${c}" stroke="${css("--surface-1")}" stroke-width="2" vector-effect="non-scaling-stroke"/>`;
+  }
+  svg += `<line class="xh" y1="${m.t}" y2="${H - m.b}" stroke="${css("--text-secondary")}" stroke-width="1" stroke-dasharray="3 3" visibility="hidden" vector-effect="non-scaling-stroke"/>`;
+  svg += `<rect x="${m.l}" y="0" width="${W - m.l - m.r}" height="${H}" fill="transparent"/></svg><div class="tip"></div>`;
+  el.innerHTML = svg;
+  const svgEl = el.querySelector("svg"), tip = el.querySelector(".tip"), xh = el.querySelector(".xh");
+  const times = [...new Set(xs)].sort((a, b) => a - b);
+  svgEl.addEventListener("pointermove", (ev) => {
+    const r = svgEl.getBoundingClientRect(), vx = (ev.clientX - r.left) / r.width * W;
+    const t = times.reduce((best, x) => Math.abs(sx(x) - vx) < Math.abs(sx(best) - vx) ? x : best, times[0]);
+    xh.setAttribute("x1", sx(t)); xh.setAttribute("x2", sx(t)); xh.setAttribute("visibility", "visible");
+    const rows = series.map((s) => [s, s.points.find((p) => +p.x === t)]).filter(([, p]) => p).sort((a, b) => b[1].y - a[1].y);
+    tip.innerHTML = `<div style="margin-bottom:4px;color:${css("--text-secondary")}">${fmtDateTime(new Date(t))}</div>` +
+      rows.map(([s, p]) => `<div class="row"><span><span class="sw" style="background:${css(s.colorVar)}"></span>${esc(s.name)}</span><b>${yFmt(p.y)}</b></div>`).join("");
+    tip.style.display = "block";
+    const px = sx(t) / W * r.width, tw = tip.offsetWidth;
+    tip.style.left = (px + 12 + tw > r.width ? px - tw - 12 : px + 12) + "px";
+    tip.style.top = "8px";
+  });
+  svgEl.addEventListener("pointerleave", () => { tip.style.display = "none"; xh.setAttribute("visibility", "hidden"); });
+}
+
+function card(title, desc, legendSeries) {
+  const legend = legendSeries && legendSeries.length > 1
+    ? `<div class="legend">${legendSeries.map((s) => `<span style="--c:var(${s.colorVar})">${esc(s.name)}</span>`).join("")}</div>` : "";
+  return `<div class="card"><h2>${title}</h2><p class="desc">${desc}</p>${legend}<div class="chart"></div></div>`;
+}
+
+
+const prio = (p) => p ? `<span class="prio prio-${esc(p)}">${esc(p)}</span>` : "";
+const seriesFor = (names) => names.slice(0, SERIES_VARS.length).map((n, i) => ({ name: n, colorVar: SERIES_VARS[i] }));
+
+async function main() {
+  const app = document.getElementById("app");
+  let history = [], meta = { projects: {}, issues: [] };
+  try { history = await (await fetch("history.json", { cache: "no-store" })).json(); } catch (e) {}
+  try { meta = await (await fetch("meta.json", { cache: "no-store" })).json(); } catch (e) {}
+  if (!history.length) { app.innerHTML = '<p class="empty">No fuzzing runs recorded yet.</p>'; return; }
+  history.forEach((r) => (r.date = new Date(r.time)));
+  history.sort((a, b) => a.date - b.date);
+  const projects = [...new Set(history.flatMap((r) => Object.keys(r.projects)))].sort();
+  const latest = (p) => { for (let i = history.length - 1; i >= 0; i--) if (history[i].projects[p]) return history[i]; };
+  const firstOf = (p) => history.find((r) => r.projects[p] && r.projects[p].overall);
+  const pSeries = seriesFor(projects).map((s) => ({ ...s,
+    points: history.filter((r) => r.projects[s.name] && r.projects[s.name].overall).map((r) => ({ x: r.date, y: r.projects[s.name].overall.line_pct })) }));
+  pSeries.forEach((s) => (s.name = (meta.projects[s.name] || {}).display_name || s.name));
+  const issues = meta.issues || [];
+  const order = { high: 0, mid: 1, low: 2, "": 3 };
+  issues.sort((a, b) => (order[a.priority] ?? 3) - (order[b.priority] ?? 3) || a.project.localeCompare(b.project) || b.number - a.number);
+  const nIssues = (p, pr) => issues.filter((i) => i.project === p && (!pr || i.priority === pr)).length;
+
+  const tiles = projects.map((p) => {
+    const r = latest(p), d = r.projects[p], f = firstOf(p), name = d.display_name || p;
+    const o = d.overall || {}, delta = f && f !== r && o.line_pct != null ? o.line_pct - f.projects[p].overall.line_pct : null;
+    const corpus = Object.values(d.targets).reduce((a, s) => a + (s.corpus_files || 0), 0);
+    return `<div class="tile"><div class="label">${esc(name)}: line coverage (${Object.keys(d.targets).length} targets)</div>
+      <div class="value">${fmtPct(o.line_pct)}</div>
+      <div class="delta">${fmtInt(o.lines_covered)} of ${fmtInt(o.lines_total)} lines${delta != null ? ` · ${delta >= 0 ? "+" : ""}${delta.toFixed(1)} pts since ${fmtDate(f.date)}` : ""} · corpus ${fmtInt(corpus)}</div>
+      <div class="delta">Open issues: <b class="prio-high">${nIssues(p, "high")} high</b> · <b class="prio-mid">${nIssues(p, "mid")} mid</b> · ${nIssues(p, "low")} low</div></div>`;
+  }).join("");
+  const totalExecs = history.reduce((a, r) => a + Object.values(r.projects).reduce((b, d) => b + Object.values(d.targets).reduce((c, s) => c + (s.execs || 0), 0), 0), 0);
+  const last = history[history.length - 1];
+
+  let html = `<div class="tiles">${tiles}
+    <div class="tile"><div class="label">Inputs executed, all runs</div><div class="value">${fmtInt(totalExecs)}</div>
+      <div class="delta">${history.length} runs since ${fmtDate(history[0].date)} · ${last.run_url ? `<a href="${esc(last.run_url)}">latest run</a>` : "latest run"} ${fmtDateTime(last.date)}</div></div>
+  </div>
+  <div class="grid">${card("Line coverage by project", "Share of each project's lines reached when every target's corpus is replayed under coverage.py (union over targets). Includes lines run at import time.", pSeries)}</div>`;
+
+  html += `<div class="card" style="margin-bottom:16px"><h2>Open issues</h2><p class="desc">Opened automatically for new findings. Fuzzing keeps running while they are open; known findings only update their issue.${meta.repo ? ` <a href="https://github.com/${esc(meta.repo)}/issues?q=is%3Aissue+is%3Aopen+label%3Afuzz-finding">All on GitHub</a>.` : ""}</p>
+    ${issues.length ? `<table><thead><tr><th class="l">Priority</th><th class="l">Project</th><th class="l">Issue</th><th>Opened</th></tr></thead><tbody>
+    ${issues.map((i) => `<tr><td class="l">${prio(i.priority)}</td><td class="l">${esc((meta.projects[i.project] || {}).display_name || i.project)}</td><td class="l"><a href="${esc(i.url)}">#${i.number}</a> ${esc(i.title.replace(/^\[[^\]]+\]\s*/, ""))}${i.stale ? ' <span class="prio">no longer reproduces?</span>' : ""}</td><td>${i.created ? fmtDate(new Date(i.created)) : ""}</td></tr>`).join("")}
+    </tbody></table>` : '<p class="empty">No open issues.</p>'}</div>`;
+
+  const perProject = [];
+  for (const p of projects) {
+    const r = latest(p), d = r.projects[p], name = d.display_name || p;
+    const targets = [...new Set(history.flatMap((h) => h.projects[p] ? Object.keys(h.projects[p].targets) : []))].sort();
+    const tSeries = (key) => seriesFor(targets).map((s) => ({ ...s,
+      points: history.filter((h) => h.projects[p] && h.projects[p].targets[s.name] && h.projects[p].targets[s.name][key] != null).map((h) => ({ x: h.date, y: h.projects[p].targets[s.name][key] })) }));
+    const lines = tSeries("lines_covered"), corp = tSeries("corpus_files");
+    perProject.push([lines, corp]);
+    const more = targets.length > SERIES_VARS.length ? ` Charts show the first ${SERIES_VARS.length} targets; the table lists all.` : "";
+    html += `<section class="project"><h2>${esc(name)}</h2><p class="sub">${esc(d.description || "")} ${d.repo ? `Fuzzing <a href="${esc(d.repo)}">${esc(d.repo.replace("https://github.com/", ""))}</a>` : ""}${d.commit ? ` at <a href="${esc(d.repo)}/commit/${esc(d.commit)}"><code>${esc(d.commit.slice(0, 10))}</code></a>` : ""}.${more}</p>
+    <div class="grid">${card("Lines covered per target", `Lines of ${esc(name)} reached by each target's corpus.`, lines)}${card("Corpus size per target", "Inputs kept after minimization (libFuzzer -merge).", corp)}</div>
+    <div class="card"><table><thead><tr><th>Target</th><th>Line coverage</th><th>Lines covered</th><th>Features</th><th>Corpus</th><th>Execs, latest run</th><th>Findings, latest run</th><th>Report</th></tr></thead><tbody>
+    ${targets.map((t) => { const s = d.targets[t] || {}; const f = (s.findings || []).filter((x) => !x.suppressed);
+      return `<tr><td>${esc(t)}</td><td>${fmtPct(s.line_pct)}</td><td>${fmtInt(s.lines_covered)}</td><td>${fmtInt(s.features)}</td><td>${fmtInt(s.corpus_files)}</td><td>${fmtInt(s.execs)}</td><td>${f.length ? f.length : "0"}</td><td>${s.coverage_report ? `<a href="${esc(s.coverage_report)}">line by line</a>` : ""}</td></tr>`; }).join("")}
+    </tbody></table></div></section>`;
+  }
+
+  html += `<div class="card" style="margin-top:16px"><details><summary>All runs as a table</summary>
+    <table><thead><tr><th>Run</th>${projects.map((p) => `<th>${esc((meta.projects[p] || {}).display_name || p)} coverage</th>`).join("")}</tr></thead><tbody>
+    ${history.slice().reverse().map((r) => `<tr><td>${r.run_url ? `<a href="${esc(r.run_url)}">${fmtDateTime(r.date)}</a>` : fmtDateTime(r.date)}</td>${projects.map((p) => `<td>${fmtPct(r.projects[p] && r.projects[p].overall && r.projects[p].overall.line_pct)}</td>`).join("")}</tr>`).join("")}
+    </tbody></table></details></div>`;
+  app.innerHTML = html;
+
+  const charts = app.querySelectorAll(".grid .chart");
+  const draw = () => {
+    lineChart(charts[0], pSeries, (v) => v.toFixed(1) + "%", { label: "Line coverage by project over time" });
+    perProject.forEach(([lines, corp], i) => {
+      lineChart(charts[1 + 2 * i], lines, fmtInt, { label: "Lines covered per target over time" });
+      lineChart(charts[2 + 2 * i], corp, fmtInt, { label: "Corpus size per target over time", zero: true });
+    });
+  };
+  draw();
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", draw);
+  let t; addEventListener("resize", () => { clearTimeout(t); t = setTimeout(draw, 150); });
+}
+main();
+</script>
+</body>
+</html>
