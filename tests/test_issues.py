@@ -186,3 +186,10 @@ def test_a_crash_inside_the_harness_itself_is_not_filed():
     done = file_issues(_report(kind="crash", priority="mid", signature="TypeError in harnesses/fuzz_x.py:_check: bad"),
                        gh, log=quiet)
     assert not gh.issues and len(done["harness"]) == 1
+
+
+def test_an_error_the_project_raises_on_purpose_is_not_filed():
+    gh = FakeGitHub()
+    done = file_issues(_report(kind="crash", priority="low", validation=True,
+                               signature="ValueError in proj/x.py:f: size should be positive"), gh, log=quiet)
+    assert not gh.issues and len(done["rejected"]) == 1

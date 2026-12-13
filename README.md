@@ -94,7 +94,7 @@ Failures come in two kinds:
   memory**, priority **mid** or **low**.
 
 Priority follows the evidence, not only the kind: an exception that the project raises on purpose
-with a message (a *validation error*) is **low** and titled "rejects the input"; a wrong result that
+with a message (a *validation error*) is not filed at all; a wrong result that
 needs unusual settings starts lower than one at default settings; and a finding that also fails on
 the latest release is raised one step by the readiness pass below.
 
@@ -150,7 +150,8 @@ easy to spot. The same replay moves an issue to a finer signature when the signa
 detail (e.g. the message class), so the bug is not filed twice. The priority label is set once, so a priority changed by hand is kept.
 
 What is **not** filed: an out-of-memory or hang that does not reproduce when its input is replayed
-alone (counted in the job summary), and a crash with no frame of the project on the stack (a
+alone (counted in the job summary), an error that the project raises itself with a message
+(it most likely rejects the input on purpose; listed in the job log), and a crash with no frame of the project on the stack (a
 problem in the harness, also listed in the summary).
 
 ### Is it worth reporting upstream?

@@ -415,6 +415,12 @@ def file_issues(report: dict, api: Api, run_url: str = "", dry_run: bool = False
             log(f"harness problem, not filed: {sig}")
             continue
         issue = existing.get(sig)
+        if issue is None and f.get("validation"):
+            # The project raised this error itself, with a message: most likely it rejects the
+            # input on purpose. Not a finding to file; it is listed in the job log only.
+            done.setdefault("rejected", []).append((sig, ""))
+            log(f"rejected on purpose, not filed: {sig}")
+            continue
         if issue is None:
             log(f"open [{f.get('priority')}]: {title(project, f)}")
             url = ""
