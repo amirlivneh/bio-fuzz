@@ -17,6 +17,13 @@ Checks:
 4. Lazy resampling (``Compose(lazy=True)``) gives the same image and affine as eager execution.
 5. The dictionary transforms (``Flipd``...) give the same result as the array transforms.
 6. A NumPy array input and a torch tensor input give the same output.
+
+After that, the input may add one of:
+
+* a pad-then-crop round trip in array space (SpatialPad then CenterSpatialCrop or an end crop,
+  ResizeWithPadOrCrop there and back, DivisiblePad then CenterSpatialCrop): the crop must give back
+  exactly the original image, which is how padded inference outputs are cropped back;
+* a 1-D image (a signal or a line profile) through the same chain checks as above.
 """
 
 from biofuzz import harness
@@ -44,10 +51,14 @@ def _subset_axes(p, nd):
     return axes or None
 
 
-def _choose_transform(p, nd, shape):
+KINDS = ["Flip", "Rotate90", "SpatialPad", "BorderPad", "SpatialCrop", "CenterSpatialCrop", "ResizeWithPadOrCrop",
+         "Orientation"]
+KINDS_1D = ["Flip", "SpatialPad", "BorderPad", "SpatialCrop", "CenterSpatialCrop", "ResizeWithPadOrCrop"]
+
+
+def _choose_transform(p, nd, shape, kinds=KINDS):
     """(array transform name, kwargs) with fuzzed settings valid for an image of ``shape``."""
-    kind = p.pick(["Flip", "Rotate90", "SpatialPad", "BorderPad", "SpatialCrop", "CenterSpatialCrop",
-                   "ResizeWithPadOrCrop", "Orientation"])
+    kind = p.pick(kinds)
     if kind == "Flip":
         return kind, {"spatial_axis": _subset_axes(p, nd)}
     if kind == "Rotate90":
@@ -145,6 +156,59 @@ def _call_text(kind, kw):
     return f"{kind}(" + ", ".join(f"{k}={v!r}" for k, v in kw.items()) + ")"
 
 
+def _draw_chain(p, nd, shape, kinds=KINDS):
+    n_t = p.int(1, 3)
+    chain = []
+    cur = list(shape)
+    for _ in range(n_t):
+        kind, kw = _choose_transform(p, nd, cur, kinds)
+        chain.append((kind, kw))
+        nxt = _new_shape(cur, kind, kw)
+        if nxt is None or kind == "Orientation":
+            break  # later transforms would need the exact intermediate shape
+        cur = nxt
+    return chain
+
+
+def pad_crop_round_trip(p, values, shape):
+    """Pad in array space, crop back to the original size: the image must come back unchanged."""
+    import monai.transforms as T
+
+    style = p.pick(["SpatialPad+CenterSpatialCrop", "SpatialPad(end)+SpatialCrop", "ResizeWithPadOrCrop",
+                    "DivisiblePad+CenterSpatialCrop"])
+    if style == "DivisiblePad+CenterSpatialCrop":
+        k = p.int(2, 16)
+        pad, crop = f"DivisiblePad(k={k})", f"CenterSpatialCrop(roi_size={list(shape)})"
+    else:
+        size = [s + p.int(0, 5) for s in shape]
+        if style == "SpatialPad+CenterSpatialCrop":
+            pad, crop = f"SpatialPad(spatial_size={size})", f"CenterSpatialCrop(roi_size={list(shape)})"
+        elif style == "SpatialPad(end)+SpatialCrop":
+            pad = f"SpatialPad(spatial_size={size}, method='end')"
+            crop = f"SpatialCrop(roi_start={[0] * len(shape)}, roi_end={list(shape)})"
+        else:
+            pad, crop = f"ResizeWithPadOrCrop(spatial_size={size})", f"ResizeWithPadOrCrop(spatial_size={list(shape)})"
+    harness.note("round trip", f"{pad} -> {crop}")
+    harness.code(f"back = {crop}({pad}(torch.from_numpy(values)))",
+                 "print((back.as_tensor().numpy() == values).all())",
+                 imports=["from monai.transforms import " + ", ".join(sorted({pad.split("(")[0], crop.split("(")[0]}))])
+    back = eval(crop, vars(T))(eval(pad, vars(T))(torch.from_numpy(values.copy())))
+    back = back.as_tensor().numpy() if hasattr(back, "as_tensor") else np.asarray(back)
+    ok = back.shape == values.shape and np.array_equal(back, values)
+    shift = ""
+    if back.shape == values.shape and not ok:
+        for ax in range(1, values.ndim):
+            for d in (-1, 1):
+                if np.array_equal(np.roll(values, d, axis=ax).take(range(1, values.shape[ax] - 1), axis=ax),
+                                  back.take(range(1, values.shape[ax] - 1), axis=ax)):
+                    shift = f" (shifted by {d} voxel along spatial axis {ax - 1})"
+    harness.check(ok, f"{crop} does not undo {pad}: the image comes back shifted or changed{shift}",
+                  check="pad then crop round trip", expected=values, got=back, priority=harness.LOW,
+                  why="Padding an image to a network-friendly size and cropping the output back to the original "
+                      "size is the standard inference pattern. If the pad puts the odd voxel on one side and the "
+                      "crop takes it from the other, every prediction is off by one voxel.")
+
+
 def test_one_input(data: bytes) -> None:
     p = harness.Params(data)
     nd = p.pick([2, 3])
@@ -153,18 +217,32 @@ def test_one_input(data: bytes) -> None:
     if channels * int(np.prod(shape)) > MAX_VOXELS:
         return
     affine = _affine(p, nd)
-    n_t = p.int(1, 3)
-    chain = []
-    cur = list(shape)
-    for _ in range(n_t):
-        kind, kw = _choose_transform(p, nd, cur)
-        chain.append((kind, kw))
-        nxt = _new_shape(cur, kind, kw)
-        if nxt is None or kind == "Orientation":
-            break  # later transforms would need the exact intermediate shape
-        cur = nxt
+    chain = _draw_chain(p, nd, shape)
     seed = p.int(0, 2**31 - 1)
     lazy = p.bool()
+    check_chain(nd, channels, shape, affine, chain, seed, lazy)
+
+    # Drawn after everything above, so inputs saved before decode to the same chain.
+    extra = p.pick(["none", "pad-crop round trip", "1-D image"])
+    if extra == "pad-crop round trip":
+        n = channels * int(np.prod(shape))
+        values = (np.random.default_rng(seed).permutation(n) + 1).astype(np.float32).reshape([channels, *shape])
+        pad_crop_round_trip(p, values, shape)
+    elif extra == "1-D image":
+        harness.note("then", "a 1-D image through its own chain:")
+        shape1 = [p.int(1, 12)]
+        affine1 = _affine(p, 1)
+        chain1 = _draw_chain(p, 1, shape1, KINDS_1D)
+        channels1, seed1 = p.int(1, 2), p.int(0, 2**31 - 1)
+        p.bool()  # (lazy flag) MONAI's lazy resampling does not support 1-D images, so it stays off
+        check_chain(1, channels1, shape1, affine1, chain1, seed1, False)
+
+
+def check_chain(nd, channels, shape, affine, chain, seed, lazy):
+    def check(cond, summary, **kw):  # 1-D failures get their own signatures (and issues)
+        if nd == 1:
+            kw["check"] = kw.get("check", summary) + " (1-D)"
+        harness.check(cond, summary, **kw)
 
     n = channels * int(np.prod(shape))
     values = (np.random.default_rng(seed).permutation(n) + 1).astype(np.float32).reshape([channels, *shape])
@@ -199,33 +277,33 @@ def test_one_input(data: bytes) -> None:
         if k == "Orientation":
             exp = None
     if exp is not None:
-        harness.check(list(out.shape[1:]) == exp, f"{calls[-1]} returns the wrong spatial shape",
+        check(list(out.shape[1:]) == exp, f"{calls[-1]} returns the wrong spatial shape",
                       check="output shape", expected=tuple(exp), got=tuple(out.shape[1:]),
                       why="Downstream code sizes networks and buffers from the documented output shape.")
 
     # 1-2. every surviving voxel keeps its world position, none duplicated
     vin, pin, _ = _positions(values)
     vout, pout, dup = _positions(out_arr)
-    harness.check(len(dup) == 0, "A spatial transform duplicated voxels", check="no duplicated voxels",
+    check(len(dup) == 0, "A spatial transform duplicated voxels", check="no duplicated voxels",
                   got=f"{len(dup)} voxel values appear more than once, e.g. {dup[:5].tolist()}",
                   why="An exact spatial transform should only move voxels; copies corrupt the image content.")
     known = np.isin(vout, vin)
-    harness.check(known.all(), "A spatial transform invented voxel values that were not in the input",
+    check(known.all(), "A spatial transform invented voxel values that were not in the input",
                   check="no invented voxels", got=vout[~known][:10].tolist(),
                   why="Flips, rotations by 90 degrees, crops, pads and reorientation must not change voxel values.")
     if any(k in ("Flip", "Rotate90", "Orientation") for k, _ in chain) and all(
             k in ("Flip", "Rotate90", "Orientation") for k, _ in chain):
-        harness.check(len(vout) == len(vin), "Flip/Rotate90/Orientation lost voxels", check="voxels kept",
+        check(len(vout) == len(vin), "Flip/Rotate90/Orientation lost voxels", check="voxels kept",
                       expected=len(vin), got=len(vout))
     src = pin[np.searchsorted(vin, vout)]
-    harness.check((src[:, 0] == pout[:, 0]).all(), "A spatial transform moved voxels between channels",
+    check((src[:, 0] == pout[:, 0]).all(), "A spatial transform moved voxels between channels",
                   check="channels kept", why="Channels are separate modalities or labels and must not mix.")
     w_in = _world(affine, src[:, 1:].astype(np.float64), nd)
     w_out = _world(out_aff, pout[:, 1:].astype(np.float64), nd)
     err = np.abs(w_in - w_out).max(axis=1) if len(w_in) else np.zeros(0)
     if len(err) and err.max() > 1e-3:
         i = int(err.argmax())
-        harness.check(False, f"{' -> '.join(calls)} returns an affine that puts voxels at the wrong world position",
+        check(False, f"{' -> '.join(calls)} returns an affine that puts voxels at the wrong world position",
                       check="world position preserved",
                       expected=f"voxel value {vout[i]:.0f} at world {w_in[i].round(4).tolist()} (input index {src[i, 1:].tolist()})",
                       got=f"world {w_out[i].round(4).tolist()} (output index {pout[i, 1:].tolist()}, output affine "
@@ -235,13 +313,13 @@ def test_one_input(data: bytes) -> None:
 
     # 3. inverse
     inv = t.inverse(out)
-    harness.check(tuple(inv.shape) == tuple(img.shape), "inverse() does not restore the input shape",
+    check(tuple(inv.shape) == tuple(img.shape), "inverse() does not restore the input shape",
                   check="inverse shape", expected=tuple(img.shape), got=tuple(inv.shape))
-    harness.check(np.allclose(inv.affine.numpy(), affine, atol=1e-4), "inverse() does not restore the input affine",
+    check(np.allclose(inv.affine.numpy(), affine, atol=1e-4), "inverse() does not restore the input affine",
                   check="inverse affine", expected=affine, got=inv.affine.numpy())
     inv_arr = inv.as_tensor().numpy()
     kept = inv_arr != 0
-    harness.check((inv_arr[kept] == values[kept]).all() and np.isin(values[kept], vout).all()
+    check((inv_arr[kept] == values[kept]).all() and np.isin(values[kept], vout).all()
                   and kept.sum() == len(vout),
                   "inverse() does not put the voxels back where they were", check="inverse voxels",
                   expected=values, got=inv_arr,
@@ -253,22 +331,22 @@ def test_one_input(data: bytes) -> None:
         tl = Compose([getattr(monai.transforms, k)(**kw) for k, kw in chain], lazy=True,
                      overrides={"mode": "nearest", "padding_mode": "zeros"})
         lo = tl(MetaTensor(torch.from_numpy(values.copy()), affine=torch.from_numpy(affine)))
-        harness.check(tuple(lo.shape) == tuple(out.shape), "Lazy resampling gives a different output shape than eager execution",
+        check(tuple(lo.shape) == tuple(out.shape), "Lazy resampling gives a different output shape than eager execution",
                       check="lazy shape", expected=tuple(out.shape), got=tuple(lo.shape),
                       why="Compose(lazy=True) is documented as an optimization that should not change results.")
-        harness.check(lo.affine.shape == out.affine.shape,
+        check(lo.affine.shape == out.affine.shape,
                       f"Lazy resampling returns a {tuple(lo.affine.shape)} affine where eager execution returns {tuple(out.affine.shape)}",
                       check="lazy affine shape", expected=out_aff, got=lo.affine.numpy(), priority=harness.MID,
                       why="Code that reads or saves the affine (e.g. SaveImage, Orientation) sees a different matrix "
                           "depending on whether lazy resampling was turned on.")
-        harness.check(np.allclose(lo.affine.numpy(), out_aff, atol=1e-4),
+        check(np.allclose(lo.affine.numpy(), out_aff, atol=1e-4),
                       "Lazy resampling gives a different affine than eager execution", check="lazy affine",
                       expected=out_aff, got=lo.affine.numpy(),
                       why="Compose(lazy=True) is documented as an optimization that should not change results.")
         lazy_arr = lo.as_tensor().numpy()
         diff = lazy_arr != out_arr
         leak = diff.any() and (out_arr[diff] == 0).all() and np.isin(lazy_arr[diff], vin).all()
-        harness.check(not diff.any(),
+        check(not diff.any(),
                       "With lazy resampling, padding is filled with image voxels (ones a crop removed, or from outside "
                       "the image) instead of zeros" if leak else "Lazy resampling gives different voxels than eager execution",
                       check="lazy voxels",
@@ -280,7 +358,7 @@ def test_one_input(data: bytes) -> None:
     # 5. dictionary transforms
     td = Compose([getattr(monai.transforms, k + "d")(keys="img", **kw) for k, kw in chain])
     do = td({"img": MetaTensor(torch.from_numpy(values.copy()), affine=torch.from_numpy(affine))})["img"]
-    harness.check(np.array_equal(do.as_tensor().numpy(), out_arr) and np.allclose(do.affine.numpy(), out_aff),
+    check(np.array_equal(do.as_tensor().numpy(), out_arr) and np.allclose(do.affine.numpy(), out_aff),
                   "A dictionary transform (e.g. Flipd) gives a different result than its array version",
                   check="dict vs array", expected=out_arr, got=do.as_tensor().numpy())
 
@@ -290,7 +368,7 @@ def test_one_input(data: bytes) -> None:
         a_pt = Compose([getattr(monai.transforms, k)(**kw) for k, kw in chain])(torch.from_numpy(values.copy()))
         a_np = a_np.as_tensor().numpy() if hasattr(a_np, "as_tensor") else np.asarray(a_np)
         a_pt = a_pt.as_tensor().numpy() if hasattr(a_pt, "as_tensor") else np.asarray(a_pt)
-        harness.check(a_np.shape == a_pt.shape and np.array_equal(a_np, a_pt),
+        check(a_np.shape == a_pt.shape and np.array_equal(a_np, a_pt),
                       "The same transform gives different results for a NumPy array and a torch tensor",
                       check="numpy vs torch", expected=a_np, got=a_pt,
                       why="MONAI transforms accept both array types and should treat them the same.")

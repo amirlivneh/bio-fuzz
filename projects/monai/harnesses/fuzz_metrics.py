@@ -11,6 +11,9 @@ fuzzed shapes, class counts, empty classes and voxel spacing, and fuzzed metric 
 3. Metamorphic properties: Dice and IoU are symmetric and equal 1 for identical non-empty masks;
    the undirected Hausdorff distance is symmetric; Dice = 2 IoU / (1 + IoU).
 4. ROC AUC matches scikit-learn.
+5. Normalized surface Dice matches a brute-force count of boundary voxels within the class
+   tolerance; a number as ``spacing`` means the same as that number on every axis, with and without
+   ``use_subvoxels``; identical masks score 1.
 """
 
 from biofuzz import harness
@@ -25,6 +28,7 @@ with harness.instrumented_imports("monai"):
         compute_hausdorff_distance,
         compute_iou,
         compute_roc_auc,
+        compute_surface_dice,
         get_confusion_matrix,
     )
 
@@ -109,6 +113,52 @@ def _close(a, b, tol=1e-4):
     return abs(a - b) <= tol * max(1.0, abs(b))
 
 
+def surface_dice(p, nd, pred, gt, tp, tg, include_background, first, metric, spacing):
+    thresholds = [p.pick([0.0, 0.5, 1.0, 1.5, 2.0, 3.0]) for _ in range(pred.shape[1] - first)]
+    scalar = p.bool()
+    subvoxels = p.bool()
+    sp_arg = spacing[0] if scalar else spacing
+    sp = [spacing[0]] * nd if scalar else spacing
+    call = (f"compute_surface_dice(y_pred, y, class_thresholds={thresholds}, include_background={include_background}, "
+            f"distance_metric={metric!r}, spacing={sp_arg!r}, use_subvoxels={subvoxels})")
+    harness.note("surface dice call", call)
+    harness.code(f"print({call})", imports=["from monai.metrics import compute_surface_dice"])
+    got = compute_surface_dice(tp, tg, thresholds, include_background=include_background, distance_metric=metric,
+                               spacing=sp_arg, use_subvoxels=subvoxels).numpy()
+    if scalar:
+        same = compute_surface_dice(tp, tg, thresholds, include_background=include_background, distance_metric=metric,
+                                    spacing=sp, use_subvoxels=subvoxels).numpy()
+        harness.check(np.allclose(got, same, equal_nan=True),
+                      f"compute_surface_dice gives a different result for spacing={sp_arg!r} than for spacing={sp}",
+                      check="surface dice scalar spacing", expected=same, got=got, priority=harness.LOW,
+                      why="The docstring says a single number means isotropic spacing with that value.")
+    same_masks = compute_surface_dice(tg, tg, thresholds, include_background=include_background, distance_metric=metric,
+                                      spacing=sp, use_subvoxels=subvoxels).numpy()
+    present = gt[:, first:].reshape(gt.shape[0], gt.shape[1] - first, -1).any(-1)
+    harness.check(np.allclose(same_masks[present], 1.0), "compute_surface_dice is not 1 for identical masks",
+                  check="surface dice identical masks", expected=1.0, got=same_masks)
+    if subvoxels:
+        return  # sub-voxel surface areas follow DeepMind's mesh construction; only the properties above apply
+    sp_used = sp if metric == "euclidean" else [1.0] * nd
+    for bi in range(pred.shape[0]):
+        for j, ci in enumerate(range(first, pred.shape[1])):
+            a, b = pred[bi, ci], gt[bi, ci]
+            if not a.any() and not b.any():
+                want = np.nan
+            elif not a.any() or not b.any():
+                want = 0.0
+            else:
+                d_ab = ref_surface_distances(a, b, sp_used, metric)
+                d_ba = ref_surface_distances(b, a, sp_used, metric)
+                tau = thresholds[j]
+                want = ((d_ab <= tau + 1e-6).sum() + (d_ba <= tau + 1e-6).sum()) / (len(d_ab) + len(d_ba))
+            harness.check(_close(float(got[bi, j]), float(want), 1e-4),
+                          f"surface Dice is wrong for batch {bi}, class {ci} (threshold {thresholds[j]}, {metric})",
+                          check="surface dice matches brute force", expected=float(want), got=float(got[bi, j]),
+                          why="Normalized surface Dice is a standard boundary metric in segmentation challenges; a "
+                              "wrong value misranks models.")
+
+
 def test_one_input(data: bytes) -> None:
     p = harness.Params(data)
     nd, pred, gt = _masks(p)
@@ -134,7 +184,7 @@ def test_one_input(data: bytes) -> None:
         for bi in range(pred.shape[0]):
             for j, ci in enumerate(range(first, pred.shape[1])):
                 want = ref(pred[bi, ci], gt[bi, ci], ignore_empty)
-                harness.check(_close(float(got[bi, j]), float(want)),
+                harness.check(_close(float(got[bi, j]), float(want), 1e-6),  # exact ratio of counts
                               f"compute_{which} returns a wrong value for batch {bi}, class {ci}",
                               check=f"{which} matches definition", expected=want, got=float(got[bi, j]),
                               why=f"{which.capitalize()} is the headline number in segmentation papers and model "
@@ -202,6 +252,9 @@ def test_one_input(data: bytes) -> None:
                               got=float(got[bi, j]),
                               why="Surface distances are the standard boundary-accuracy metric in segmentation "
                                   "challenges and clinical validation; a wrong value misreports how far off contours are.")
+        # Drawn after the settings above, so inputs saved before decode to the same call.
+        if p.bool():
+            surface_dice(p, nd, pred, gt, tp, tg, include_background, first, metric, spacing)
         return
 
     if which == "auc":

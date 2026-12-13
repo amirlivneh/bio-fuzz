@@ -6,13 +6,14 @@ featurizer must give the same features for all of them. Each input picks one or 
 stereo, isotopes, charges, rings, cages), writes them as the canonical SMILES and as a random-order
 SMILES (and as RDKit Mol objects), picks a featurizer and its settings (fingerprint radius, size,
 chirality, bond types, pharmacophoric features, counts; graph edges, chirality, partial charges;
-descriptor subsets and normalization), and checks:
+descriptor lists, in any order, and normalization), and checks:
 
 1. Features are identical for the canonical and the random-order SMILES and for a Mol object (for
    graphs: the same graph up to atom order).
 2. ``CircularFingerprint`` equals RDKit's Morgan fingerprint computed with the same settings.
 3. ``MolGraphConvFeaturizer`` has one node per atom and two directed edges per bond.
 4. Fingerprint and graph features are finite.
+5. ``RDKitDescriptors`` returns RDKit's value for each requested descriptor, in the order requested.
 """
 
 import warnings
@@ -25,7 +26,7 @@ with harness.instrumented_imports("deepchem"):
     import deepchem as dc
 
 from rdkit import Chem, DataStructs, RDLogger  # noqa: E402
-from rdkit.Chem import rdMolDescriptors  # noqa: E402
+from rdkit.Chem import Descriptors, rdMolDescriptors  # noqa: E402
 
 from _mols import random_smiles, smiles  # noqa: E402
 
@@ -78,7 +79,8 @@ def test_one_input(data: bytes) -> None:
     elif kind == "maccs":
         feat, ctor = dc.feat.MACCSKeysFingerprint(), "dc.feat.MACCSKeysFingerprint()"
     elif kind == "descriptors":
-        names = sorted({p.pick(DESCRIPTORS) for _ in range(p.int(1, 5))})
+        # The list is passed in the order drawn (not sorted), so the order of a user's list is fuzzed too.
+        names = list(dict.fromkeys(p.pick(DESCRIPTORS) for _ in range(p.int(1, 5))))
         kw = dict(descriptors=names, is_normalized=p.bool(), use_bcut2d=p.bool())
         feat = dc.feat.RDKitDescriptors(**kw)
         ctor = f"dc.feat.RDKitDescriptors(**{kw!r})"
@@ -128,6 +130,25 @@ def test_one_input(data: bytes) -> None:
             DataStructs.ConvertToNumpyArray(fp, want)
         harness.check(same(a, want), "CircularFingerprint differs from RDKit's Morgan fingerprint with the same settings",
                       check="matches RDKit Morgan", expected=want, got=a, priority=harness.MID)
+    if kind == "descriptors" and not kw["is_normalized"]:
+        m = Chem.MolFromSmiles(canon)
+        funcs = dict(Descriptors.descList)
+        requested = [n for n in names if n in funcs]  # use_bcut2d only filters the default (empty) list
+        # Ipc is computed with avg=True (RDKitDescriptors' documented ipc_avg=True default)
+        want = np.array([funcs[n](m, avg=True) if n == "Ipc" else funcs[n](m) for n in requested], dtype=float)
+        got = np.asarray(a, dtype=float).reshape(-1)
+        harness.check(got.shape == want.shape and (np.allclose(got, want, rtol=1e-6, equal_nan=True)
+                                                   or np.allclose(np.sort(got), np.sort(want), rtol=1e-6, equal_nan=True)),
+                      "RDKitDescriptors returns values that differ from RDKit's descriptors", check="descriptor values",
+                      expected=dict(zip(requested, want.tolist())), got=got, priority=harness.MID)
+        if len(set(requested)) > 1 and requested != sorted(requested):
+            harness.check(np.allclose(got, want, rtol=1e-6, equal_nan=True),
+                          f"RDKitDescriptors(descriptors={names!r}) returns the descriptors in a different order than "
+                          "requested", check="descriptor order", expected=dict(zip(requested, want.tolist())), got=got,
+                          priority=harness.LOW,
+                          why="A user who labels the columns with the list they passed puts every value under the "
+                              "wrong name (e.g. a model input called TPSA is really MolWt). The docstring does not "
+                              "say the columns are reordered.")
     if kind == "graph":
         m = Chem.MolFromSmiles(canon)
         harness.check(a.num_nodes == m.GetNumAtoms() and a.num_edges == 2 * m.GetNumBonds(),

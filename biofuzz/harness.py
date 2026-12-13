@@ -38,6 +38,7 @@ import faulthandler
 import hashlib
 import json
 import os
+import re
 import sys
 import traceback
 from typing import Any, Callable, Iterable, Sequence
@@ -217,11 +218,33 @@ def _is_harness_frame(filename: str) -> bool:
     return "/harnesses/" in filename.replace("\\", "/")
 
 
+def message_class(exc: BaseException, limit: int = 80) -> str:
+    """The first line of an exception message with its data-dependent parts replaced.
+
+    Numbers, addresses, paths and long lists vary from input to input; the words around them say
+    which failure it is. Two crashes of the same type in the same function with different message
+    classes are different bugs (e.g. a broadcast error and a size mismatch in sliding-window
+    inference), so this is part of the crash signature.
+    """
+    text = str(exc).strip().splitlines()[0] if str(exc).strip() else ""
+    text = re.sub(r"0x[0-9a-fA-F]+", "<addr>", text)
+    text = re.sub(r"(?<![\w.])(/[^\s:'\"]+)+", "<path>", text)
+    text = re.sub(r"(?<![A-Za-z_])-?\d+(\.\d+)?([eE][-+]?\d+)?", "N", text)
+    text = re.sub(r"tensor\(N\)", "N", text)
+    text = re.sub(r"([\[(])\s+", r"\1", text)
+    text = re.sub(r"\s+([\])])", r"\1", text)
+    text = re.sub(r"N((\s*,\s*|\s+)N)+", "N, ...", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text if len(text) <= limit else text[: limit - 3].rstrip() + "..."
+
+
 def classify(exc: BaseException) -> tuple[str, str, str]:
     """Return (kind, signature, priority) for an exception raised by a harness.
 
-    Signatures avoid line numbers inside the project under test, so a bug keeps the same signature
-    (and the same issue) as upstream code moves around.
+    Crash signatures are "<exception type> in <innermost project function>: <message class>".
+    They avoid line numbers inside the project under test, so a bug keeps the same signature (and
+    the same issue) as upstream code moves around, and they include the message class, so a new
+    crash in a function that already has a known crash gets its own issue.
     """
     if isinstance(exc, WrongResult):
         return "wrong-result", f"wrong result: {exc.check}", exc.priority
@@ -241,14 +264,16 @@ def classify(exc: BaseException) -> tuple[str, str, str]:
         f = (harness_frames or frames)[-1]
         line = (f.line or "").strip()
         return "wrong-result", f"wrong result: {_rel(f.filename)}:{f.name}: {line[:100]}", HIGH
+    msg = message_class(exc)
+    suffix = f": {msg}" if msg else ""
     target = [f for f in frames if _is_target_frame(f.filename)]
     if target:
         f = target[-1]
-        return "crash", f"{name} in {_rel(f.filename)}:{f.name}", MID
+        return "crash", f"{name} in {_rel(f.filename)}:{f.name}{suffix}", MID
     harness_frames = [f for f in frames if _is_harness_frame(f.filename)]
     f = (harness_frames or frames)[-1] if frames else None
     where = f"{_rel(f.filename)}:{f.name}" if f else "?"
-    return "crash", f"{name} in {where}", MID
+    return "crash", f"{name} in {where}{suffix}", MID
 
 
 def _short(value: Any, limit: int = 1500) -> str:

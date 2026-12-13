@@ -2,7 +2,13 @@
 """Fuzz the data pipeline: datapoints -> MoleculeDataset -> target scaling -> collate -> splitting.
 
 The input is several newline-separated SMILES followed by bytes that FuzzedDataProvider turns into
-targets, split sizes and a seed.
+targets, split sizes and a seed, and then a sequence of dataset calls.
+
+Checks: scaling and unscaling round trips (targets and their variances), batching never joins
+molecules, splits are disjoint, and, after any sequence of ``normalize_inputs`` (extra atom and
+bond features, atom descriptors), ``reset()`` and cache on/off, the graph a dataset serves carries
+exactly the extra features the dataset reports (``V_fs``, ``E_fs``), so a reset or a cached graph
+never feeds the model stale, already scaled features.
 """
 
 from biofuzz import harness as _common
@@ -14,10 +20,12 @@ with _common.instrumented_imports("chemprop"):
     import torch
 
     from chemprop.data import MoleculeDatapoint, MoleculeDataset, collate_batch, make_split_indices
+    from chemprop.featurizers import SimpleMoleculeMolGraphFeaturizer
     from chemprop.nn.transforms import ScaleTransform, UnscaleTransform
     from chemprop.utils import make_mol
 
 _common.quiet_rdkit()
+from rdkit import Chem  # noqa: E402
 
 MAX_MOLS = 8
 
@@ -36,6 +44,65 @@ def _check_batch(dataset, batch) -> None:
         assert (bmg.batch[bmg.edge_index[0]] == bmg.batch[bmg.edge_index[1]]).all()
         rev = bmg.rev_edge_index
         assert (rev[rev] == torch.arange(len(rev))).all()
+
+
+def check_dataset_state(fdp, mols) -> None:
+    """Served graphs must reflect the dataset's current extra atom/bond features."""
+    rng = np.random.default_rng(fdp.ConsumeIntInRange(0, 2**16))
+    dv, de = fdp.ConsumeIntInRange(1, 3), fdp.ConsumeIntInRange(0, 2)
+    mols = [m for m in mols if m.GetNumAtoms() > 0]  # an empty molecule has no atoms to carry features
+    if not mols:
+        return
+    dps = [MoleculeDatapoint(m, [0.0], V_f=rng.normal(5, 2, (m.GetNumAtoms(), dv)),
+                             E_f=rng.normal(-3, 4, (m.GetNumBonds(), de)) if de else None) for m in mols]
+    feat = SimpleMoleculeMolGraphFeaturizer(extra_atom_fdim=dv, extra_bond_fdim=de)
+    ds = MoleculeDataset(dps, feat)
+    ops = []
+    for _ in range(fdp.ConsumeIntInRange(0, 6)):
+        op = ["cache on", "cache off", "normalize V_f", "normalize E_f", "reset"][fdp.ConsumeIntInRange(0, 4)]
+        if op == "normalize E_f" and not (de and sum(m.GetNumBonds() for m in mols)):
+            continue
+        ops.append(op)
+    if not ops:
+        return
+    _common.note("dataset calls", " -> ".join(ops))
+    lines = []
+    for op in ops:
+        if op.startswith("cache"):
+            ds.cache = op == "cache on"
+            lines.append(f"ds.cache = {op == 'cache on'}")
+        elif op == "reset":
+            ds.reset()
+            lines.append("ds.reset()")
+        else:
+            ds.normalize_inputs(op.split()[1])
+            lines.append(f"ds.normalize_inputs({op.split()[1]!r})")
+        for i in range(len(ds)):
+            mg = ds[i].mg
+            got_v, want_v = mg.V[:, -dv:], ds.V_fs[i]
+            ok = got_v.shape == want_v.shape and np.allclose(got_v, want_v, atol=1e-5)
+            if de and ok and len(mg.E):
+                got_e, want_e = mg.E[::2, -de:], ds.E_fs[i]
+                ok = got_e.shape == want_e.shape and np.allclose(got_e, want_e, atol=1e-5)
+            if not ok:
+                _common.code(
+                    "import numpy as np",
+                    "rng = np.random.default_rng(0)",
+                    f"mols = [make_mol(s) for s in {[Chem.MolToSmiles(m) for m in mols]!r}]",
+                    f"dps = [MoleculeDatapoint(m, [0.0], V_f=rng.normal(5, 2, (m.GetNumAtoms(), {dv}))) for m in mols]",
+                    f"ds = MoleculeDataset(dps, SimpleMoleculeMolGraphFeaturizer(extra_atom_fdim={dv}))",
+                    *lines,
+                    "print(ds[0].mg.V[:, -%d:], ds.V_fs[0])" % dv,
+                    imports=["from chemprop.data import MoleculeDatapoint, MoleculeDataset",
+                             "from chemprop.featurizers import SimpleMoleculeMolGraphFeaturizer",
+                             "from chemprop.utils import make_mol"],
+                )
+            _common.check(ok, f"After {' -> '.join(lines)}, the dataset serves graphs whose extra atom/bond features "
+                              "differ from the dataset's own (V_fs/E_fs)",
+                          check="served graph matches dataset features" + (" (after reset)" if "reset" in ops else ""),
+                          expected=want_v, got=got_v,
+                          why="The model trains on the served graph. After reset() it still sees the scaled "
+                              "features, so a model or scaler fitted afterwards uses the wrong inputs, silently.")
 
 
 def test_one_input(data: bytes) -> None:
@@ -80,6 +147,15 @@ def test_one_input(data: bytes) -> None:
     err_raw = np.abs(rescaled - Ys)[finite] * np.broadcast_to(scaler.scale_, Y.shape)[finite]
     assert (err_raw <= 1e-2 + 1e-4 * np.abs(Y[finite])).all(), (rescaled, Ys)
 
+    # variances (e.g. MVE or evidential uncertainty) unscale with the square of the scale
+    var = np.abs(Ys) + 0.5
+    got_var = unscale.transform_variance(torch.from_numpy(var).float()).numpy()
+    want_var = var * np.broadcast_to(scaler.scale_, Y.shape) ** 2
+    _common.check(np.allclose(got_var[finite], want_var[finite], rtol=1e-4), "UnscaleTransform.transform_variance does "
+                  "not scale variances by the square of the target scale", check="transform_variance",
+                  expected=want_var, got=got_var,
+                  why="Predicted uncertainties are reported in the wrong units.")
+
     batch = collate_batch([dataset[i] for i in range(len(dataset))])
     _check_batch(dataset, batch)
 
@@ -91,11 +167,14 @@ def test_one_input(data: bytes) -> None:
     try:
         splits = make_split_indices(mols, "random", sizes, seed=seed, num_replicates=reps)
     except (ValueError, InvalidConfigurationError):
-        return  # chemprop/astartes reject some size combinations by design
+        check_dataset_state(fdp, mols)  # chemprop/astartes reject some size combinations by design
+        return
     for rep in zip(*splits):
         flat = [i for part in rep for i in part]
         assert len(flat) == len(set(flat)), rep  # disjoint
         assert set(flat) <= set(range(len(mols))), rep
+    # Drawn after everything above, so inputs saved before decode to the same values.
+    check_dataset_state(fdp, mols)
 
 
 if __name__ == "__main__":

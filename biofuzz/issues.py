@@ -88,7 +88,7 @@ def _first_line(text: str, limit: int = 90) -> str:
 
 def _where(finding: dict) -> str:
     sig = finding["signature"]
-    m = re.search(r" in (\S+)$", sig)
+    m = re.search(r" in ([^\s:]+:[^\s:]+)", sig)
     return m.group(1) if m else ""
 
 
@@ -343,6 +343,32 @@ def mark_reproduction(api: Api, issue: dict, reproduces: bool, where: str, dry_r
             api("DELETE", f"issues/{num}/labels/{urllib.parse.quote(STALE_LABEL)}", None)
         return "reproduces again"
     return "reproduces" if reproduces else "still fixed?"
+
+
+def resign(api: Api, issue: dict, project: str, finding: dict, dry_run: bool = False, log=print) -> bool:
+    """Move an open issue to a finer signature when its saved input now reports one.
+
+    When the signature format gains detail (e.g. crash signatures gained the message class), the
+    saved input of an existing issue is replayed and the issue's marker is rewritten, so the next
+    fuzzing run recognizes the bug instead of filing a duplicate. Only refinements are applied: the
+    new signature must extend the old one, so an input that now hits a different bug is left alone.
+    """
+    b = issue.get("body") or ""
+    m = _MARKER_RE.search(b)
+    if not m:
+        return False
+    old = m.group(1)
+    new = signature(project, finding)
+    if new == old or not new.startswith(old + ":"):
+        return False
+    old_short, new_short = old.split("|", 2)[2], finding["signature"]
+    body = b.replace(m.group(0), f"<!-- {MARKER}: {new} -->", 1)
+    body = body.replace(f"- Signature: `{old_short}`", f"- Signature: `{new_short}`", 1)
+    log(f"#{issue['number']}: signature {old_short!r} -> {new_short!r}")
+    if not dry_run:
+        api("PATCH", f"issues/{issue['number']}", {"body": body})
+    issue["body"] = body
+    return True
 
 
 def token_from_env() -> str:

@@ -5,7 +5,8 @@ Two kinds of correctness checks:
 
 * properties that must hold between metrics (RMSE = sqrt(MSE), MAE <= RMSE, ...)
 * differential checks: chemprop's value must match an independent reference implementation
-  (scikit-learn) on the same data
+  (scikit-learn, or NumPy for the pinball and bounded losses) on the same data, including per-sample
+  weights, per-task weights, multiclass MCC with 2 to 4 classes, and binary MCC with sample weights
 """
 
 import math
@@ -31,6 +32,7 @@ with _common.instrumented_imports("chemprop"):
         BinaryAUROC,
         BinaryF1Score,
         BinaryMCCMetric,
+        MulticlassMCCMetric,
         PointQuantileLoss,
         R2Score,
     )
@@ -104,6 +106,81 @@ def check_against_sklearn(fdp, preds, targets, mask) -> None:
         assert _close(mcc.compute().item(), want), ("MCC", mcc.compute().item(), want)
 
 
+def _ref_loss(L, mask, weights, task_weights):
+    """Documented reduction: sum of weight * task weight * loss over unmasked entries / their count."""
+    L = L * weights.reshape(-1, 1) * np.asarray(task_weights).reshape(1, -1) * mask
+    return L.sum() / mask.sum()
+
+
+def check_values(fdp, preds, targets, mask, weights, task_weights, lt_mask, gt_mask) -> None:
+    """Value checks with weights and settings; reads bytes after the ones the checks above use."""
+    p, y, m = preds.double().numpy(), targets.double().numpy(), mask.numpy()
+    w = weights.double().numpy()
+    args = (preds, targets, mask, weights, lt_mask, gt_mask)
+
+    def compare(name, got, want, setting="", case="", priority=_common.HIGH):
+        _common.check(_close(got, want, 1e-3), f"{name} disagrees with its definition{setting}",
+                      check=f"{name} value" + (f" ({case})" if case else ""), priority=priority, expected=want, got=got,
+                      why="This number is what training minimizes or what model selection compares; a wrong value "
+                          "trains or picks the wrong model.")
+
+    for cls, unreduced in ((MSE, (p - y) ** 2), (MAE, np.abs(p - y))):
+        metric = cls(task_weights=task_weights)
+        metric.update(*args)
+        compare(cls.__name__, metric.compute().item(), _ref_loss(unreduced, m, w, task_weights),
+                " with sample and task weights")
+    # bounded: a prediction on the allowed side of a "<" or ">" target counts as exact
+    pb = np.where(((p < y) & lt_mask.numpy()) | ((p > y) & gt_mask.numpy()), y, p)
+    for cls, unreduced in ((BoundedMSE, (pb - y) ** 2), (BoundedMAE, np.abs(pb - y))):
+        metric = cls(task_weights=task_weights)
+        metric.update(*args)
+        compare(cls.__name__, metric.compute().item(), _ref_loss(unreduced, m, w, task_weights),
+                " (censored targets)")
+    alpha = fdp.ConsumeFloatInRange(0.01, 0.99)
+    q = PointQuantileLoss(task_weights=task_weights, alpha=alpha)
+    q.update(*args)
+    d = y - p
+    pinball = np.where(d > 0, alpha * d, (alpha - 1) * d)  # the alpha-quantile pinball loss
+    compare("PointQuantileLoss", q.compute().item(), _ref_loss(pinball, m, w, task_weights), f" (alpha={alpha:.3g})")
+
+    # binary MCC with sample weights vs scikit-learn
+    b = preds.shape[0]
+    hard = torch.tensor([float(fdp.ConsumeBool()) for _ in range(b)]).view(b, 1)
+    labels = torch.tensor([float(fdp.ConsumeBool()) for _ in range(b)]).view(b, 1)
+    col = mask[:, :1]
+    flat_weights = fdp.ConsumeBool()  # the docstring allows per-sample weights of shape b or b x 1
+    if col.any() and w[col[:, 0].numpy()].sum() > 0:
+        mcc = BinaryMCCMetric()
+        mcc.update(hard, labels, col, weights if flat_weights else weights.view(-1, 1))
+        sel = col[:, 0].numpy()
+        want = skm.matthews_corrcoef(labels[sel, 0].long().numpy(), hard[sel, 0].long().numpy(), sample_weight=w[sel])
+        compare("BinaryMCCMetric", mcc.compute().item(), want,
+                f" with sample weights of shape {'b' if flat_weights else 'b x 1'}",
+                case="weights of shape b" if flat_weights else "", priority=_common.MID)
+
+    # multiclass MCC, one task
+    c = fdp.ConsumeIntInRange(2, 4)
+    style = fdp.ConsumeIntInRange(0, 2)
+    logits = torch.tensor([[fdp.ConsumeFloatInRange(-10, 10) for _ in range(c)] for _ in range(b)])
+    if style == 1:  # one class predicted for every sample (a degenerate but common early-training state)
+        logits[:, 0] += 30
+    probs = logits.softmax(1).view(b, 1, c)
+    yc = torch.tensor([fdp.ConsumeIntInRange(0, c - 1) for _ in range(b)]).view(b, 1)
+    ws = weights if style == 2 else torch.ones(b)
+    if col.any() and (style != 2 or float(ws[col[:, 0]].sum()) > 0):
+        mcc = MulticlassMCCMetric()
+        mcc.update(probs, yc, col, ws)
+        sel = col[:, 0].numpy()
+        want = skm.matthews_corrcoef(yc[sel, 0].numpy(), probs[sel, 0].argmax(-1).numpy(),
+                                     sample_weight=ws.double().numpy()[sel])
+        # MCC is 0 by definition when only one class is predicted or only one is present
+        one_class = (len(np.unique(probs[sel, 0].argmax(-1).numpy())) == 1 or len(np.unique(yc[sel, 0].numpy())) == 1)
+        compare("MulticlassMCCMetric", mcc.compute().item(), want,
+                f" ({c} classes" + (", only one class predicted or present)" if one_class else
+                                    ", sample weights)" if style == 2 else ")"),
+                case="one class predicted" if one_class else "")
+
+
 def _floats(fdp, n, lo=-1e3, hi=1e3):
     return [fdp.ConsumeFloatInRange(lo, hi) for _ in range(n)]
 
@@ -162,6 +239,8 @@ def test_one_input(data: bytes) -> None:
         r2.compute()  # torchmetrics needs two samples
 
     check_against_sklearn(fdp, preds, targets, mask)
+    # Drawn after everything above, so inputs saved before decode to the same values.
+    check_values(fdp, preds, targets, mask, weights, task_weights, lt_mask, gt_mask)
 
 
 if __name__ == "__main__":

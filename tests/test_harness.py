@@ -52,3 +52,27 @@ def test_keep_going_records_each_signature_once(tmp_path):
     assert a["input_len"] == 1 and a["notes"] == [["data", "b'a'"]]  # the shortest input is kept
     b = next(v for k, v in recs.items() if k.startswith("ValueError"))
     assert b["hits"] >= 10
+
+
+def test_crash_signature_has_message_class_without_numbers():
+    def fail(a, b):
+        raise RuntimeError(f"output with shape [{a}, 1, 1] doesn't match the broadcast shape [1, 1, {b}] at 0x7f3a")
+
+    sigs = []
+    for a, b in ((1, 2), (3, 17)):
+        try:
+            fail(a, b)
+        except RuntimeError as e:
+            sigs.append(harness.classify(e)[1])
+    assert sigs[0] == sigs[1]
+    assert sigs[0].endswith(": output with shape [N, ...] doesn't match the broadcast shape [N, ...] at <addr>")
+    try:
+        raise RuntimeError("The size of tensor a (60) must match the size of tensor b (61) at non-singleton dimension 2")
+    except RuntimeError as e:
+        other = harness.classify(e)[1]
+    assert other.split(":", 1)[0] == sigs[0].split(":", 1)[0] and other != sigs[0]
+    # NumPy prints arrays without commas: [2 0] and [2 0 3] are the same class of message
+    assert harness.message_class(ValueError("size should be positive, got [2 0].")) == \
+        harness.message_class(ValueError("size should be positive, got [2 0 3].")) == \
+        harness.message_class(ValueError("size should be positive, got [ 2  0  3]."))
+    assert harness.message_class(ValueError("Got [1, 1, tensor(2), tensor(0)]")) == "Got [N, ...]"

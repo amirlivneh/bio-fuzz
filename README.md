@@ -16,8 +16,8 @@ parameters** of each API together with its data.
 
 | Project | Upstream | Targets |
 |---|---|---|
-| [`chemprop`](projects/chemprop) | [chemprop/chemprop](https://github.com/chemprop/chemprop) `main` | `molgraph`, `reaction`, `mol_featurizers`, `data_pipeline`, `metrics`, `model`, `train_config` |
-| [`monai`](projects/monai) | [Project-MONAI/MONAI](https://github.com/Project-MONAI/MONAI) `dev` | `spatial`, `intensity`, `metrics`, `losses`, `sliding_window`, `networks` |
+| [`chemprop`](projects/chemprop) | [chemprop/chemprop](https://github.com/chemprop/chemprop) `main` | `molgraph`, `featurizer_settings`, `reaction`, `mol_featurizers`, `data_pipeline`, `metrics`, `model`, `train_config` |
+| [`monai`](projects/monai) | [Project-MONAI/MONAI](https://github.com/Project-MONAI/MONAI) `dev` | `spatial`, `spacing`, `compose`, `patches`, `intensity`, `metrics`, `losses`, `sliding_window`, `networks`, `datasets` |
 | [`deepchem`](projects/deepchem) | [deepchem/deepchem](https://github.com/deepchem/deepchem) `master` | `metrics`, `transformers`, `splitters`, `featurizers` |
 | [`boltz`](projects/boltz) | [jwohlwend/boltz](https://github.com/jwohlwend/boltz) `main` | `alignment`, `lddt`, `a3m` |
 | [`biomni`](projects/biomni) | [snap-stanford/Biomni](https://github.com/snap-stanford/Biomni) `main` | `restriction`, `pcr`, `orfs`, `primers` |
@@ -29,10 +29,11 @@ parameters** of each API together with its data.
 | Target | Oracles |
 |---|---|
 | `molgraph` | graph invariants for every SMILES RDKit accepts, under every `make_mol` flag and atom-feature mode; V1 features match chemprop v1's own featurizer (differential) |
-| `reaction` | condensed-graph-of-reaction invariants in every `RxnMode` |
+| `featurizer_settings` | atom and bond featurizers built with custom choice lists (random subsets in random order, not only the presets) vs an independent one-hot encoding from RDKit |
+| `reaction` | condensed-graph-of-reaction invariants in every `RxnMode`; every atom and bond feature vs an independent CGR built from atom map numbers |
 | `mol_featurizers` | Morgan binary vs count fingerprints agree; charge featurizer equals the sum of formal charges |
-| `data_pipeline` | scale/unscale round trips, batching never joins molecules, splits are disjoint |
-| `metrics` | every metric matches scikit-learn (differential), plus metric identities |
+| `data_pipeline` | scale/unscale round trips (targets and variances), batching never joins molecules, splits are disjoint; after any sequence of `normalize_inputs`, `reset()` and cache on/off, served graphs carry the dataset's current extra features |
+| `metrics` | every metric matches scikit-learn or its definition (differential), with sample and task weights, censored targets, the pinball loss and multiclass MCC; plus metric identities |
 | `model` | same prediction after renumbering atoms, rewriting the SMILES, batching, and save/load; matches an independent NumPy implementation of the MPNN equations (differential) |
 | `train_config` | `chemprop train` + `chemprop predict` over random but valid flag combinations |
 
@@ -40,11 +41,15 @@ parameters** of each API together with its data.
 
 | Target | Oracles |
 |---|---|
-| `spatial` | Flip, Rotate90, pads, crops and Orientation chains on images with random affines: every voxel keeps its world (scanner) position according to the output affine; `inverse()` undoes the chain; lazy resampling equals eager; dict transforms equal array transforms; NumPy equals torch |
-| `intensity` | ScaleIntensity, ScaleIntensityRange, NormalizeIntensity, ThresholdIntensity, ShiftIntensity, ClipIntensityPercentiles against NumPy implementations of their documented formulas; input not modified; NumPy equals torch; dict equals array |
-| `metrics` | Dice, IoU, confusion matrix vs their definitions; Hausdorff and average surface distance vs brute force over mask boundaries; Dice/IoU identity; ROC AUC vs scikit-learn |
-| `losses` | DiceLoss vs its documented formula; Tversky(0.5, 0.5) equals Dice; reductions consistent; finite gradients; perfect prediction scores zero |
-| `sliding_window` | patch-wise inference equals whole-image inference for voxel-wise predictors, over patch size, overlap, blending, padding, batching, buffering and output form (tensor, tuple, dict, upsampled) |
+| `spatial` | Flip, Rotate90, pads, crops and Orientation chains on 1-D, 2-D and 3-D images with random affines: pad-then-crop round trips give the image back; every voxel keeps its world (scanner) position according to the output affine; `inverse()` undoes the chain; lazy resampling equals eager; dict transforms equal array transforms; NumPy equals torch |
+| `intensity` | ScaleIntensity, ScaleIntensityRange(Percentiles), NormalizeIntensity, ThresholdIntensity, ShiftIntensity, ClipIntensityPercentiles against NumPy implementations of their documented formulas; `clip=True` really clips; dtype kept; input not modified; NumPy equals torch; dict equals array |
+| `metrics` | Dice, IoU, confusion matrix vs their definitions; Hausdorff, average surface distance and normalized surface Dice vs brute force over mask boundaries; Dice/IoU identity; ROC AUC vs scikit-learn |
+| `losses` | Dice, Tversky (any alpha, beta), Focal (sigmoid/softmax, with and without background) and Generalized Dice losses vs their formulas; Tversky(0.5, 0.5) equals Dice; reductions consistent; finite gradients; perfect prediction scores zero |
+| `sliding_window` | patch-wise inference equals whole-image inference for voxel-wise predictors, over patch size, overlap, blending, padding, batching, buffering and output form (tensor, tuple, dict, upsampled, resized by a non-integer factor) |
+| `spacing` | Spacing over voxel sizes, `align_corners`, `scale_extent`, size-1 axes: every output voxel has the value at the world position its affine gives it |
+| `compose` | pipelines mixing OneOf/RandomOrder/SomeOf with multi-sample crops: each sample inverts, and its voxels return to their world positions |
+| `patches` | GridPatch over any overlap, offset, `num_patches`, threshold and padding: each patch is the image region at its recorded location, documented stride, full coverage |
+| `datasets` | random call sequences on SmartCacheDataset with failing loads (no duplicated items, `update_cache`/`shutdown` return); PersistentDataset recovers from damaged cache files |
 | `networks` | UNet, BasicUNet, AttentionUnet, SegResNet, DynUNet, DenseNet121 over architecture settings: output shape, finite output, batch invariance in eval mode, determinism, state_dict round trip |
 
 **DeepChem**:
@@ -54,7 +59,7 @@ parameters** of each API together with its data.
 | `metrics` | `dc.metrics.Metric` over every classification and regression score, multitask, thresholds and label formats vs scikit-learn/SciPy (differential); class labels vs one-hot give the same score; concordance index vs brute force; BEDROC independent of sample order |
 | `transformers` | Normalization, MinMax, Log, Clipping, Power and Balancing transformers: `untransform` undoes `transform`; outputs have their documented properties (mean 0/std 1, range [0, 1], clipped, powers); balanced class weights; input dataset not modified |
 | `splitters` | Random, index, stratified, group, scaffold, molecular-weight, MaxMin, Butina and fingerprint splitters over fractions and seeds: train/valid/test disjoint and covering, requested sizes, groups and scaffolds kept together, same seed same split, k-fold partitions |
-| `featurizers` | Circular (Morgan) fingerprints, MACCS keys, RDKit descriptors and graph-convolution features over their settings: the same molecule written as different SMILES or as a Mol object gets the same features; fingerprints match RDKit (differential); one node per atom and two edges per bond |
+| `featurizers` | Circular (Morgan) fingerprints, MACCS keys, RDKit descriptors and graph-convolution features over their settings: the same molecule written as different SMILES or as a Mol object gets the same features; fingerprints and descriptors match RDKit (differential), descriptors in the order requested; one node per atom and two edges per bond |
 
 **Boltz**:
 
@@ -91,8 +96,10 @@ Failures come in two kinds:
 ### Known bugs never block fuzzing
 
 * Python exceptions and failed checks are caught inside the harness, recorded once per
-  **signature** (the check, or the exception type and the innermost function in the project, with
-  no line numbers, so a bug keeps its signature as upstream code moves), and fuzzing continues.
+  **signature** (the check, or the exception type, the innermost function in the project and the
+  message with its numbers blanked out; no line numbers, so a bug keeps its signature as upstream
+  code moves, but a new crash in a function with a known crash gets its own issue), and fuzzing
+  continues.
 * Hangs, out-of-memory and native crashes end the libFuzzer process. The runner replays the input
   to find where it hangs or crashes (Python stack via `faulthandler`), records it, removes it from
   the corpus so it cannot crash the next start, and restarts fuzzing for the time left.
@@ -119,7 +126,8 @@ Later runs keep each issue current: a known finding updates "Last seen" and the 
 closed as *completed* is reopened if the bug comes back; *not planned* stops tracking. Before
 fuzzing, every run also replays the saved input of each open issue at the new upstream commit, and
 labels issues whose input stopped failing `no-longer-reproduces` (with one comment), so fixes are
-easy to spot. The priority label is set once, so a priority changed by hand is kept.
+easy to spot. The same replay moves an issue to a finer signature when the signature format gains
+detail (e.g. the message class), so the bug is not filed twice. The priority label is set once, so a priority changed by hand is kept.
 
 ## Continuous fuzzing
 

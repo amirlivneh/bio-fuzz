@@ -64,7 +64,7 @@ def check_sites(seq: str, enzymes: list[str], circular: bool) -> None:
 
 def test_one_input(data: bytes) -> None:
     p = harness.Params(data)
-    enzymes = sorted({p.pick(ENZYMES) for _ in range(p.int(1, 3))})
+    enzymes = list(dict.fromkeys(p.pick(ENZYMES) for _ in range(p.int(1, 3))))  # in the order drawn, not sorted
     sites = [str(getattr(Restriction, e).site) for e in enzymes]
     seq = dna(p, 120, plant=sites, lowercase_ok=False)
     circular = p.bool()

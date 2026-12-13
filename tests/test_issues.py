@@ -112,3 +112,28 @@ def test_titles_for_each_kind():
     assert title("monai", f) == "[monai/spatial] `sliding_window_inference` raises IndexError: index 3 is out of bounds"
     f = _finding(kind="hang", signature="hang in chemprop/utils/utils.py:make_mol")
     assert title("chemprop", f) == "[chemprop/spatial] `make_mol` hangs on a small input"
+
+
+def test_resign_moves_an_issue_to_a_finer_signature_only():
+    from biofuzz.issues import resign
+
+    gh = FakeGitHub()
+    coarse = "RuntimeError in monai/inferers/utils.py:sliding_window_inference"
+    file_issues(_report(kind="crash", signature=coarse, exception="RuntimeError", message="boom 1"), gh)
+    issue = gh.issues[0]
+    fine = _finding(kind="crash", signature=coarse + ": boom N")
+    assert resign(gh, issue, "monai", fine)
+    assert f"monai|spatial|{coarse}: boom N" in gh.issues[0]["body"]
+    assert f"- Signature: `{coarse}: boom N`" in gh.issues[0]["body"]
+    # a known issue is now recognized under the fine signature, not filed again
+    done = file_issues(_report(kind="crash", signature=coarse + ": boom N", exception="RuntimeError", message="boom 2"), gh)
+    assert done["known"] and len(gh.issues) == 1
+    # an input that now hits a different bug does not move the issue
+    other = _finding(kind="crash", signature="ValueError in monai/x.py:f: other")
+    assert not resign(gh, gh.issues[0], "monai", other)
+
+
+def test_title_finds_function_in_fine_crash_signature():
+    f = _finding(kind="crash", signature="IndexError in monai/inferers/utils.py:sliding_window_inference: index N",
+                 exception="IndexError", message="index 3 is out of bounds")
+    assert title("monai", f) == "[monai/spatial] `sliding_window_inference` raises IndexError: index 3 is out of bounds"

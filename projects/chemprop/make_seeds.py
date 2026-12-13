@@ -86,6 +86,13 @@ def main():
         "metrics",
         [b"".join(struct.pack("<d", rng.uniform(-50, 50)) for _ in range(40)) for _ in range(10)],
     )
+    write_featurizer_settings()
+
+
+def write_featurizer_settings():
+    # Decoded with FuzzedDataProvider (every byte string is valid), so random bytes of a few lengths.
+    rng = random.Random("featurizer_settings")
+    write("featurizer_settings", [bytes(rng.randrange(256) for _ in range(n)) for n in [32, 64, 128, 256] * 6])
 
 
 if __name__ == "__main__":

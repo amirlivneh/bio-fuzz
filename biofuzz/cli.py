@@ -136,12 +136,23 @@ def cmd_verify_issues(a) -> int:
             fh.write(data)
         env = campaign._env(project, target, None)
         env["BIOFUZZ_HANG_SECONDS"] = str(unit)
+        finding = None
         try:
-            rc = subprocess.run([sys.executable, str(project.harness(target)), "--reproduce", fh.name], env=env,
-                                capture_output=True, timeout=unit * 3 + 60).returncode
+            res = subprocess.run([sys.executable, str(project.harness(target)), "--finding", fh.name], env=env,
+                                 capture_output=True, text=True, errors="replace", timeout=unit * 3 + 60)
+            rc = res.returncode
+            if rc == 1:
+                try:  # the JSON record is the last thing printed; the project may print before it
+                    finding = json.loads(res.stdout[res.stdout.rindex("\n{\n") + 1:] if "\n{\n" in res.stdout
+                                         else res.stdout)
+                except ValueError:
+                    finding = None
         except subprocess.TimeoutExpired:
             rc = -1
         os.unlink(fh.name)
+        if finding:
+            finding["target"] = target
+            issues.resign(api, issue, project.name, finding, dry_run=a.dry_run)
         state = issues.mark_reproduction(api, issue, rc != 0, where, dry_run=a.dry_run)
         print(f"#{issue['number']} {issue['title']}: {state}")
     return 0

@@ -6,10 +6,18 @@ constant images, plateaus, zeros and large magnitudes), picks one transform and 
 (ranges, clipping, ``nonzero``, ``channel_wise``, percentiles, thresholds...), and checks:
 
 1. The result matches an independent float64 NumPy implementation of the formula in MONAI's
-   docstring.
-2. NumPy and torch inputs give the same result.
-3. The dictionary version gives the same result as the array version.
-4. The input is not modified in place.
+   docstring, with a tolerance set by the dtype MONAI documents computing in (so a silent
+   float64 -> float32 downgrade is caught) and by the conditioning of the formula.
+2. ``clip=True`` really clips to ``[b_min, b_max]`` (each bound that is not None), in every case,
+   including a degenerate range (``a_min == a_max``, e.g. both percentiles 0 on a sparse image).
+3. A constant image (or channel) normalizes to 0.
+4. Transforms without a ``dtype`` argument keep the input dtype.
+5. NumPy and torch inputs give the same result.
+6. The dictionary version gives the same result as the array version.
+7. The input is not modified in place.
+
+ScaleIntensityRangePercentiles (including ``relative=True`` and sparse images) is drawn as a variant
+of ScaleIntensityRange.
 """
 
 from biofuzz import harness
@@ -49,28 +57,45 @@ def ref_scale_intensity_range(x, a_min, a_max, b_min, b_max, clip):
     out = (x - a_min) / (a_max - a_min)
     if b_min is not None and b_max is not None:
         out = out * (b_max - b_min) + b_min
-    if clip:
+    if clip and (b_min is not None or b_max is not None):
         out = np.clip(out, b_min, b_max)
     return out
 
 
 def ref_normalize(x, nonzero, channel_wise):
-    def one(a):
+    """(normalized image, mask of voxels that belong to a constant group).
+
+    MONAI documents dividing by the standard deviation, or by 1 when it is 0. The values are exact
+    float32 numbers, so the true standard deviation is 0 only when all of them are equal; any other
+    image, however small its spread, is divided by its real standard deviation.
+    """
+    const = np.zeros(x.shape, dtype=bool)
+
+    def one(a, idx):
         out = a.copy()
         mask = a != 0 if nonzero else np.ones_like(a, dtype=bool)
         if not mask.any():
             return out
         vals = a[mask]
         mean = vals.mean()
-        std = vals.std()
-        if std <= 1e-6 * max(1.0, abs(mean)):  # constant (up to float32 rounding): MONAI divides by 1
+        if vals.max() == vals.min():
             std = 1.0
+            const[idx][mask] = True
+        else:
+            std = vals.std()
         out[mask] = (vals - mean) / std
         return out
 
     if channel_wise:
-        return np.stack([one(c) for c in x])
-    return one(x)
+        return np.stack([one(c, i) for i, c in enumerate(x)]), const
+    return one(x, slice(None)), const
+
+
+def ref_scale_intensity_range_percentiles(x, lower, upper, b_min, b_max, clip, relative):
+    a_min, a_max = np.percentile(x, lower), np.percentile(x, upper)
+    if relative:
+        b_min, b_max = (b_max - b_min) * lower / 100.0 + b_min, (b_max - b_min) * upper / 100.0 + b_min
+    return ref_scale_intensity_range(x, a_min, a_max, b_min, b_max, clip), (a_min, a_max, b_min, b_max)
 
 
 def ref_threshold(x, threshold, above, cval):
@@ -129,7 +154,7 @@ def test_one_input(data: bytes) -> None:
         if 0 < spread <= 1e-5 * max(1.0, float(np.abs(xd).max())):
             x = np.round(x, 3) if np.abs(x).max() > 1 else np.zeros_like(x)  # avoid ill-conditioned near-constant images
             xd = x.astype(np.float32).astype(np.float64)
-        want = ref_normalize(xd, kw["nonzero"], kw["channel_wise"])
+        want, const = ref_normalize(xd, kw["nonzero"], kw["channel_wise"])
     elif kind == "ThresholdIntensity":
         kw = dict(threshold=p.float(-1000, 1000), above=p.bool(), cval=p.float(-5, 5))
         thr = x.dtype.type(kw["threshold"])  # MONAI compares in the image's dtype
@@ -144,6 +169,32 @@ def test_one_input(data: bytes) -> None:
             lower = 5.0
         kw = dict(lower=lower, upper=upper)
         want = ref_clip_percentiles(xd, lower, upper)
+
+    # Settings added later are drawn from the bytes after the ones above, so inputs saved before keep
+    # decoding to the same call (a byte that is missing reads as 0, the first option).
+    if kind == "ScaleIntensityRange":
+        bounds = p.pick(["both", "no b_min", "no b_max", "neither"])
+        if bounds in ("no b_min", "neither"):
+            kw["b_min"] = None
+        if bounds in ("no b_max", "neither"):
+            kw["b_max"] = None
+        if p.bool():  # ScaleIntensityRangePercentiles: a_min/a_max are percentiles of the image
+            kind = "ScaleIntensityRangePercentiles"
+            if p.bool():  # sparse image: most voxels 0 (PET, lesion maps), so low percentiles are 0
+                keep = np.zeros(x.size, dtype=bool)
+                keep[[p.int(0, x.size - 1) for _ in range(p.int(1, 3))]] = True
+                x = np.where(keep.reshape(x.shape), x, 0).astype(x.dtype)
+                xd = x.astype(np.float64)
+            lower = p.float(0, 50)
+            upper = p.float(lower, 100)
+            relative = p.bool() and bounds == "both"
+            kw = dict(lower=lower, upper=upper, b_min=kw["b_min"], b_max=kw["b_max"], clip=kw["clip"],
+                      relative=relative)
+            want, (a_min, a_max, b_lo, b_hi) = ref_scale_intensity_range_percentiles(
+                xd, lower, upper, kw["b_min"], kw["b_max"], kw["clip"], relative)
+        else:
+            a_min, a_max, b_lo, b_hi = kw["a_min"], kw["a_max"], kw["b_min"], kw["b_max"]
+            want = ref_scale_intensity_range(xd, a_min, a_max, b_lo, b_hi, kw["clip"])
 
     call = f"{kind}(" + ", ".join(f"{k}={v!r}" for k, v in kw.items()) + ")"
     harness.note("image", f"shape {x.shape}, dtype {dtype}, min {x.min():.6g}, max {x.max():.6g}")
@@ -167,21 +218,43 @@ def test_one_input(data: bytes) -> None:
                   f"{call} returns NaN or inf where the documented formula gives a finite value",
                   check="finite", expected=want, got=got,
                   why="NaNs propagate silently through training and inference and ruin every prediction they touch.")
-    vals = xd[xd != 0] if kind == "NormalizeIntensity" and kw["nonzero"] else xd
-    if kind == "NormalizeIntensity" and not kw["channel_wise"] and vals.size > 1 and np.ptp(vals) == 0:
-        harness.check(np.abs(got).max() <= 1e-3,
+    if kind in ("ThresholdIntensity", "ShiftIntensity", "ClipIntensityPercentiles"):
+        harness.check(got.dtype == x.dtype, f"{kind} changes the image dtype from {x.dtype} to {got.dtype}",
+                      check="output dtype", expected=str(x.dtype), got=str(got.dtype), priority=harness.MID,
+                      why="This transform has no dtype argument, so it should keep the input's precision; "
+                          "float64 images silently lose about 9 significant digits.")
+    if kind in ("ScaleIntensityRange", "ScaleIntensityRangePercentiles") and kw["clip"]:
+        lo_ok = b_lo is None or (got >= b_lo - 1e-5 * max(1.0, abs(b_lo))).all()
+        hi_ok = b_hi is None or (got <= b_hi + 1e-5 * max(1.0, abs(b_hi))).all()
+        harness.check(lo_ok and hi_ok,
+                      f"{call} returns values outside [b_min, b_max] although clip=True",
+                      check=f"{kind} clips to [b_min, b_max]", expected=f"all values in [{b_lo}, {b_hi}]",
+                      got=f"values from {float(got.min()):.6g} to {float(got.max()):.6g}"
+                          + (" (a_min == a_max)" if a_max == a_min else ""),
+                      why="clip=True promises the output range the model was trained on. Unclipped values (e.g. "
+                          "0 to 900 instead of 0 to 1 on a sparse PET or lesion image) push inputs far outside it.")
+    if kind == "NormalizeIntensity" and const.sum() > 1:
+        harness.check(np.abs(got[const]).max() <= 1e-3,
                       "NormalizeIntensity turns a constant image into -1/+1 instead of 0",
                       check="constant image normalizes to 0", expected=np.zeros_like(xd), got=got, priority=harness.MID,
                       why="Blank slices and uniform padding regions are common in medical images. Rounding in the "
                           "mean gives a tiny non-zero std, so x - mean is divided by ~1e-10 and every voxel becomes "
                           "-1 or +1, a fake full-contrast image.")
-    tol = 1e-4 if got.dtype == np.float32 or dtype == "float32" else 1e-9
+    # Tolerance from the dtype MONAI documents computing in (dtype=float32 by default for the scaling
+    # and normalizing transforms; the input dtype for the others), never from the output's dtype.
+    float32_math = kind in ("ScaleIntensity", "ScaleIntensityRange", "ScaleIntensityRangePercentiles",
+                            "NormalizeIntensity")
+    tol = 1e-4 if float32_math or dtype == "float32" else 1e-9
     if kind == "NormalizeIntensity":  # float32 mean/std lose digits when the spread is small vs the mean
         v = xd[xd != 0] if kw["nonzero"] else xd
         if v.size > 1 and v.std() > 0:
             tol *= max(1.0, float(np.abs(v).max() / v.std()))
-    scale = max(1.0, float(np.abs(want[finite]).max()) if finite.any() else 1.0)
-    err = float(np.abs(got[finite].astype(np.float64) - want[finite]).max()) if finite.any() else 0.0
+    if kind in ("ScaleIntensityRange", "ScaleIntensityRangePercentiles") and a_max > a_min:
+        # x - a_min is rounded to float32 at the magnitude of x and a_min, then divided by a tiny range
+        tol *= max(1.0, 10 * max(float(np.abs(xd).max()), abs(a_min), abs(a_max)) / (a_max - a_min))
+    check_mask = finite & ~const if kind == "NormalizeIntensity" else finite  # constant groups: check above
+    scale = max(1.0, float(np.abs(want[check_mask]).max()) if check_mask.any() else 1.0)
+    err = float(np.abs(got[check_mask].astype(np.float64) - want[check_mask]).max()) if check_mask.any() else 0.0
     harness.check(err <= tol * scale, f"{call} disagrees with its documented formula",
                   check=f"{kind} matches formula", expected=want, got=got,
                   why="Intensity normalization feeds every model; a wrong formula shifts all inputs away from what "

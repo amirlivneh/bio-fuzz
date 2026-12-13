@@ -8,6 +8,10 @@ applied to the whole image, whatever the patch size, overlap, blending mode, pad
 and buffering. Image size, channels, patch size (including patches larger than the image),
 ``overlap``, ``mode``, ``sigma_scale``, ``padding_mode``, ``sw_batch_size``, ``buffer_steps``,
 ``buffer_dim`` and the predictor's output form (tensor, tuple, dict, upsampled) are all fuzzed.
+
+The predictor may also resize each patch by a non-integer factor (e.g. 7 -> 61 voxels). Then
+inference must not fail, and when one window covers the whole image the result must equal the
+predictor's output on the whole image.
 """
 
 from biofuzz import harness
@@ -15,6 +19,7 @@ from biofuzz import harness
 with harness.instrumented_imports("monai"):
     import numpy as np
     import torch
+    import torch.nn.functional as F
 
     from monai.inferers import sliding_window_inference
 
@@ -22,6 +27,51 @@ import warnings  # noqa: E402
 
 warnings.filterwarnings("ignore")
 torch.set_num_threads(1)
+
+
+def non_integer_zoom(p, nd, b, c, shape, seed):
+    """The predictor resizes every patch from roi to out_patch voxels, a non-integer factor."""
+    whole = p.bool()  # one window that covers the image exactly
+    roi = list(shape) if whole else [p.int(1, s + 2) for s in shape]
+    out_patch = [r * p.int(1, 3) + p.int(1, max(1, r - 1)) if r > 1 else p.int(2, 9) for r in roi]
+    overlap = p.pick([0.0, 0.25, 0.5])
+    mode = p.pick(["constant", "gaussian"])
+    x = torch.from_numpy(np.random.default_rng(seed).normal(size=[b, c, *shape]).astype(np.float32))
+
+    def predictor(t):
+        return F.interpolate(2 * t + 1, size=out_patch if t.shape[2:] == tuple(roi) else
+                             [int(round(s * o / r)) for s, o, r in zip(t.shape[2:], out_patch, roi)], mode="nearest")
+
+    call = (f"sliding_window_inference(x, roi_size={roi}, sw_batch_size=1, predictor=predictor, overlap={overlap!r}, "
+            f"mode={mode!r})")
+    harness.note("image", f"shape {tuple(x.shape)}, standard normal values (seed {seed})")
+    harness.note("predictor", f"2x + 1, resized from {roi} to {out_patch} voxels (nearest)")
+    harness.note("call", call)
+    harness.code(
+        f"x = torch.from_numpy(np.random.default_rng({seed}).normal(size={[b, c, *shape]}).astype(np.float32))",
+        "def predictor(t):",
+        f"    return F.interpolate(2 * t + 1, size={out_patch}, mode='nearest')",
+        f"out = {call}",
+        "print(out.shape)",
+        imports=["import numpy as np", "import torch", "import torch.nn.functional as F",
+                 "from monai.inferers import sliding_window_inference"],
+    )
+    with torch.no_grad():
+        out = sliding_window_inference(x, roi_size=roi, sw_batch_size=1, predictor=predictor, overlap=overlap,
+                                       mode=mode)
+        if whole:
+            want = predictor(x)
+            out = out.as_tensor() if hasattr(out, "as_tensor") else out
+            harness.check(tuple(out.shape) == tuple(want.shape),
+                          "sliding_window_inference returns the wrong shape for a predictor that resizes by a "
+                          "non-integer factor", check="output shape (non-integer zoom)",
+                          expected=tuple(want.shape), got=tuple(out.shape))
+            harness.check(torch.allclose(out, want, rtol=1e-4, atol=1e-4),
+                          "sliding_window_inference with one window over the whole image differs from running the "
+                          "predictor on the image", check="patch-wise equals whole-image (non-integer zoom)",
+                          expected=want, got=out,
+                          why="Models that change resolution (super-resolution, some decoders) have output sizes that "
+                              "are not integer multiples of the input.")
 
 
 def test_one_input(data: bytes) -> None:
@@ -42,6 +92,9 @@ def test_one_input(data: bytes) -> None:
     buffer_steps = p.int(1, 4) if use_buffer else None
     buffer_dim = p.int(-1, nd - 1) if use_buffer else -1
     seed = p.int(0, 2**31 - 1)
+    # Drawn after the settings above, so inputs saved before decode to the same call.
+    if out_form == "zoom" and p.bool():
+        return non_integer_zoom(p, nd, b, c, shape, seed)
 
     x = torch.from_numpy(np.random.default_rng(seed).normal(size=[b, c, *shape]).astype(np.float32))
 
