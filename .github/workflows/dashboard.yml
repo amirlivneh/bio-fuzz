@@ -5,8 +5,8 @@
 # example after changing dashboard/index.html.
 #
 # The previous site (history.json and per-target coverage reports) is the dashboard's only state.
-# It is carried between runs in the Actions cache; nothing is committed. If the cache is gone, the
-# old gh-pages branch is used once as a seed, otherwise the history starts empty.
+# It is carried between runs in the Actions cache; nothing is committed. Runs recorded on the old
+# gh-pages branch are merged in while that branch exists (delete it once the migration is done).
 
 name: dashboard
 
@@ -47,13 +47,22 @@ jobs:
           path: site
           key: dashboard-site-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: dashboard-site-
-      - name: Seed from the old gh-pages branch (cache miss only)
-        if: steps.restore.outputs.cache-matched-key == ''
+      - name: Merge in runs from the old gh-pages branch, if it still exists
         run: |
           mkdir -p site
           if git ls-remote --exit-code --heads origin gh-pages >/dev/null; then
             git fetch --depth 1 origin gh-pages
-            git archive FETCH_HEAD | tar -x -C site
+            mkdir -p old && git archive FETCH_HEAD | tar -x -C old
+            if [ ! -f site/history.json ]; then cp -r old/. site/; fi
+            python - <<'PY'
+          import json, pathlib
+          site, old = pathlib.Path("site/history.json"), pathlib.Path("old/history.json")
+          if old.exists():
+              runs = {r.get("run_url") or r["time"]: r for r in json.loads(old.read_text())}
+              if site.exists():
+                  runs.update({r.get("run_url") or r["time"]: r for r in json.loads(site.read_text())})
+              site.write_text(json.dumps(sorted(runs.values(), key=lambda r: r["time"]), separators=(",", ":")))
+          PY
           fi
       - name: Append this run and rebuild
         env:
