@@ -4,7 +4,13 @@ description: Deep learning toolkit for drug discovery, materials science, quantu
 repo: https://github.com/deepchem/deepchem
 branch: master
 packages: [deepchem]
+# DeepChem is used from a checkout: its setup.py stamps the version with the current second, so a
+# pip build can fail when metadata and wheel are built in different seconds. The checkout is put on
+# sys.path with a .pth file instead, and its dependencies are installed directly.
 install:
-  - pip install "numpy<2" "deepchem @ git+https://github.com/deepchem/deepchem@{commit}" scikit-learn scipy
+  - git clone --filter=blob:none --quiet https://github.com/deepchem/deepchem upstream/deepchem
+  - git -C upstream/deepchem checkout --quiet {commit}
+  - pip install "numpy<2" joblib pandas scikit-learn sympy "scipy>=1.10.1" rdkit
+  - python -c "import site, os; open(os.path.join(site.getsitepackages()[0], 'biofuzz-deepchem.pth'), 'w').write(os.path.abspath('upstream/deepchem') + '\n')"
 targets: {}
 known_issues: []
