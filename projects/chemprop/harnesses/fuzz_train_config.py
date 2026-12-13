@@ -35,6 +35,10 @@ with _common.instrumented_imports("chemprop"):
     from chemprop.cli.utils import pop_attr
 
 _common.quiet_rdkit()
+
+
+def _CTX_reset_code() -> None:
+    _common._CTX.code.clear()
 warnings.filterwarnings("ignore")
 logging.disable(logging.CRITICAL)
 os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
@@ -361,12 +365,30 @@ def run_cli(argv):
 
 def check_predictions(path, name, task, predict_argv):
     df = pd.read_csv(path)
-    assert len(df) == N_DATA_ROWS[name], ("prediction rows", len(df), predict_argv)
+    _common.check(
+        len(df) == N_DATA_ROWS[name],
+        'chemprop predict wrote a different number of rows than the input file has',
+        check='prediction rows',
+        got=("prediction rows", len(df), predict_argv),
+        why='The command finished without an error, so a user would trust this output file.',
+    )
     values = df.select_dtypes("number").to_numpy(float)
-    assert np.isfinite(values).all(), ("non-finite predictions", predict_argv)
+    _common.check(
+        np.isfinite(values).all(),
+        'chemprop predict wrote NaN or infinite predictions after a training run that reported no error',
+        check='finite predictions',
+        got=("non-finite predictions", predict_argv),
+        why='The command finished without an error, so a user would trust this output file.',
+    )
     for column in df.select_dtypes("object").columns:
         if column.endswith("_prob"):
-            assert not df[column].str.contains("nan").any(), ("NaN probabilities", predict_argv)
+            _common.check(
+                not df[column].str.contains("nan").any(),
+                'chemprop predict wrote NaN class probabilities after a training run that reported no error',
+                check='probabilities not NaN',
+                got=("NaN probabilities", predict_argv),
+                why='The command finished without an error, so a user would trust this output file.',
+            )
 
 
 def check_fingerprint(fdp, name, featurization, model_file, run_dir, train_argv):
@@ -378,15 +400,33 @@ def check_fingerprint(fdp, name, featurization, model_file, run_dir, train_argv)
     argv += ["--ffn-block-index", str(fdp.ConsumeIntInRange(0, n_layers))]
     run_cli(argv)
     files = sorted(run_dir.glob("fp*.csv")) + sorted(run_dir.glob("fp*.npz"))
-    assert files, ("no fingerprint output", argv)
+    _common.check(
+        files,
+        'chemprop fingerprint finished without writing an output file',
+        check='fingerprint output exists',
+        got=("no fingerprint output", argv),
+        why='The command finished without an error, so a user would trust this output file.',
+    )
     for f in files:
         values = (
             pd.read_csv(f).select_dtypes("number").to_numpy(float)
             if f.suffix == ".csv"
             else np.load(f)["H"]
         )
-        assert len(values) == N_DATA_ROWS[name], ("fingerprint rows", len(values), argv)
-        assert np.isfinite(values).all(), ("non-finite fingerprint", argv)
+        _common.check(
+            len(values) == N_DATA_ROWS[name],
+            'chemprop fingerprint wrote a different number of rows than the input file has',
+            check='fingerprint rows',
+            got=("fingerprint rows", len(values), argv),
+            why='The command finished without an error, so a user would trust this output file.',
+        )
+        _common.check(
+            np.isfinite(values).all(),
+            'chemprop fingerprint wrote NaN or infinite values',
+            check='finite fingerprints',
+            got=("non-finite fingerprint", argv),
+            why='The command finished without an error, so a user would trust this output file.',
+        )
 
 
 def _encoder_state(model_file):
@@ -410,14 +450,57 @@ def check_fine_tuning(fdp, train_argv, model_file, run_dir):
     except InvalidConfigurationError:
         return
     tuned = sorted((run_dir / "tuned").rglob("best.pt"))
-    assert tuned, ("no fine-tuned model", argv)
+    _common.check(
+        tuned,
+        'chemprop train --checkpoint finished without saving a model',
+        check='fine-tuned model exists',
+        got=("no fine-tuned model", argv),
+        why='The command finished without an error, so a user would trust this output file.',
+    )
     if freeze:
         before = _encoder_state(model_file)
         for f in tuned:
             after = _encoder_state(f)
             for k, v in before.items():
                 if v.is_floating_point() and "running_" not in k:
-                    assert torch.equal(v, after[k]), ("frozen encoder changed", k, argv)
+                    _common.check(
+                        torch.equal(v, after[k]),
+                        '--freeze-encoder did not freeze the encoder: its weights changed during fine-tuning',
+                        check='frozen encoder unchanged',
+                        got=("frozen encoder changed", k, argv),
+                        why='A user who freezes a pretrained encoder gets a different encoder than the one they loaded.',
+                    )
+
+
+def _command(argv, run_dir) -> str:
+    return " ".join(map(str, argv)).replace(str(run_dir), "$RUN").replace(str(WORK / "data"), "$DATA")
+
+
+def _reproducer(name, run_dir, *argvs) -> None:
+    """A script that rebuilds the small data files this input used and runs the same commands."""
+    src = DATASETS[name][0]
+    lines = [
+        "# Run from the root of a chemprop checkout: the data comes from tests/data.",
+        "work = Path(tempfile.mkdtemp())",
+        f"df = pd.read_csv('tests/data/{src}')",
+    ]
+    if name == "multiclass":
+        lines += [f"rare = df[df.iloc[:, 1] != 0].head(8)",
+                  f"df = pd.concat([df[df.iloc[:, 1] == 0].head({N_ROWS} - len(rare)), rare]).sample(frac=1, random_state=0)"]
+    else:
+        lines.append(f"df = df.head({N_ROWS})")
+    lines += [
+        f"df.to_csv(work / '{name}.csv', index=False)",
+        "rng = np.random.default_rng(0)",
+        f"for k in {DESCRIPTOR_WIDTHS}:",
+        f"    np.savez(work / f'{name}_x{{k}}.npz', rng.normal(size=(len(df), k)))",
+    ]
+    for argv in argvs:
+        args = [str(a).replace(str(run_dir), "{work}/run").replace(str(WORK / "data"), "{work}") for a in argv]
+        lines.append(f"subprocess.run(['chemprop'] + [a.format(work=work) for a in {args!r}], check=True)")
+    lines.append("for f in sorted((work / 'run').glob('p*.csv')): print(f.read_text())")
+    _common.code(*lines, imports=["import subprocess", "import tempfile", "from pathlib import Path", "",
+                                  "import numpy as np", "import pandas as pd"])
 
 
 def test_one_input(data: bytes) -> None:
@@ -425,7 +508,8 @@ def test_one_input(data: bytes) -> None:
     run_dir = Path(tempfile.mkdtemp(dir=WORK))
     try:
         argv, name, task, ensemble, featurization = build_train_argv(fdp, run_dir / "train")
-        _common.note("chemprop train", " ".join(map(str, argv)).replace(str(run_dir), "$RUN"))
+        _common.note("chemprop train", _command(argv, run_dir), limit=4000)
+        _reproducer(name, run_dir, argv)
         try:
             run_cli(argv)
         except InvalidConfigurationError:
@@ -433,12 +517,20 @@ def test_one_input(data: bytes) -> None:
         predict_argv = build_predict_argv(
             fdp, name, task, ensemble, featurization, run_dir / "train", run_dir
         )
-        _common.note("chemprop predict", " ".join(map(str, predict_argv)).replace(str(run_dir), "$RUN"))
+        _common.note("chemprop predict", _command(predict_argv, run_dir), limit=4000)
+        _CTX_reset_code()
+        _reproducer(name, run_dir, argv, predict_argv)
         run_cli(predict_argv)
         preds = (
             [run_dir / "p.csv"] if (run_dir / "p.csv").exists() else sorted(run_dir.glob("p_*.csv"))
         )
-        assert preds, predict_argv
+        _common.check(
+            preds,
+            'chemprop predict finished without writing a predictions file',
+            check='prediction file exists',
+            got=predict_argv,
+            why='The command finished without an error, so a user would trust this output file.',
+        )
         for path in preds:
             check_predictions(path, name, task, predict_argv)
 

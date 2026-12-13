@@ -33,17 +33,57 @@ MAX_MOLS = 8
 def _check_batch(dataset, batch) -> None:
     bmg = batch.bmg
     mgs = [dataset[i].mg for i in range(len(dataset))]
-    assert len(bmg) == len(mgs)
-    assert bmg.V.shape[0] == sum(len(mg.V) for mg in mgs)
-    assert bmg.E.shape[0] == sum(len(mg.E) for mg in mgs)
-    assert bmg.batch.shape[0] == bmg.V.shape[0]
-    assert (bmg.batch.diff() >= 0).all()
+    _common.check(
+        len(bmg) == len(mgs),
+        'A batch does not report one graph per molecule',
+        check='batch size',
+        why='A batch that mixes molecules, or mis-indexes atoms and bonds, makes every prediction in it wrong.',
+    )
+    _common.check(
+        bmg.V.shape[0] == sum(len(mg.V) for mg in mgs),
+        "A batch's atom matrix does not hold every molecule's atoms",
+        check='batch atom count',
+        why='A batch that mixes molecules, or mis-indexes atoms and bonds, makes every prediction in it wrong.',
+    )
+    _common.check(
+        bmg.E.shape[0] == sum(len(mg.E) for mg in mgs),
+        "A batch's bond matrix does not hold every molecule's bonds",
+        check='batch bond count',
+        why='A batch that mixes molecules, or mis-indexes atoms and bonds, makes every prediction in it wrong.',
+    )
+    _common.check(
+        bmg.batch.shape[0] == bmg.V.shape[0],
+        'The atom-to-molecule index of a batch does not have one entry per atom',
+        check='batch index length',
+        why='A batch that mixes molecules, or mis-indexes atoms and bonds, makes every prediction in it wrong.',
+    )
+    _common.check(
+        (bmg.batch.diff() >= 0).all(),
+        'The atom-to-molecule index of a batch is not in molecule order',
+        check='batch index sorted',
+        why='A batch that mixes molecules, or mis-indexes atoms and bonds, makes every prediction in it wrong.',
+    )
     if bmg.edge_index.numel():
-        assert bmg.edge_index.max() < bmg.V.shape[0]
+        _common.check(
+            bmg.edge_index.max() < bmg.V.shape[0],
+            'A batched edge points at an atom outside the batch',
+            check='batch edge_index in range',
+            why='A batch that mixes molecules, or mis-indexes atoms and bonds, makes every prediction in it wrong.',
+        )
         # edges never cross molecules after batching
-        assert (bmg.batch[bmg.edge_index[0]] == bmg.batch[bmg.edge_index[1]]).all()
+        _common.check(
+            (bmg.batch[bmg.edge_index[0]] == bmg.batch[bmg.edge_index[1]]).all(),
+            'A batched bond joins atoms of two different molecules',
+            check='batch edges stay in one molecule',
+            why='A batch that mixes molecules, or mis-indexes atoms and bonds, makes every prediction in it wrong.',
+        )
         rev = bmg.rev_edge_index
-        assert (rev[rev] == torch.arange(len(rev))).all()
+        _common.check(
+            (rev[rev] == torch.arange(len(rev))).all(),
+            'In a batch, the reverse of a reverse edge is not the edge itself',
+            check='batch reverse edges',
+            why='A batch that mixes molecules, or mis-indexes atoms and bonds, makes every prediction in it wrong.',
+        )
 
 
 def check_dataset_state(fdp, mols) -> None:
@@ -132,20 +172,42 @@ def test_one_input(data: bytes) -> None:
 
     scaler = dataset.normalize_targets()
     Ys = dataset.Y
-    assert Ys.shape == Y.shape
-    assert (np.isnan(Ys) == np.isnan(Y)).all()
+    _common.check(
+        Ys.shape == Y.shape,
+        'normalize_targets changed the shape of the targets',
+        check='normalize_targets shape',
+        why='Targets are scaled before training and unscaled at prediction time; a mismatch shifts every reported prediction.',
+    )
+    _common.check(
+        (np.isnan(Ys) == np.isnan(Y)).all(),
+        'normalize_targets moved or lost missing (NaN) targets',
+        check='normalize_targets keeps missing targets',
+        why='Targets are scaled before training and unscaled at prediction time; a mismatch shifts every reported prediction.',
+    )
 
     # inverse-transforming through the model-side UnscaleTransform recovers the raw targets
     unscale = UnscaleTransform.from_standard_scaler(scaler).eval()
     scale = ScaleTransform.from_standard_scaler(scaler).eval()
     finite = ~np.isnan(Y)
     recovered = unscale(torch.from_numpy(Ys).float()).numpy()
-    assert np.allclose(recovered[finite], Y[finite], rtol=1e-4, atol=1e-2), (recovered, Y)
+    _common.check(
+        np.allclose(recovered[finite], Y[finite], rtol=1e-4, atol=1e-2),
+        "UnscaleTransform does not recover the raw targets from the dataset's scaled targets",
+        check='unscale recovers targets',
+        got=(recovered, Y),
+        why='Targets are scaled before training and unscaled at prediction time; a mismatch shifts every reported prediction.',
+    )
     # and ScaleTransform maps raw targets onto the dataset's scaled targets. Compare in raw units,
     # since float32 rounding is amplified by 1/scale when a task has a tiny spread.
     rescaled = scale(torch.from_numpy(Y).float()).numpy()
     err_raw = np.abs(rescaled - Ys)[finite] * np.broadcast_to(scaler.scale_, Y.shape)[finite]
-    assert (err_raw <= 1e-2 + 1e-4 * np.abs(Y[finite])).all(), (rescaled, Ys)
+    _common.check(
+        (err_raw <= 1e-2 + 1e-4 * np.abs(Y[finite])).all(),
+        "ScaleTransform does not map raw targets onto the dataset's scaled targets",
+        check='scale matches dataset',
+        got=(rescaled, Ys),
+        why='Targets are scaled before training and unscaled at prediction time; a mismatch shifts every reported prediction.',
+    )
 
     # variances (e.g. MVE or evidential uncertainty) unscale with the square of the scale
     var = np.abs(Ys) + 0.5
@@ -171,8 +233,20 @@ def test_one_input(data: bytes) -> None:
         return
     for rep in zip(*splits):
         flat = [i for part in rep for i in part]
-        assert len(flat) == len(set(flat)), rep  # disjoint
-        assert set(flat) <= set(range(len(mols))), rep
+        _common.check(
+            len(flat) == len(set(flat)),
+            'make_split_indices put one molecule in two of train, validation and test',
+            check='split disjoint',
+            got=rep,
+            why='A molecule in both train and test leaks the answer and inflates the reported test score.',
+        )
+        _common.check(
+            set(flat) <= set(range(len(mols))),
+            'make_split_indices returned an index that is not in the dataset',
+            check='split in range',
+            got=rep,
+            why='Training would crash or silently read another molecule.',
+        )
     # Drawn after everything above, so inputs saved before decode to the same values.
     check_dataset_state(fdp, mols)
 

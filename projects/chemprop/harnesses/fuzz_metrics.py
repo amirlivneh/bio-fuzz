@@ -53,11 +53,23 @@ def check_against_sklearn(fdp, preds, targets, mask) -> None:
         m = cls()
         m.update(preds, targets, mask)
         got, want = m.compute().item(), float(ref(y, p))
-        assert _close(got, want), (cls.__name__, got, want)
+        _common.check(
+            _close(got, want),
+            'MSE or MAE disagrees with scikit-learn on the same masked data',
+            check='mse/mae vs scikit-learn',
+            got=(cls.__name__, got, want),
+            why='This number is what chemprop reports as model quality and uses to pick the best checkpoint.',
+        )
     rmse = RMSE()
     rmse.update(preds, targets, mask)
     want = math.sqrt(skm.mean_squared_error(y, p))
-    assert _close(rmse.compute().item(), want), ("RMSE", rmse.compute().item(), want)
+    _common.check(
+        _close(rmse.compute().item(), want),
+        'RMSE disagrees with scikit-learn on the same masked data',
+        check='rmse vs scikit-learn',
+        got=("RMSE", rmse.compute().item(), want),
+        why='This number is what chemprop reports as model quality and uses to pick the best checkpoint.',
+    )
 
     # R2 is undefined for fewer than two points or constant targets. In float32, near-constant
     # targets lose precision in the total sum of squares, so require a real spread.
@@ -70,7 +82,13 @@ def check_against_sklearn(fdp, preds, targets, mask) -> None:
         # -0.164). Not being fixed for now, so the comparison is skipped. Set
         # FUZZ_FAIL_ON_R2_PRECISION=1 to turn it back on, and delete this block once it is fixed.
         if os.environ.get("FUZZ_FAIL_ON_R2_PRECISION") == "1":
-            assert math.isclose(got, want, rel_tol=1e-2, abs_tol=1e-3), ("R2", got, want)
+            _common.check(
+                math.isclose(got, want, rel_tol=1e-2, abs_tol=1e-3),
+                'R2Score disagrees with scikit-learn',
+                check='r2 vs scikit-learn',
+                got=("R2", got, want),
+                why='This number is what chemprop reports as model quality and uses to pick the best checkpoint.',
+            )
 
     # binary classification: random labels and probabilities on the same mask
     b, t = targets.shape
@@ -83,18 +101,36 @@ def check_against_sklearn(fdp, preds, targets, mask) -> None:
 
     acc = BinaryAccuracy()
     acc.update(probs, labels, mask)
-    assert _close(acc.compute().item(), skm.accuracy_score(yl, hard)), "accuracy"
+    _common.check(
+        _close(acc.compute().item(), skm.accuracy_score(yl, hard)),
+        'BinaryAccuracy disagrees with scikit-learn',
+        check='accuracy vs scikit-learn',
+        got="accuracy",
+        why='This number is what chemprop reports as model quality and uses to pick the best checkpoint.',
+    )
 
     f1 = BinaryF1Score()
     f1.update(probs, labels, mask)
     want = skm.f1_score(yl, hard, zero_division=0)
-    assert _close(f1.compute().item(), want), ("F1", f1.compute().item(), want)
+    _common.check(
+        _close(f1.compute().item(), want),
+        'BinaryF1Score disagrees with scikit-learn',
+        check='f1 vs scikit-learn',
+        got=("F1", f1.compute().item(), want),
+        why='This number is what chemprop reports as model quality and uses to pick the best checkpoint.',
+    )
 
     if 0 < yl.sum() < len(yl):
         auroc = BinaryAUROC()
         auroc.update(probs, labels, mask)
         want = skm.roc_auc_score(yl, pp)
-        assert _close(auroc.compute().item(), want), ("AUROC", auroc.compute().item(), want)
+        _common.check(
+            _close(auroc.compute().item(), want),
+            'BinaryAUROC disagrees with scikit-learn',
+            check='auroc vs scikit-learn',
+            got=("AUROC", auroc.compute().item(), want),
+            why='This number is what chemprop reports as model quality and uses to pick the best checkpoint.',
+        )
 
     # MCC on hard 0/1 predictions, single task so chemprop's per-task mean is one value
     col = mask[:, 0]
@@ -103,7 +139,13 @@ def check_against_sklearn(fdp, preds, targets, mask) -> None:
         mcc = BinaryMCCMetric()
         mcc.update(hard_t, labels[:, :1], mask[:, :1])
         want = skm.matthews_corrcoef(labels[col, 0].long().numpy(), hard_t[col, 0].long().numpy())
-        assert _close(mcc.compute().item(), want), ("MCC", mcc.compute().item(), want)
+        _common.check(
+            _close(mcc.compute().item(), want),
+            "BinaryMCCMetric disagrees with scikit-learn's Matthews correlation coefficient",
+            check='binary mcc vs scikit-learn',
+            got=("MCC", mcc.compute().item(), want),
+            why='This number is what chemprop reports as model quality and uses to pick the best checkpoint.',
+        )
 
 
 def _ref_loss(L, mask, weights, task_weights):
@@ -204,34 +246,76 @@ def test_one_input(data: bytes) -> None:
         m = cls(task_weights=task_weights)
         m.update(*args)
         v = m.compute().item()
-        assert math.isfinite(v) and v >= 0, (cls.__name__, v)
+        _common.check(
+            math.isfinite(v) and v >= 0,
+            'A regression loss is negative, NaN or infinite on finite data',
+            check='regression loss finite',
+            got=(cls.__name__, v),
+            why='This number is what chemprop reports as model quality and uses to pick the best checkpoint.',
+        )
         vals[cls.__name__] = v
 
-    assert math.isclose(vals["RMSE"], math.sqrt(vals["MSE"]), rel_tol=1e-4, abs_tol=1e-4)
-    assert math.isclose(
+    _common.check(
+        math.isclose(vals["RMSE"], math.sqrt(vals["MSE"]), rel_tol=1e-4, abs_tol=1e-4),
+        'RMSE is not the square root of MSE on the same data',
+        check='rmse is sqrt(mse)',
+        why='This number is what chemprop reports as model quality and uses to pick the best checkpoint.',
+    )
+    _common.check(
+        math.isclose(
         vals["BoundedRMSE"], math.sqrt(vals["BoundedMSE"]), rel_tol=1e-4, abs_tol=1e-4
+    ),
+        'BoundedRMSE is not the square root of BoundedMSE on the same data',
+        check='bounded rmse is sqrt(bounded mse)',
+        why='This number is what chemprop reports as model quality and uses to pick the best checkpoint.',
     )
     # bounded losses can only forgive error, never add it
-    assert vals["BoundedMSE"] <= vals["MSE"] * (1 + 1e-5) + 1e-5
-    assert vals["BoundedMAE"] <= vals["MAE"] * (1 + 1e-5) + 1e-5
+    _common.check(
+        vals["BoundedMSE"] <= vals["MSE"] * (1 + 1e-5) + 1e-5,
+        'BoundedMSE is larger than MSE: a bounded loss may forgive error but never add it',
+        check='bounded mse <= mse',
+        why='This number is what chemprop reports as model quality and uses to pick the best checkpoint.',
+    )
+    _common.check(
+        vals["BoundedMAE"] <= vals["MAE"] * (1 + 1e-5) + 1e-5,
+        'BoundedMAE is larger than MAE: a bounded loss may forgive error but never add it',
+        check='bounded mae <= mae',
+        why='This number is what chemprop reports as model quality and uses to pick the best checkpoint.',
+    )
 
     # with uniform weights, MAE <= RMSE (Jensen)
     ones = torch.ones(b)
     mae, mse = MAE(), MSE()
     mae.update(preds, targets, mask, ones)
     mse.update(preds, targets, mask, ones)
-    assert mae.compute().item() <= math.sqrt(mse.compute().item()) * (1 + 1e-4) + 1e-4
+    _common.check(
+        mae.compute().item() <= math.sqrt(mse.compute().item()) * (1 + 1e-4) + 1e-4,
+        'MAE is larger than RMSE with uniform weights',
+        check='mae <= rmse',
+        why='This number is what chemprop reports as model quality and uses to pick the best checkpoint.',
+    )
 
     # a perfect prediction has zero loss
     zero = MSE()
     zero.update(targets, targets, mask, weights)
-    assert zero.compute().item() == 0.0
+    _common.check(
+        zero.compute().item() == 0.0,
+        'MSE of a perfect prediction is not zero',
+        check='perfect prediction scores zero',
+        why='This number is what chemprop reports as model quality and uses to pick the best checkpoint.',
+    )
 
     alpha = fdp.ConsumeFloatInRange(0.01, 0.99)
     q = PointQuantileLoss(alpha=alpha)
     q.update(*args)
     qv = q.compute().item()
-    assert math.isfinite(qv) and qv >= 0, qv
+    _common.check(
+        math.isfinite(qv) and qv >= 0,
+        'PointQuantileLoss is negative, NaN or infinite on finite data',
+        check='quantile loss finite',
+        got=qv,
+        why='This number is what chemprop reports as model quality and uses to pick the best checkpoint.',
+    )
 
     r2 = R2Score()
     r2.update(preds, targets, mask)

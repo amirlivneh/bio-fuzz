@@ -135,17 +135,59 @@ def test_one_input(data: bytes) -> None:
 
     n_v = len(mg.V)
     n_e = len(mg.E)
-    assert mg.V.ndim == 2 and mg.V.shape[1] == featurizer.atom_fdim, mg.V.shape
-    assert n_e % 2 == 0
+    _common.check(
+        mg.V.ndim == 2 and mg.V.shape[1] == featurizer.atom_fdim,
+        "The reaction graph's atom feature matrix does not have atom_fdim columns",
+        check='cgr atom feature shape',
+        got=mg.V.shape,
+        why='Every model trained on this graph learns from wrong atom or bond features, or crashes later in message passing.',
+    )
+    _common.check(
+        n_e % 2 == 0,
+        'The reaction graph has an odd number of directed edges',
+        check='cgr edge count even',
+        why='Every model trained on this graph learns from wrong atom or bond features, or crashes later in message passing.',
+    )
     if n_e:
-        assert mg.E.shape[1] == featurizer.bond_fdim, mg.E.shape
-    assert mg.edge_index.shape == (2, n_e)
-    assert np.isfinite(mg.V).all() and np.isfinite(mg.E).all()
+        _common.check(
+            mg.E.shape[1] == featurizer.bond_fdim,
+            "The reaction graph's bond feature matrix does not have bond_fdim columns",
+            check='cgr bond feature shape',
+            got=mg.E.shape,
+            why='Every model trained on this graph learns from wrong atom or bond features, or crashes later in message passing.',
+        )
+    _common.check(
+        mg.edge_index.shape == (2, n_e),
+        "The reaction graph's edge_index does not match its bond features",
+        check='cgr edge_index shape',
+        why='Every model trained on this graph learns from wrong atom or bond features, or crashes later in message passing.',
+    )
+    _common.check(
+        np.isfinite(mg.V).all() and np.isfinite(mg.E).all(),
+        'Reaction graph features contain NaN or infinity',
+        check='cgr finite features',
+        why='Every model trained on this graph learns from wrong atom or bond features, or crashes later in message passing.',
+    )
     if n_e:
-        assert mg.edge_index.min() >= 0 and mg.edge_index.max() < n_v
+        _common.check(
+            mg.edge_index.min() >= 0 and mg.edge_index.max() < n_v,
+            "The reaction graph's edge_index points at an atom that does not exist",
+            check='cgr edge_index in range',
+            why='Every model trained on this graph learns from wrong atom or bond features, or crashes later in message passing.',
+        )
         rev = mg.rev_edge_index
-        assert (rev[rev] == np.arange(n_e)).all()
-        assert (mg.edge_index[0, rev] == mg.edge_index[1]).all()
+        _common.check(
+            (rev[rev] == np.arange(n_e)).all(),
+            'In a reaction graph, the reverse of a reverse edge is not the edge itself',
+            check='cgr reverse edge is an involution',
+            why='Every model trained on this graph learns from wrong atom or bond features, or crashes later in message passing.',
+        )
+        _common.check(
+            (mg.edge_index[0, rev] == mg.edge_index[1]).all(),
+            'In a reaction graph, a reverse edge does not start where its edge ends',
+            check='cgr reverse edge swaps source',
+            why='Every model trained on this graph learns from wrong atom or bond features, or crashes later in message passing.',
+        )
     check_values(featurizer, mode, mg, rct, pdt)
 
 

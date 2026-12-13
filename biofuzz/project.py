@@ -55,6 +55,15 @@ class Project:
     def seeds(self, target: str) -> Path:
         return self.path / "seeds" / target
 
+    def dictionary(self, target: str) -> Path | None:
+        """A libFuzzer dictionary for the target: ``dicts/<target>.dict``, or the file named by the
+        target's ``dict`` option in project.yaml (``dict: smiles`` is ``dicts/smiles.dict``)."""
+        for name in (f"{target}.dict", f"{self.option(target, 'dict', '')}.dict"):
+            p = self.path / "dicts" / name
+            if name != ".dict" and p.exists():
+                return p
+        return None
+
     def option(self, target: str, key: str, default):
         return (self.target_options.get(target) or {}).get(key, default)
 

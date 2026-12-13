@@ -60,7 +60,7 @@ def test_opens_one_readable_issue_with_priority_then_only_updates():
     done = file_issues(_report(), gh, run_url="https://ci/1", log=quiet)
     assert len(done["new"]) == 1 and len(gh.issues) == 1
     issue = gh.issues[0]
-    assert issue["labels"] == [LABEL, "project: monai", "priority: high"]
+    assert issue["labels"] == [LABEL, "project: monai", "priority: high", "triage: needs-triage"]
     assert {"priority: high", "priority: mid", "priority: low"} <= gh.labels
     assert issue["title"] == "[monai/spatial] Lazy resampling gives different voxels than eager execution"
     body = issue["body"]
@@ -73,7 +73,7 @@ def test_opens_one_readable_issue_with_priority_then_only_updates():
     body = gh.issues[0]["body"]
     assert "Last seen: [run](https://ci/2)" in body and "First seen: [run](https://ci/1)" in body
     assert "- Hits: 8" in body
-    assert gh.issues[0]["labels"] == [LABEL, "project: monai", "priority: high"]  # priority set only once
+    assert gh.issues[0]["labels"] == [LABEL, "project: monai", "priority: high", "triage: needs-triage"]
 
 
 def test_reopens_completed_and_skips_not_planned():
@@ -137,3 +137,45 @@ def test_title_finds_function_in_fine_crash_signature():
     f = _finding(kind="crash", signature="IndexError in monai/inferers/utils.py:sliding_window_inference: index N",
                  exception="IndexError", message="index 3 is out of bounds")
     assert title("monai", f) == "[monai/spatial] `sliding_window_inference` raises IndexError: index 3 is out of bounds"
+
+
+def test_priority_follows_the_evidence():
+    from biofuzz.issues import evidence_labels, priority
+
+    crash = {"kind": "crash", "priority": "mid"}
+    assert priority(crash) == "mid"
+    assert priority(crash | {"validation": True}) == "low"
+    assert priority(crash | {"settings": [["mode", "'a'", "'a'"]], "non_default": []}) == "high"
+    assert priority(crash | {"settings": [["mode", "'b'", "'a'"]], "non_default": ["mode"]}) == "mid"
+    assert evidence_labels(crash | {"validation": True}) == ["validation-error"]
+    assert title("monai", crash | {"target": "spatial", "validation": True, "exception": "ValueError",
+                                   "signature": "ValueError in monai/x.py:f: bad", "message": "bad"}) == \
+        "[monai/spatial] `f` rejects the input with ValueError: bad"
+
+
+def test_new_issue_has_upstream_status_and_settings():
+    gh = FakeGitHub()
+    file_issues(_report(settings=[["lazy", "True", "False"], ["mode", "'x'", "'x'"]], non_default=["lazy"],
+                        files={"data.csv": "smiles,y\nC,1\n"}), gh, log=quiet)
+    body = gh.issues[0]["body"]
+    assert "### Upstream status" in body and "Releases affected: not checked yet" in body
+    assert "`lazy=True` (default `False`)" in body and "The other 1 are at their defaults" in body
+    assert "Save as `data.csv`" in body
+
+
+def test_readiness_block_is_replaced_and_regression_raises_priority_once():
+    from biofuzz.issues import readiness_block, update_readiness
+
+    gh = FakeGitHub()
+    file_issues(_report(kind="crash", priority="mid", signature="ValueError in monai/x.py:f: bad"), gh, log=quiet)
+    issue = gh.issues[0]
+    update_readiness(gh, issue, readiness_block(["- **Regression:** 1.4.0 passes; it fails since 1.5.0."]),
+                     ["regression", "affects-release"], [], True, log=quiet)
+    assert "fails since 1.5.0" in issue["body"] and "not checked yet" not in issue["body"]
+    assert {"regression", "affects-release", "priority: high"} <= set(issue["labels"]) and "priority: mid" not in issue["labels"]
+    update_readiness(gh, issue, readiness_block(["- again"]), ["regression"], ["affects-release"], True, log=quiet)
+    assert "priority: high" in issue["labels"] and "affects-release" not in issue["labels"]
+    assert issue["body"].count("### Upstream status") == 1
+    # a known finding keeps the block when its hit count is updated
+    file_issues(_report(kind="crash", priority="mid", signature="ValueError in monai/x.py:f: bad"), gh, log=quiet)
+    assert "- again" in gh.issues[0]["body"]

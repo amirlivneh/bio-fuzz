@@ -67,19 +67,71 @@ def test_one_input(data: bytes) -> None:
     n_atoms, n_bonds = mol.GetNumAtoms(), mol.GetNumBonds()
     mg = featurizer(mol)
 
-    assert mg.V.shape == (max(n_atoms, 1), featurizer.atom_fdim), (mg.V.shape, n_atoms)
-    assert mg.E.shape == (2 * n_bonds, featurizer.bond_fdim), (mg.E.shape, n_bonds)
-    assert mg.edge_index.shape == (2, 2 * n_bonds)
-    assert mg.rev_edge_index.shape == (2 * n_bonds,)
-    assert np.isfinite(mg.V).all() and np.isfinite(mg.E).all()
+    _common.check(
+        mg.V.shape == (max(n_atoms, 1), featurizer.atom_fdim),
+        'The atom feature matrix does not have one row per atom and atom_fdim columns',
+        check='atom feature matrix shape',
+        got=(mg.V.shape, n_atoms),
+        why='Every model trained on this graph learns from wrong atom or bond features, or crashes later in message passing.',
+    )
+    _common.check(
+        mg.E.shape == (2 * n_bonds, featurizer.bond_fdim),
+        'The bond feature matrix does not have two rows per bond and bond_fdim columns',
+        check='bond feature matrix shape',
+        got=(mg.E.shape, n_bonds),
+        why='Every model trained on this graph learns from wrong atom or bond features, or crashes later in message passing.',
+    )
+    _common.check(
+        mg.edge_index.shape == (2, 2 * n_bonds),
+        'edge_index does not hold two directed edges per bond',
+        check='edge_index shape',
+        why='Every model trained on this graph learns from wrong atom or bond features, or crashes later in message passing.',
+    )
+    _common.check(
+        mg.rev_edge_index.shape == (2 * n_bonds,),
+        'rev_edge_index does not hold one entry per directed edge',
+        check='rev_edge_index shape',
+        why='Every model trained on this graph learns from wrong atom or bond features, or crashes later in message passing.',
+    )
+    _common.check(
+        np.isfinite(mg.V).all() and np.isfinite(mg.E).all(),
+        'Atom or bond features contain NaN or infinity',
+        check='finite features',
+        why='Every model trained on this graph learns from wrong atom or bond features, or crashes later in message passing.',
+    )
     if n_bonds:
-        assert mg.edge_index.min() >= 0 and mg.edge_index.max() < n_atoms
+        _common.check(
+            mg.edge_index.min() >= 0 and mg.edge_index.max() < n_atoms,
+            'edge_index points at an atom that does not exist',
+            check='edge_index in range',
+            why='Every model trained on this graph learns from wrong atom or bond features, or crashes later in message passing.',
+        )
         # the reverse of every edge is its partner, and reversing twice is the identity
         rev = mg.rev_edge_index
-        assert (rev[rev] == np.arange(2 * n_bonds)).all()
-        assert (mg.edge_index[0, rev] == mg.edge_index[1]).all()
-        assert (mg.edge_index[1, rev] == mg.edge_index[0]).all()
-        assert (mg.E[rev] == mg.E).all()
+        _common.check(
+            (rev[rev] == np.arange(2 * n_bonds)).all(),
+            'The reverse of a reverse edge is not the edge itself',
+            check='reverse edge is an involution',
+            why='Every model trained on this graph learns from wrong atom or bond features, or crashes later in message passing.',
+        )
+        _common.check(
+            (mg.edge_index[0, rev] == mg.edge_index[1]).all(),
+            'A reverse edge does not start where its edge ends',
+            check='reverse edge swaps source',
+            why='Every model trained on this graph learns from wrong atom or bond features, or crashes later in message passing.',
+        )
+        _common.check(
+            (mg.edge_index[1, rev] == mg.edge_index[0]).all(),
+            'A reverse edge does not end where its edge starts',
+            check='reverse edge swaps destination',
+            why='Every model trained on this graph learns from wrong atom or bond features, or crashes later in message passing.',
+        )
+        _common.check(
+            (mg.E[rev] == mg.E).all(),
+            'The two directions of a bond carry different bond features',
+            check='reverse edge features',
+            why='Every model trained on this graph learns from wrong atom or bond features, or crashes later in message passing.',
+        )
 
     # differential check against chemprop v1 (V1 mode only)
     if featurizer is FEATURIZERS[MODES.index(AtomFeatureMode.V1)]:

@@ -6,9 +6,17 @@ The signature is kept as a hidden marker in the issue body, so later runs find t
   are updated (an edit, which notifies nobody). Fuzzing is never blocked by it.
 * closed as completed: the bug is back, so the issue is reopened with a comment (*regressed*).
 * closed as not planned: left alone (*ignored*).
-* no issue: one is opened (*new*), labelled ``fuzz-finding``, ``project: <name>`` and
-  ``priority: high|mid|low``. The priority label is only set when the issue is opened, so a
-  priority changed by hand is kept.
+* no issue: one is opened (*new*), labelled ``fuzz-finding``, ``project: <name>``,
+  ``priority: high|mid|low`` and ``triage: needs-triage``. Priority follows the evidence (kind of
+  failure, whether the project rejected the input on purpose, whether default settings suffice,
+  later whether a release is affected and whether it is a regression). A priority changed by
+  hand is kept: bio-fuzz only moves a priority label it set itself.
+
+Every issue carries an *Upstream status* block that answers what a maintainer asks first: which
+releases are affected, since when, whether default settings are enough, and which upstream issues
+look related. ``biofuzz readiness`` (see :mod:`biofuzz.readiness`) keeps that block current.
+Triage moves by hand through the ``triage:`` labels: needs-triage, confirmed,
+upstream-candidate, reported-upstream, fixed-upstream.
 
 Issues are only filed in the repository given with ``--repo`` (this one), never upstream.
 """
@@ -27,8 +35,26 @@ from typing import Callable, Optional
 LABEL = "fuzz-finding"
 STALE_LABEL = "no-longer-reproduces"
 PRIORITY_LABELS = {"high": "b60205", "mid": "fbca04", "low": "c2e0c6"}
+TRIAGE_LABELS = {
+    "needs-triage": "Not looked at by a person yet",
+    "confirmed": "A person confirmed it is a real defect",
+    "upstream-candidate": "Worth reporting upstream",
+    "reported-upstream": "Reported upstream (link in a comment)",
+    "fixed-upstream": "Fixed upstream",
+}
+EVIDENCE_LABELS = {
+    "affects-release": ("0e8a16", "Reproduces on the latest release, not only the development branch"),
+    "regression": ("d93f0b", "An earlier release gives the right answer"),
+    "default-settings": ("5319e7", "Fails with every setting at its default"),
+    "validation-error": ("bfdadc", "The project rejects the input on purpose; a defect only if the input is documented as valid"),
+    "behavior-change": ("f9d0c4", "A result differs between the latest release and the development branch"),
+    "upstream-pr": ("c5def5", "Seen while fuzzing an open upstream pull request"),
+}
+_PRIO_RE = re.compile(r"<!-- biofuzz-priority: (\w+) -->")
+_READY_RE = re.compile(r"<!-- biofuzz-readiness:start -->.*?<!-- biofuzz-readiness:end -->", re.DOTALL)
+_ORDER = ["low", "mid", "high"]
 MARKER = "biofuzz-signature"
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
 _MARKER_RE = re.compile(r"<!-- " + MARKER + r": (.+?) -->")
 _INPUT_RE = re.compile(r"<!-- biofuzz-input: ([A-Za-z0-9+/=]*) -->")
 _FORMAT_RE = re.compile(r"<!-- biofuzz-format: (\d+) -->")
@@ -39,6 +65,92 @@ FUZZER_URL = "https://github.com/amirlivneh/bio-fuzz"
 
 Api = Callable[[str, str, Optional[dict]], object]
 
+def priority(finding: dict) -> str:
+    """Priority from the evidence available when the finding is filed.
+
+    A wrong result is high (the harness may say otherwise). A crash is mid; low when the project
+    raised the error on purpose (input validation); high when no setting had to leave its default,
+    because then ordinary use hits it. Hangs and memory are low, native crashes mid.
+    """
+    kind, base = finding.get("kind"), finding.get("priority", "mid")
+    if kind != "crash":
+        return base
+    if finding.get("validation"):
+        return "low"
+    if finding.get("settings") and not finding.get("non_default"):
+        return "high"
+    return base
+
+
+def evidence_labels(finding: dict) -> list[str]:
+    out = []
+    if finding.get("validation"):
+        out.append("validation-error")
+    if finding.get("settings") and not finding.get("non_default"):
+        out.append("default-settings")
+    if finding.get("kind") == "behavior-change":
+        out.append("behavior-change")
+    if finding.get("pr"):
+        out.append("upstream-pr")
+    return out
+
+
+def _settings_lines(finding: dict) -> list[str]:
+    settings = finding.get("settings") or []
+    if not settings:
+        return []
+    changed = [(k, v, d) for k, v, d in settings if v != d]
+    if not changed:
+        return ["", f"**Settings:** fails with every setting at its default ({len(settings)} settings checked)."]
+    shown = ", ".join(f"`{k}={v}` (default `{d}`)" for k, v, d in changed[:8])
+    return ["", f"**Settings away from their defaults:** {shown}" + (" ..." if len(changed) > 8 else "") +
+            f". The other {len(settings) - len(changed)} are at their defaults."]
+
+
+def readiness_block(lines: list[str]) -> str:
+    return "\n".join(["<!-- biofuzz-readiness:start -->", "### Upstream status", "", *lines, "",
+                      "<!-- biofuzz-readiness:end -->"])
+
+
+def related_upstream(api: Api, upstream_repo: str, finding: dict, limit: int = 5) -> list[dict]:
+    """Upstream issues and pull requests that mention the failing function or the error message."""
+    m = re.match(r"https://github\.com/([^/]+/[^/.]+)", upstream_repo or "")
+    if not m:
+        return []
+    where = _where(finding)
+    func = where.rsplit(":", 1)[-1] if where else ""
+    words = [w for w in re.findall(r"[A-Za-z_]{4,}", _first_line(finding.get("message") or finding.get("summary") or "", 200))
+             if w not in ("with", "that", "this", "from", "must", "have", "should")][:6]
+    queries = []
+    if func and not func.startswith("test_one_input"):
+        queries.append(f'"{func}" {finding.get("exception") or ""}'.strip())
+    if words:
+        queries.append(" ".join(words))
+    found: dict[int, dict] = {}
+    for q in queries:
+        try:
+            url = "https://api.github.com/search/issues?per_page=5&q=" + urllib.parse.quote(f"repo:{m.group(1)} {q}")
+            res = api("GET", url, None) or {}
+        except Exception:  # noqa: BLE001 - search is best effort (rate limits, network)
+            continue
+        for item in (res.get("items") or [])[:5]:
+            found.setdefault(item["number"], {"number": item["number"], "title": item["title"][:100],
+                                              "url": item["html_url"], "state": item["state"]})
+    return list(found.values())[:limit]
+
+
+def _related_lines(related: list[dict] | None) -> list[str]:
+    if related is None:
+        return ["- Related upstream issues: not searched yet."]
+    if not related:
+        return ["- Related upstream issues: none found by searching for the function and the message."]
+    out = ["- Possibly related upstream (found by search, not checked by a person):"]
+    for r in related:
+        text = r["title"].replace("@", "@\u200b")  # never notify people named in upstream titles
+        out.append(f"  - [#{r['number']}]({r['url']}) ({r['state']}) {text}")
+    return out
+
+
 WHY = {
     "wrong-result": "The call returns normally, so nothing tells the user the answer is wrong.",
     "crash": ("A valid input raises an exception instead of returning a result. A training or inference "
@@ -48,6 +160,8 @@ WHY = {
     "hang": ("One input keeps the call busy for longer than the fuzzer's time limit. In a batch job this looks "
              "like a stalled worker."),
     "out-of-memory": "One small input makes the process use more than the fuzzer's memory limit.",
+    "behavior-change": ("The same call returns a different value on the development branch than on the latest "
+                        "release. If the change was not intended, users get different numbers after upgrading."),
 }
 
 KIND_TEXT = {
@@ -56,6 +170,7 @@ KIND_TEXT = {
     "native-crash": "native crash",
     "hang": "hang",
     "out-of-memory": "out of memory",
+    "behavior-change": "behavior change since the latest release",
 }
 
 
@@ -98,9 +213,12 @@ def title(project: str, finding: dict) -> str:
     func = where.rsplit(":", 1)[-1] if where else ""
     if kind == "wrong-result":
         text = finding.get("summary") or _first_line(finding.get("message", "")) or "wrong result"
+    elif kind == "behavior-change":
+        text = finding.get("summary") or finding["signature"]
     elif kind == "crash":
         msg = _first_line(finding.get("message", ""), 70)
-        text = f"`{func}` raises {finding.get('exception') or 'an exception'}" + (f": {msg}" if msg else "")
+        verb = "rejects the input with" if finding.get("validation") else "raises"
+        text = f"`{func}` {verb} {finding.get('exception') or 'an exception'}" + (f": {msg}" if msg else "")
     elif kind == "native-crash":
         text = f"native crash in `{func}`" if func else "native crash"
     elif kind == "hang":
@@ -125,23 +243,34 @@ def _seen(report: dict, run_url: str) -> str:
     return f"{run} at {report.get('project', '')} commit {_commit_link(report.get('repo', ''), report.get('upstream_commit', ''))}"
 
 
-def body(report: dict, finding: dict, run_url: str, first_seen: str = "", hits: int | None = None) -> str:
+def body(report: dict, finding: dict, run_url: str, first_seen: str = "", hits: int | None = None,
+         readiness: str = "", related: list[dict] | None = None) -> str:
     project, target, kind = report["project"], finding["target"], finding["kind"]
-    priority = finding.get("priority", "mid")
+    prio = priority(finding)
     display = report.get("display_name") or project
+    pr = finding.get("pr") or {}
+    origin = (f"while fuzzing upstream pull request [#{pr.get('number')}]({pr.get('url')}) with {display}'s `{target}` "
+              "target; it has not been seen on the development branch" if pr
+              else f"while fuzzing {display}'s `{target}` target")
     lines = [
         f"<!-- {MARKER}: {signature(project, finding)} -->",
         f"<!-- biofuzz-format: {FORMAT_VERSION} -->",
+        f"<!-- biofuzz-priority: {prio} -->",
         f"<!-- biofuzz-input: {finding.get('input_b64', '')} -->",
-        f"> Found by [bio-fuzz]({FUZZER_URL}) while fuzzing {display}'s `{target}` target. "
-        f"Kind: **{KIND_TEXT.get(kind, kind)}**, priority: **{priority}**. Not filed upstream.",
+        f"> Found by [bio-fuzz]({FUZZER_URL}) {origin}. "
+        f"Kind: **{KIND_TEXT.get(kind, kind)}**, priority: **{prio}**. Not filed upstream.",
         "",
         "### What goes wrong",
         "",
     ]
     where = _where(finding)
-    if kind == "wrong-result":
+    if kind in ("wrong-result", "behavior-change"):
         lines.append(finding.get("summary") or _first_line(finding.get("message", "")) or "A result check failed.")
+    elif kind == "crash" and finding.get("validation"):
+        lines.append(f"`{where}` rejects the input below with `{finding.get('exception')}: "
+                     f"{_first_line(finding.get('message', ''), 300)}`. The project raises this error on purpose, so "
+                     "it is a defect only if the documentation allows this input; otherwise it is working as designed "
+                     "and this issue can be closed as *not planned*.")
     elif kind == "crash":
         lines.append(f"`{where}` raises `{finding.get('exception')}: {_first_line(finding.get('message', ''), 300)}` "
                      "on the input below, which the API accepts as valid.")
@@ -157,11 +286,13 @@ def body(report: dict, finding: dict, run_url: str, first_seen: str = "", hits: 
     lines += ["", "**Why it matters:** " + (finding.get("why") or WHY.get(kind, ""))]
     if finding.get("note"):
         lines += ["", finding["note"]]
+    lines += _settings_lines(finding)
     exp, got = finding.get("expected"), finding.get("got")
     if exp is not None or got is not None:
         short = all(v is None or (len(str(v)) <= 120 and "\n" not in str(v)) for v in (exp, got))
+        names = finding.get("value_names") or ("Expected", "Got")
         if short:
-            lines += ["", f"- Expected: `{exp}`", f"- Got: `{got}`"]
+            lines += ["", f"- {names[0]}: `{exp}`", f"- {names[1]}: `{got}`"]
         else:
             lines += ["", "<details><summary>Expected and actual values</summary>", "", "Expected:", "", "```", str(exp),
                       "```", "", "Got:", "", "```", str(got), "```", "", "</details>"]
@@ -172,7 +303,13 @@ def body(report: dict, finding: dict, run_url: str, first_seen: str = "", hits: 
         lines += [f"- **{k}**: `{v}`" if "\n" not in v and "`" not in v else f"- **{k}**:\n  ```\n  {v}\n  ```"
                   for k, v in notes]
 
+    lines += ["", readiness or readiness_block([
+        "- Releases affected: not checked yet (the next `readiness` run replays this input on the latest releases).",
+        *_related_lines(related)])]
+
     lines += ["", "### Reproduce", ""]
+    for name, text in (finding.get("files") or {}).items():
+        lines += [f"Save as `{name}`:", "", "```", text.rstrip(), "```", ""]
     if finding.get("reproducer"):
         lines += [f"Standalone script (needs only {display} and its dependencies):", "", "```python",
                   finding["reproducer"].rstrip(), "```", ""]
@@ -202,6 +339,8 @@ def body(report: dict, finding: dict, run_url: str, first_seen: str = "", hits: 
         "<details><summary>Fuzzer details</summary>",
         "",
         f"- Signature: `{finding['signature']}`",
+        *([f"- Input minimized from {finding['minimized']['from']} to {finding['minimized']['to']} bytes while "
+           "keeping this signature."] if finding.get("minimized") else []),
         f"- First seen: {first}",
         f"- Last seen: {_seen(report, run_url)}",
         f"- Hits: {total} (inputs that failed this way, over all runs)",
@@ -242,6 +381,8 @@ def ensure_labels(api: Api, project: str) -> None:
     wanted = {LABEL: ("d93f0b", "Opened by bio-fuzz"), f"project: {project}": ("1d76db", f"Finding in {project}"),
               STALE_LABEL: ("cccccc", "The saved input no longer fails at the latest upstream commit")}
     wanted.update({f"priority: {p}": (c, f"{p.capitalize()} priority") for p, c in PRIORITY_LABELS.items()})
+    wanted.update({f"triage: {t}": ("ededed", d) for t, d in TRIAGE_LABELS.items()})
+    wanted.update(EVIDENCE_LABELS)
     for name, (color, desc) in wanted.items():
         try:
             api("POST", "labels", {"name": name, "color": color, "description": desc})
@@ -250,7 +391,8 @@ def ensure_labels(api: Api, project: str) -> None:
                 raise
 
 
-def file_issues(report: dict, api: Api, run_url: str = "", dry_run: bool = False, log=print) -> dict[str, list]:
+def file_issues(report: dict, api: Api, run_url: str = "", dry_run: bool = False, log=print,
+                only_new: bool = False) -> dict[str, list]:
     """Open, reopen or update one issue per finding. Returns {status: [(signature, issue url)]}."""
     project = report["project"]
     done: dict[str, list] = {"new": [], "known": [], "regressed": [], "ignored": [], "suppressed": []}
@@ -271,14 +413,20 @@ def file_issues(report: dict, api: Api, run_url: str = "", dry_run: bool = False
             log(f"open [{f.get('priority')}]: {title(project, f)}")
             url = ""
             if not dry_run:
-                labels = [LABEL, f"project: {project}", f"priority: {f.get('priority', 'mid')}"]
-                new = api("POST", "issues", {"title": title(project, f), "body": body(report, f, run_url), "labels": labels})
+                labels = [LABEL, f"project: {project}", f"priority: {priority(f)}", "triage: needs-triage",
+                          *evidence_labels(f)]
+                related = related_upstream(api, report.get("repo", ""), f)
+                new = api("POST", "issues", {"title": title(project, f),
+                                             "body": body(report, f, run_url, related=related), "labels": labels})
                 existing[sig] = new
                 url = new.get("html_url", "")
                 log(f"  {url}")
             done["new"].append((sig, url))
             continue
         num, url = issue["number"], issue.get("html_url", "")
+        if only_new:  # e.g. pull-request fuzzing: a finding the tracker already knows is not news
+            done["known"].append((sig, url))
+            continue
         if issue["state"] == "closed" and issue.get("state_reason") == "not_planned":
             done["ignored"].append((sig, url))
             log(f"ignored: #{num} was closed as not planned ({sig})")
@@ -287,9 +435,13 @@ def file_issues(report: dict, api: Api, run_url: str = "", dry_run: bool = False
         m = _HITS_RE.search(old)
         hits = (int(m.group(1)) if m else 0) + int(f.get("hits", 1))
         fmt = _FORMAT_RE.search(old)
+        ready = _READY_RE.search(old)
         if not fmt or int(fmt.group(1)) < FORMAT_VERSION:  # older layout: rewrite, keeping first seen
             fs = _FIRST_SEEN_RE.search(old)
-            new_body = body(report, f, run_url, first_seen=fs.group(1) if fs else "", hits=hits)
+            new_body = body(report, f, run_url, first_seen=fs.group(1) if fs else "", hits=hits,
+                            readiness=ready.group(0) if ready else "")
+            if not dry_run:  # the title follows the layout (readable summaries, "rejects the input")
+                api("PATCH", f"issues/{num}", {"title": title(project, f)})
         else:
             new_body = _LAST_SEEN_RE.sub(lambda _: f"- Last seen: {_seen(report, run_url)}", old, count=1)
             new_body = _HITS_RE.sub(lambda _: f"- Hits: {hits} (inputs that failed this way, over all runs)", new_body, count=1)
@@ -297,7 +449,8 @@ def file_issues(report: dict, api: Api, run_url: str = "", dry_run: bool = False
             done["regressed"].append((sig, url))
             log(f"reopen: #{num} ({sig})")
             if not dry_run:
-                api("PATCH", f"issues/{num}", {"state": "open", "body": body(report, f, run_url, hits=hits)})
+                api("PATCH", f"issues/{num}", {"state": "open", "body": body(report, f, run_url, hits=hits,
+                                                                             readiness=ready.group(0) if ready else "")})
                 api("POST", f"issues/{num}/comments", {"body": f"bio-fuzz hit this again after it was closed, at "
                                                        f"{_seen(report, run_url)}. The description now has the latest input."})
             issue["state"] = "open"
@@ -373,3 +526,30 @@ def resign(api: Api, issue: dict, project: str, finding: dict, dry_run: bool = F
 
 def token_from_env() -> str:
     return os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or ""
+
+
+def update_readiness(api: Api, issue: dict, block: str, add_labels: list[str], drop_labels: list[str],
+                     raise_priority: bool, dry_run: bool = False, log=print) -> None:
+    """Write the Upstream status block, set the evidence labels, and raise priority on a regression.
+
+    Priority is raised one step only when the label still equals the one bio-fuzz recorded in the
+    body, i.e. nobody changed it by hand.
+    """
+    num, old = issue["number"], issue.get("body") or ""
+    new = _READY_RE.sub(lambda _: block, old, count=1) if _READY_RE.search(old) else old.replace(
+        "\n### Reproduce", "\n" + block + "\n\n### Reproduce", 1)
+    labels = {lbl["name"] if isinstance(lbl, dict) else lbl for lbl in issue.get("labels", [])}
+    wanted = (labels | set(add_labels)) - set(drop_labels)
+    recorded = _PRIO_RE.search(new)
+    current = next((lbl.split(": ", 1)[1] for lbl in labels if lbl.startswith("priority: ")), "")
+    if raise_priority and recorded and current == recorded.group(1) and current in _ORDER[:-1] \
+            and "biofuzz-priority-raised" not in new:
+        higher = _ORDER[_ORDER.index(current) + 1]
+        wanted = (wanted - {f"priority: {current}"}) | {f"priority: {higher}"}
+        new = new.replace(recorded.group(0), f"<!-- biofuzz-priority: {higher} --><!-- biofuzz-priority-raised -->", 1)
+        log(f"#{num}: priority {current} -> {higher} (regression)")
+    if new != old or wanted != labels:
+        log(f"#{num}: upstream status updated; labels {sorted(wanted - labels)} added, {sorted(labels - wanted)} removed")
+        if not dry_run:
+            api("PATCH", f"issues/{num}", {"body": new, "labels": sorted(wanted)})
+    issue["body"] = new

@@ -33,16 +33,48 @@ def test_one_input(data: bytes) -> None:
     count = MorganCountFeaturizer(radius=radius, length=length, include_chirality=chirality)
     xb, xc = binary(mol), count(mol)
 
-    assert len(binary) == length and xb.shape == (length,), (xb.shape, length)
-    assert xc.shape == (length,)
-    assert set(np.unique(xb)) <= {0, 1}
-    assert (xc >= 0).all()
+    _common.check(
+        len(binary) == length and xb.shape == (length,),
+        "MorganBinaryFeaturizer's output length differs from the requested length",
+        check='morgan binary length',
+        got=(xb.shape, length),
+        why='These fingerprints are fed to the model as extra features; a wrong bit or count changes its predictions.',
+    )
+    _common.check(
+        xc.shape == (length,),
+        "MorganCountFeaturizer's output length differs from the requested length",
+        check='morgan count length',
+        why='These fingerprints are fed to the model as extra features; a wrong bit or count changes its predictions.',
+    )
+    _common.check(
+        set(np.unique(xb)) <= {0, 1},
+        'MorganBinaryFeaturizer returned a value other than 0 or 1',
+        check='morgan binary is 0/1',
+        why='These fingerprints are fed to the model as extra features; a wrong bit or count changes its predictions.',
+    )
+    _common.check(
+        (xc >= 0).all(),
+        'MorganCountFeaturizer returned a negative count',
+        check='morgan count non-negative',
+        why='These fingerprints are fed to the model as extra features; a wrong bit or count changes its predictions.',
+    )
     # a bit is set exactly where the count is positive
-    assert ((xc > 0) == (xb == 1)).all()
+    _common.check(
+        ((xc > 0) == (xb == 1)).all(),
+        'Morgan binary and count fingerprints disagree on which bits are set',
+        check='morgan binary vs count',
+        why='These fingerprints are fed to the model as extra features; a wrong bit or count changes its predictions.',
+    )
 
     charge = ChargeFeaturizer()(mol)
     expected = sum(a.GetFormalCharge() for a in mol.GetAtoms())
-    assert charge.shape == (1,) and charge[0] == expected, (charge, expected)
+    _common.check(
+        charge.shape == (1,) and charge[0] == expected,
+        "ChargeFeaturizer does not return the sum of the atoms' formal charges",
+        check='charge featurizer',
+        got=(charge, expected),
+        why='These fingerprints are fed to the model as extra features; a wrong bit or count changes its predictions.',
+    )
 
 
 if __name__ == "__main__":

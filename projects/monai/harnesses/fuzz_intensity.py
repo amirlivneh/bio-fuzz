@@ -271,6 +271,17 @@ def test_one_input(data: bytes) -> None:
     harness.check(np.allclose(got_d, got, rtol=tol, atol=tol * scale, equal_nan=True),
                   f"{kind}d gives a different result than {kind}", check="dict vs array", expected=got, got=got_d)
 
+    # Drawn after everything above, so inputs saved before decode to the same values.
+    xv = p.layout(x.copy())
+    if not xv.flags["C_CONTIGUOUS"]:
+        got_v = getattr(T, kind)(**kw)(xv)
+        got_v = got_v.as_tensor().numpy() if hasattr(got_v, "as_tensor") else np.asarray(got_v)
+        harness.check(got_v.shape == got.shape and np.allclose(got_v, got, rtol=tol, atol=tol * scale, equal_nan=True),
+                      f"{kind} gives a different result for the same image stored non-contiguously",
+                      check="memory layout", expected=got, got=got_v,
+                      why="Slices, flips and transposes of an image are non-contiguous views of the same values; "
+                          "a transform must not depend on how the values are laid out in memory.")
+
 
 if __name__ == "__main__":
     harness.run(test_one_input)

@@ -5,7 +5,9 @@
 # example after changing dashboard/index.html.
 #
 # The previous site (history.json and per-target coverage reports) is the dashboard's only state.
-# It is carried between runs in the Actions cache; nothing is committed. Runs recorded on the old
+# It is carried between runs in the Actions cache; nothing is committed. GitHub drops caches that
+# go unused for 7 days, so history.json is also kept as a 90-day artifact of every run and is
+# restored from the newest one when the cache is gone. Runs recorded on the old
 # gh-pages branch are merged in while that branch exists (delete it once the migration is done).
 
 name: dashboard
@@ -47,6 +49,17 @@ jobs:
           path: site
           key: dashboard-site-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: dashboard-site-
+      - name: Restore the history from the newest artifact when the cache is gone
+        if: hashFiles('site/history.json') == ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/${{ github.repository }}/actions/artifacts?name=dashboard-history&per_page=1" \
+            --jq '.artifacts[0].workflow_run.id // empty' > run_id.txt
+          if [ -s run_id.txt ]; then
+            gh run download "$(cat run_id.txt)" --repo "${{ github.repository }}" --name dashboard-history --dir site
+          fi
       - name: Merge in runs from the old gh-pages branch, if it still exists
         run: |
           mkdir -p site
@@ -84,6 +97,13 @@ jobs:
           gh api "repos/${{ github.repository }}/actions/caches?key=dashboard-site-&per_page=100" \
             --jq '.actions_caches[] | select(.key != "'"$keep"'") | .id' |
             while read -r id; do gh api -X DELETE "repos/${{ github.repository }}/actions/caches/$id" || true; done
+      - name: Keep the history as an artifact too
+        uses: actions/upload-artifact@v4
+        with:
+          name: dashboard-history
+          path: site/history.json
+          retention-days: 90
+          overwrite: true
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site

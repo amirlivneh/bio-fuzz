@@ -27,6 +27,11 @@ Modes (picked from the command line):
   With ``BIOFUZZ_HANG_SECONDS`` set, a Python stack is dumped and the process exits if the input
   runs longer than that (used to tell where a hang is).
 * ``--finding FILE``: like ``--reproduce`` but print the finding as JSON.
+* ``--minimize FILE``: shrink a failing input while it keeps its signature, moving settings to
+  their defaults first; write the smallest finding found to ``BIOFUZZ_MINIMIZE_OUT`` as JSON.
+* ``--digest DIR...``: run every file once and write one JSON line per input to
+  ``BIOFUZZ_DIGEST_FILE``: how it ended and the values its checks looked at. Two versions of the
+  project are compared on these lines (the regression oracle).
 """
 
 from __future__ import annotations
@@ -40,10 +45,13 @@ import json
 import os
 import re
 import sys
+import time
 import traceback
+import zlib
 from typing import Any, Callable, Iterable, Sequence
 
-REPLAY = "--replay" in sys.argv
+REPLAY = "--replay" in sys.argv or "--digest" in sys.argv
+_OFFLINE = REPLAY or any(f in sys.argv for f in ("--reproduce", "--finding", "--minimize"))
 _PACKAGES: list[str] = [p for p in os.environ.get("BIOFUZZ_PACKAGES", "").split(",") if p]
 
 # Priorities, as GitHub labels "priority: high" etc.
@@ -82,8 +90,41 @@ class WrongResult(AssertionError):
 
 def check(cond: Any, summary: str, **kw) -> None:
     """Raise :class:`WrongResult` unless ``cond`` holds."""
+    if _CTX.outputs is not None and kw.get("got") is not None:
+        _CTX.outputs.append(_sample(kw.get("check") or summary, kw["got"]))
     if not cond:
         raise WrongResult(summary, **kw)
+
+
+def output(name: str, value: Any) -> None:
+    """Record a value the project computed, for the regression oracle.
+
+    The last release and the development branch are run on the same corpus and their recorded
+    values compared, so call this for results that have no reference to check against. ``got=``
+    values passed to :func:`check` are recorded automatically.
+    """
+    if _CTX.outputs is not None:
+        _CTX.outputs.append(_sample(name, value))
+
+
+def _sample(name: str, value: Any) -> dict:
+    """A small, comparable summary of a value: shape and up to 64 evenly spaced numbers."""
+    try:
+        import numpy as np
+
+        v = value.detach().cpu().numpy() if hasattr(value, "detach") else value
+        if isinstance(v, (bool, int, float, np.number, np.bool_)) or (
+                isinstance(v, (np.ndarray, list, tuple)) and np.asarray(v).dtype.kind in "biuf"):
+            a = np.asarray(v, dtype=np.float64)
+            flat = a.reshape(-1)
+            idx = np.unique(np.linspace(0, flat.size - 1, num=min(flat.size, 64)).astype(int)) if flat.size else []
+            return {"id": name, "shape": list(a.shape), "values": [float(x) for x in flat[idx]],
+                    "sum": float(np.nansum(np.where(np.isfinite(flat), flat, 0.0)))}
+    except Exception:  # noqa: BLE001
+        pass
+    text = re.sub(r"0x[0-9a-fA-F]+", "<addr>", repr(value))
+    text = re.sub(r"(?<![\w.])(/[^\s:'\",)\]]+)+", "<path>", text)  # temporary paths differ from run to run
+    return {"id": name, "repr": text[:300]}
 
 
 class _Context:
@@ -94,21 +135,40 @@ class _Context:
         self.notes: list[tuple[str, str]] = []
         self.code: list[str] = []
         self.imports: list[str] = []
+        self.files: dict[str, str] = {}
+        self.settings: list[tuple[str, str, str]] = []
+        self.outputs: list[dict] | None = [] if "--digest" in sys.argv else None
 
 
 _CTX = _Context()
 
 
-def note(key: str, value: Any) -> None:
+def note(key: str, value: Any, limit: int = 400) -> None:
     """Record one human-readable fact about the current input (shown in issues)."""
     text = value if isinstance(value, str) else repr(value)
-    if len(text) > 400:
-        text = text[:400] + " ..."
+    if len(text) > limit:
+        text = text[:limit] + " ..."
     _CTX.notes.append((key, text))
     notes_file = os.environ.get("BIOFUZZ_NOTES_FILE")
     if notes_file:  # survives a native crash or a hang, for the report
         with open(notes_file, "a") as fh:
             fh.write(json.dumps([key, text]) + "\n")
+
+
+def setting(key: str, value: Any, default: Any) -> Any:
+    """Record one setting of the call under test together with its default, and return ``value``.
+
+    Issues list the settings that had to differ from their defaults for the bug to appear, and
+    the minimizer moves settings back to their defaults before it shrinks the data, so a bug that
+    needs no unusual setting is reported that way ("with default settings").
+    """
+    _CTX.settings.append((key, repr(value), repr(default)))
+    return value
+
+
+def attach(name: str, text: str) -> None:
+    """Attach a small text file (e.g. the CSV a command read) to the reproducer of this input."""
+    _CTX.files[name] = text if len(text) <= 20000 else text[:20000]
 
 
 def code(*lines: str, imports: Iterable[str] = ()) -> None:
@@ -167,7 +227,7 @@ class Params:
             return float(min(max(round(self._fdp.ConsumeFloatInRange(lo, hi)), lo), hi))
         return self._fdp.ConsumeFloatInRange(lo, hi)
 
-    def floats(self, n: int, lo: float, hi: float):
+    def _floats(self, n: int, lo: float, hi: float):
         import numpy as np
 
         style = self._fdp.ConsumeIntInRange(0, 5)
@@ -183,8 +243,42 @@ class Params:
         out[: len(raw)] = raw
         return out
 
+    def floats(self, n: int, lo: float, hi: float):  # noqa: F811 - wraps the drawing above
+        """``n`` floats in [lo, hi] as an array: constant, few distinct values, integers or free.
+
+        The numeric shape of what was drawn (ties, zeros, sign, magnitude) is reported to the
+        fuzzer, so it keeps inputs that differ in those ways even when the code under test runs
+        the same lines for all of them.
+        """
+        out = self._floats(n, lo, hi)
+        profile("floats", out)
+        return out
+
     def text(self, max_len: int) -> str:
         return self._fdp.ConsumeUnicodeNoSurrogates(max_len)
+
+    def layout(self, array, readonly: bool = False):
+        """The same values in a different memory layout, or the array itself (first choice).
+
+        Libraries take shortcuts for contiguous arrays. A view with a negative or doubled stride or
+        a Fortran-ordered copy (and, with ``readonly``, a read-only array) must give the same
+        answer. Draw this *after* the existing draws of a harness, so saved inputs decode as before.
+        """
+        import numpy as np
+
+        kind = self._fdp.ConsumeIntInRange(0, 4 if readonly else 3)
+        feature("layout", kind)
+        if kind == 0 or array.ndim == 0 or array.size == 0:
+            return array
+        if kind == 1:  # every other element of a doubled array: not contiguous
+            return np.repeat(array, 2, axis=-1)[..., ::2]
+        if kind == 2:  # reversed twice: negative strides underneath
+            return np.ascontiguousarray(array[..., ::-1])[..., ::-1]
+        if kind == 3:
+            return np.asfortranarray(array)
+        out = array.copy()
+        out.setflags(write=False)
+        return out
 
     def bytes(self, n: int) -> bytes:
         return self._fdp.ConsumeBytes(n)
@@ -258,8 +352,9 @@ def classify(exc: BaseException) -> tuple[str, str, str]:
     name = type(exc).__name__
     if isinstance(exc, WrongResult):
         return "wrong-result", f"wrong result: {exc.check}", exc.priority
-    if isinstance(exc, AssertionError) and not (frames and _is_target_frame(frames[-1].filename)):
-        # A bare assert in the harness is a failed check; an assert inside the target is a crash.
+    if isinstance(exc, AssertionError) and not _raised_under_target(frames):
+        # A bare assert in the harness is a failed check. An assert inside the target, or in a
+        # library the target called (e.g. numpy.testing), is a crash of the target.
         harness_frames = [f for f in frames if _is_harness_frame(f.filename)]
         f = (harness_frames or frames)[-1]
         line = (f.line or "").strip()
@@ -269,11 +364,37 @@ def classify(exc: BaseException) -> tuple[str, str, str]:
     target = [f for f in frames if _is_target_frame(f.filename)]
     if target:
         f = target[-1]
-        return "crash", f"{name} in {_rel(f.filename)}:{f.name}{suffix}", MID
+        return "crash", f"{name} in {_rel(f.filename)}:{f.name}{suffix}", LOW if is_validation(exc) else MID
     harness_frames = [f for f in frames if _is_harness_frame(f.filename)]
     f = (harness_frames or frames)[-1] if frames else None
     where = f"{_rel(f.filename)}:{f.name}" if f else "?"
     return "crash", f"{name} in {where}{suffix}", MID
+
+
+def _raised_under_target(frames) -> bool:
+    """True when the exception was raised by the target or by code the target called."""
+    last_target = max((i for i, f in enumerate(frames) if _is_target_frame(f.filename)), default=-1)
+    last_harness = max((i for i, f in enumerate(frames)
+                        if _is_harness_frame(f.filename) and not _is_target_frame(f.filename)), default=-1)
+    return last_target > last_harness
+
+
+def is_validation(exc: BaseException) -> bool:
+    """True when the project itself raised this exception, on purpose, with a message.
+
+    ``raise ValueError("overlap must be < 1")`` in the project's own code is usually input
+    validation, not a defect, although it is a defect when the input is one the documentation
+    allows. Such findings are filed at low priority and worded as "rejects the input".
+    """
+    seen = set()
+    while exc.__cause__ is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        exc = exc.__cause__
+    frames = traceback.extract_tb(exc.__traceback__)
+    if not frames or isinstance(exc, (AssertionError, WrongResult)) or not str(exc).strip():
+        return False
+    f = frames[-1]
+    return _is_target_frame(f.filename) and (f.line or "").strip().startswith("raise ")
 
 
 def _short(value: Any, limit: int = 1500) -> str:
@@ -309,6 +430,10 @@ def _difference(expected: Any, got: Any) -> str:
         err = np.abs(e.astype(np.float64) - g.astype(np.float64))
         err = err[np.isfinite(err)]
         worst = f", largest absolute difference {err.max():.6g}" if err.size else ""
+        scale = np.abs(e.astype(np.float64))
+        scale = scale[np.isfinite(scale)]
+        if err.size and scale.size and scale.max() > 0:
+            worst += f" ({100.0 * err.max() / scale.max():.3g}% of the largest expected value)"
         return (f"{int(bad.sum())} of {e.size} values differ; the first is at index {idx}: expected "
                 f"{e[idx]:.6g}, got {g[idx]:.6g}{worst}.")
     except Exception:  # noqa: BLE001
@@ -332,6 +457,10 @@ def finding_record(exc: BaseException, data: bytes, target: str = "") -> dict:
         "input_len": len(data),
         "notes": list(_CTX.notes),
         "reproducer": reproducer(),
+        "files": dict(_CTX.files),
+        "settings": [list(x) for x in _CTX.settings],
+        "non_default": [k for k, v, d in _CTX.settings if v != d],
+        "validation": kind == "crash" and is_validation(exc),
     }
     if isinstance(exc, WrongResult):
         rec.update(
@@ -353,7 +482,7 @@ def instrumented_imports(*packages: str):
     for p in packages:
         if p not in _PACKAGES:
             _PACKAGES.append(p)
-    if REPLAY or "--reproduce" in sys.argv or "--finding" in sys.argv:
+    if _OFFLINE:
         yield
         return
     import atheris
@@ -392,8 +521,9 @@ def keep_going(test_one_input: Callable[[bytes], None], findings_dir: str) -> Ca
             earlier[sig] = old.get("hits", 0) if old else 0
         out = old if rec is None or (old and old["input_len"] <= rec["input_len"]) else rec
         out["hits"] = earlier[sig] + hits[sig]
-        with open(path, "w") as fh:
+        with open(path + ".tmp", "w") as fh:
             json.dump(out, fh, indent=1)
+        os.replace(path + ".tmp", path)
 
     def wrapped(data: bytes) -> None:
         try:
@@ -461,16 +591,214 @@ def _reproduce(test_one_input: Callable[[bytes], None], path: str, as_json: bool
         print("\npassed")
 
 
+# --------------------------------------------------------------------------- coverage feedback
+#
+# Vectorized numeric code runs the same Python lines for every input, so libFuzzer's coverage
+# feedback has nothing to steer by and it keeps almost no inputs. Two things give it something:
+#
+# * every function of the harness is instrumented (not only ``test_one_input``), so the harness's
+#   own decisions (which API, which mode, which shape) count as coverage;
+# * :func:`feature` and :func:`profile` turn facts about the data (has a NaN, is constant, has
+#   ties, sits on a threshold, ...) into branches the fuzzer can see.
+
+_SLOTS = 512
+_edge: Callable[[int], int] | None = None
+
+
+def _build_edges() -> Callable[[int], int]:
+    """A function with one separately-covered branch per slot (a binary tree of ifs)."""
+    lines = ["def _edge(i):"]
+
+    def emit(lo: int, hi: int, depth: int) -> None:
+        pad = "    " * depth
+        if hi - lo == 1:
+            lines.append(f"{pad}return {lo}")
+            return
+        mid = (lo + hi) // 2
+        lines.append(f"{pad}if i < {mid}:")
+        emit(lo, mid, depth + 1)
+        lines.append(f"{pad}else:")
+        emit(mid, hi, depth + 1)
+
+    emit(0, _SLOTS, 1)
+    scope: dict = {}
+    exec("\n".join(lines), scope)  # noqa: S102 - generated from constants above
+    return scope["_edge"]
+
+
+def feature(*parts: Any) -> None:
+    """Tell the fuzzer that this input has a property worth keeping an example of.
+
+    ``feature("overlap", "high", ndim)`` lights up one coverage edge per distinct combination, so
+    libFuzzer keeps one corpus input for each. Use small sets of values (buckets, not raw floats).
+    """
+    if _edge is not None:
+        _edge(zlib.crc32(repr(parts).encode()) % _SLOTS)
+
+
+def profile(name: str, values: Any) -> None:
+    """Report the numeric shape of an array to the fuzzer: size class, sign, ties, special values."""
+    if _edge is None:
+        return
+    try:
+        import numpy as np
+
+        a = np.asarray(values.detach().cpu().numpy() if hasattr(values, "detach") else values)
+        if a.dtype.kind not in "biuf":
+            return
+        flat = a.reshape(-1).astype(np.float64)
+        n = flat.size
+        feature(name, "size", 0 if n == 0 else 1 if n == 1 else 2 if n == 2 else 3 if n < 9 else 4)
+        feature(name, "ndim", a.ndim, "unit-axis", any(d == 1 for d in a.shape))
+        if n == 0:
+            return
+        finite = flat[np.isfinite(flat)]
+        feature(name, "nan", bool(np.isnan(flat).any()), "inf", bool(np.isinf(flat).any()))
+        if finite.size == 0:
+            return
+        lo, hi = float(finite.min()), float(finite.max())
+        feature(name, "constant", lo == hi, "sign", lo < 0, hi > 0, "zero", bool((finite == 0).any()))
+        feature(name, "ties", int(min(3, n - np.unique(finite).size)))
+        feature(name, "integers", bool((finite == np.round(finite)).all()))
+        mag = max(abs(lo), abs(hi))
+        feature(name, "magnitude", 0 if mag == 0 else 1 if mag < 1e-6 else 2 if mag <= 1 else 3 if mag < 1e3 else 4)
+        feature(name, "spread", 0 if hi == lo else 1 if hi - lo < 1e-6 * (1 + mag) else 2)
+    except Exception:  # noqa: BLE001 - feedback only
+        return
+
+
+def _instrument_harness(test_one_input: Callable[[bytes], None]) -> None:
+    """Instrument every function defined in the harness's own files, and the feedback edges."""
+    global _edge
+    import atheris
+
+    _edge = atheris.instrument_func(_build_edges())
+    seen: set[int] = set()
+    modules = [sys.modules.get(test_one_input.__module__)]
+    modules += [m for name, m in list(sys.modules.items())
+                if m is not None and _is_harness_frame(getattr(m, "__file__", None) or "")
+                and not _is_target_frame(getattr(m, "__file__", None) or "")]
+    for mod in modules:
+        for obj in list(vars(mod).values()) if mod is not None else []:
+            funcs = [obj] if callable(obj) and hasattr(obj, "__code__") else []
+            if isinstance(obj, type) and getattr(obj, "__module__", None) == getattr(mod, "__name__", None):
+                funcs = [v for v in vars(obj).values() if hasattr(v, "__code__")]
+            for fn in funcs:
+                if id(fn) in seen or getattr(fn, "__module__", None) != getattr(mod, "__name__", None):
+                    continue
+                seen.add(id(fn))
+                try:
+                    atheris.instrument_func(fn)  # patches the function's code in place
+                except Exception:  # noqa: BLE001 - instrumentation is an optimization only
+                    pass
+
+
+# --------------------------------------------------------------------------- minimize, digest
+
+
+def _outcome(test_one_input: Callable[[bytes], None], data: bytes) -> tuple[str, BaseException | None]:
+    try:
+        test_one_input(data)
+    except Exception as exc:  # noqa: BLE001
+        return classify(exc)[1], exc
+    return "", None
+
+
+def _minimize(test_one_input: Callable[[bytes], None], path: str) -> None:
+    """Shrink a failing input while it keeps its signature.
+
+    Cost is (settings away from their defaults, length, sum of the bytes), so settings return to
+    their defaults first, then the data gets shorter and simpler. Inputs that run out of bytes
+    decode zeros, and harnesses put the default first, so shorter and smaller both mean simpler.
+    The best input so far is written after every improvement: a timeout loses nothing.
+    """
+    budget = float(os.environ.get("BIOFUZZ_MINIMIZE_SECONDS", "60") or 60)
+    out = os.environ.get("BIOFUZZ_MINIMIZE_OUT", "")
+    deadline = time.time() + budget
+    with open(path, "rb") as fh:
+        best = fh.read()
+    want, exc = _outcome(test_one_input, best)
+    if exc is None:
+        print("null")
+        return
+
+    def cost(data: bytes) -> tuple:
+        return (sum(1 for _, v, d in _CTX.settings if v != d), len(data), sum(data))
+
+    def save(data: bytes, exc: BaseException) -> None:
+        if out:
+            with open(out + ".tmp", "w") as fh:
+                json.dump(finding_record(exc, data), fh, indent=1)
+            os.replace(out + ".tmp", out)
+
+    best_cost = cost(best)
+    save(best, exc)
+    tried = 0
+
+    def attempt(cand: bytes) -> bool:
+        nonlocal best, best_cost, tried
+        if cand == best or time.time() > deadline:
+            return False
+        tried += 1
+        sig, e = _outcome(test_one_input, cand)
+        if sig != want or e is None:
+            return False
+        c = cost(cand)
+        if c >= best_cost:
+            return False
+        best, best_cost = cand, c
+        save(best, e)
+        return True
+
+    improved = True
+    while improved and time.time() < deadline:
+        improved = False
+        n = len(best)
+        for keep in (0, 1, 2, 4, 8, n // 4, n // 2, n - 4, n - 2, n - 1):  # drop the tail
+            if 0 <= keep < len(best) and attempt(best[:keep]):
+                improved = True
+                break
+        size = max(1, len(best) // 2)
+        while size >= 1 and time.time() < deadline:  # drop chunks
+            i = 0
+            while i < len(best):
+                if attempt(best[:i] + best[i + size:]):
+                    improved = True
+                else:
+                    i += size
+            size //= 2
+        for i in range(len(best)):  # simpler bytes
+            if time.time() > deadline:
+                break
+            b = best[i]
+            for v in (0, 1, b // 2, b - 1):
+                if 0 <= v < b and attempt(best[:i] + bytes([v]) + best[i + 1:]):
+                    improved = True
+                    break
+    _outcome(test_one_input, best)
+    print(json.dumps({"input_len": len(best), "tried": tried, "non_default": best_cost[0]}))
+
+
+def _digest(test_one_input: Callable[[bytes], None], roots: list[str]) -> None:
+    out = os.environ.get("BIOFUZZ_DIGEST_FILE", "")
+    fh = open(out, "w") if out else sys.stdout
+    files = _files(roots)
+    for path in files:
+        with open(path, "rb") as f:
+            data = f.read()
+        sig, _exc = _outcome(test_one_input, data)
+        fh.write(json.dumps({"input": hashlib.sha1(data).hexdigest(), "input_b64": base64.b64encode(data).decode(),
+                             "outcome": sig, "outputs": list(_CTX.outputs or []),
+                             "notes": list(_CTX.notes), "reproducer": reproducer()}) + "\n")
+        fh.flush()
+    print(f"digested {len(files)} inputs", file=sys.stderr)
+
+
 def run(test_one_input: Callable[[bytes], None], about: str | None = None) -> None:
     """Entry point for a harness. See the module docstring for the modes."""
-    if not REPLAY and "--reproduce" not in sys.argv and "--finding" not in sys.argv:
-        # Also give libFuzzer coverage of the harness's own decisions (which API, mode, shape), so
-        # inputs that pick new settings are kept in the corpus even when the target code they reach
-        # has few branches (e.g. vectorized numerics).
+    if not _OFFLINE:
         try:
-            import atheris
-
-            test_one_input = atheris.instrument_func(test_one_input)
+            _instrument_harness(test_one_input)
         except Exception:  # noqa: BLE001 - instrumentation is an optimization only
             pass
     test_one_input = _wrap(test_one_input)
@@ -479,6 +807,12 @@ def run(test_one_input: Callable[[bytes], None], about: str | None = None) -> No
         return
     if "--finding" in sys.argv:
         _reproduce(test_one_input, _arg_after("--finding"), as_json=True)
+        return
+    if "--minimize" in sys.argv:
+        _minimize(test_one_input, _arg_after("--minimize"))
+        return
+    if "--digest" in sys.argv:
+        _digest(test_one_input, [a for a in sys.argv[1:] if a != "--digest"])
         return
     findings_dir = os.environ.get("BIOFUZZ_FINDINGS_DIR")
     if findings_dir:

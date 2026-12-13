@@ -76,3 +76,50 @@ def test_crash_signature_has_message_class_without_numbers():
         harness.message_class(ValueError("size should be positive, got [2 0 3].")) == \
         harness.message_class(ValueError("size should be positive, got [ 2  0  3]."))
     assert harness.message_class(ValueError("Got [1, 1, tensor(2), tensor(0)]")) == "Got [N, ...]"
+
+
+def test_assertion_raised_by_a_library_the_target_called_is_a_target_crash(tmp_path, monkeypatch):
+    """numpy.testing.assert_equal inside the project is the project's crash, not a harness check."""
+    pkg = tmp_path / "site-packages" / "proj"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text(
+        "import numpy as np\n"
+        "def split(a, b):\n    np.testing.assert_equal(a + b, 1.0)\n"
+        "def strict(x):\n    raise ValueError(f'overlap must be < 1, got {x}')\n"
+        "def broken(x):\n    return [][x]\n")
+    monkeypatch.syspath_prepend(str(pkg.parent))
+    monkeypatch.setattr(harness, "_PACKAGES", ["proj"])
+    import proj
+
+    def outcome(fn, *args):
+        try:
+            fn(*args)
+        except Exception as exc:  # noqa: BLE001
+            return harness.classify(exc), harness.is_validation(exc)
+
+    (kind, sig, prio), validation = outcome(proj.split, 0.7, 0.2)
+    assert kind == "crash" and sig.startswith("AssertionError in proj/__init__.py:split") and not validation
+    (kind, sig, prio), validation = outcome(proj.strict, 2)
+    assert kind == "crash" and validation and prio == harness.LOW
+    (kind, sig, prio), validation = outcome(proj.broken, 3)
+    assert kind == "crash" and not validation and prio == harness.MID
+
+
+def test_minimize_returns_settings_to_defaults_and_shrinks(tmp_path, monkeypatch, capsys):
+    def target(data: bytes) -> None:
+        p = harness.Params(data)
+        mode = harness.setting("mode", p.pick(["plain", "fancy"]), "plain")
+        n = p.int(0, 200)
+        harness.check(n < 100, "n too large", check="n")
+        del mode
+
+    src = tmp_path / "in.bin"
+    src.write_bytes(bytes([1, 250, 7, 7, 7, 7, 199, 1]))
+    out = tmp_path / "min.json"
+    monkeypatch.setenv("BIOFUZZ_MINIMIZE_OUT", str(out))
+    monkeypatch.setenv("BIOFUZZ_MINIMIZE_SECONDS", "5")
+    harness._minimize(harness._wrap(target), str(src))
+    import json
+
+    rec = json.loads(out.read_text())
+    assert rec["signature"] == "wrong result: n" and rec["non_default"] == [] and rec["input_len"] <= 2

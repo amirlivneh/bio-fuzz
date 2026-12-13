@@ -23,3 +23,12 @@ def test_campaign_keeps_going_past_bugs_and_native_crash(tmp_path):
     rec = json.loads(next((tmp_path / "out" / "toy" / "ratio" / "findings").glob("finding-*.json")).read_text())
     assert rec["input_b64"] is not None and rec["target"] == "ratio"
     assert (tmp_path / "out" / "toy" / "ratio" / "coverage-html" / "index.html").exists()
+
+
+def test_every_harness_is_executable():
+    """libFuzzer re-executes the harness file for -merge; without the x bit the corpus is never minimized."""
+    import os
+    from conftest import ROOT
+
+    harnesses = sorted((ROOT / "projects").glob("*/harnesses/fuzz_*.py"))
+    assert harnesses and all(os.access(h, os.X_OK) and h.read_text().startswith("#!/usr/bin/env python3") for h in harnesses)

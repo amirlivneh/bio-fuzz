@@ -10,6 +10,11 @@ on:
 permissions:
   contents: read
 
+# A newer push replaces an older one that is still waiting for a runner.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest

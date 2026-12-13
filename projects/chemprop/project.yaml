@@ -9,14 +9,25 @@ packages: [chemprop]
 # chemprop is installed from a checkout.
 install:
   - git clone --filter=blob:none --quiet https://github.com/chemprop/chemprop upstream/chemprop
-  - git -C upstream/chemprop checkout --quiet {commit}
+  - git -C upstream/chemprop fetch --quiet origin {commit}
+  - git -C upstream/chemprop checkout --quiet FETCH_HEAD
   - pip install -e upstream/chemprop scikit-learn
-# Per-target settings: libFuzzer timeout (s, default 25), rss_limit_mb (4096), max_len (4096), and
-# max_seconds (cap on fuzzing time per run).
+# Per-target settings: libFuzzer timeout (s, default 25), rss_limit_mb (4096), max_len (4096),
+# max_seconds (cap on fuzzing time per run), plateau_seconds (stop after this long without new
+# coverage; default 1800, 0 = never), workers (libFuzzer processes; default one per CPU), dict (a
+# file in dicts/), minimize_seconds (per finding, default 45), regression (false = leave the target
+# out of the release-vs-development comparison).
 targets:
+  molgraph: {dict: smiles}
+  mol_featurizers: {dict: smiles}
+  model: {dict: smiles}
+  data_pipeline: {dict: smiles}
   train_config:
     timeout: 120  # every input trains and predicts with real models
-    max_seconds: 12600  # leave time in the 6-hour job to minimize and replay a slow corpus
+    max_seconds: 7200
+    plateau_seconds: 0  # slow and still finding new paths after hours: never stop it early
+    minimize_seconds: 240
+    regression: false  # trains models: too slow, and training is not bit-reproducible across versions
 # Findings tracked elsewhere: recorded in the report, but no issue is filed here.
 known_issues:
   - match: "^hang in chemprop/utils/utils.py:make_mol$"

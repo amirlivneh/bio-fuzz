@@ -143,14 +143,19 @@ async function main() {
   let history = [], meta = { projects: {}, issues: [] };
   try { history = await (await fetch("history.json", { cache: "no-store" })).json(); } catch (e) {}
   try { meta = await (await fetch("meta.json", { cache: "no-store" })).json(); } catch (e) {}
+  let gaps = {};
+  try { gaps = await (await fetch("gaps.json", { cache: "no-store" })).json(); } catch (e) {}
+  // "Reached by fuzzing" leaves out lines that run just because the package is imported. Runs
+  // recorded before that was measured only have the raw figure.
+  const pct = (o) => o && (o.reach_pct != null ? o.reach_pct : null);
   if (!history.length) { app.innerHTML = '<p class="empty">No fuzzing runs recorded yet.</p>'; return; }
   history.forEach((r) => (r.date = new Date(r.time)));
   history.sort((a, b) => a.date - b.date);
   const projects = [...new Set(history.flatMap((r) => Object.keys(r.projects)))].sort();
   const latest = (p) => { for (let i = history.length - 1; i >= 0; i--) if (history[i].projects[p]) return history[i]; };
-  const firstOf = (p) => history.find((r) => r.projects[p] && r.projects[p].overall);
+  const firstOf = (p) => history.find((r) => r.projects[p] && pct(r.projects[p].overall) != null);
   const pSeries = seriesFor(projects).map((s) => ({ ...s,
-    points: history.filter((r) => r.projects[s.name] && r.projects[s.name].overall).map((r) => ({ x: r.date, y: r.projects[s.name].overall.line_pct })) }));
+    points: history.filter((r) => r.projects[s.name] && pct(r.projects[s.name].overall) != null).map((r) => ({ x: r.date, y: pct(r.projects[s.name].overall) })) }));
   pSeries.forEach((s) => (s.name = (meta.projects[s.name] || {}).display_name || s.name));
   const issues = meta.issues || [];
   const order = { high: 0, mid: 1, low: 2, "": 3 };
@@ -159,11 +164,11 @@ async function main() {
 
   const tiles = projects.map((p) => {
     const r = latest(p), d = r.projects[p], f = firstOf(p), name = d.display_name || p;
-    const o = d.overall || {}, delta = f && f !== r && o.line_pct != null ? o.line_pct - f.projects[p].overall.line_pct : null;
+    const o = d.overall || {}, delta = f && f !== r && pct(o) != null ? pct(o) - pct(f.projects[p].overall) : null;
     const corpus = Object.values(d.targets).reduce((a, s) => a + (s.corpus_files || 0), 0);
-    return `<div class="tile"><div class="label">${esc(name)}: line coverage (${Object.keys(d.targets).length} targets)</div>
-      <div class="value">${fmtPct(o.line_pct)}</div>
-      <div class="delta">${fmtInt(o.lines_covered)} of ${fmtInt(o.lines_total)} lines${delta != null ? ` · ${delta >= 0 ? "+" : ""}${delta.toFixed(1)} pts since ${fmtDate(f.date)}` : ""} · corpus ${fmtInt(corpus)}</div>
+    return `<div class="tile"><div class="label">${esc(name)}: reached by fuzzing (${Object.keys(d.targets).length} targets)</div>
+      <div class="value">${fmtPct(pct(o))}</div>
+      <div class="delta">${pct(o) != null ? `${fmtInt(o.lines_fuzzed)} of ${fmtInt(o.lines_reachable)} lines beyond import · ` : ""}${fmtPct(o.line_pct)} with import-time lines${delta != null ? ` · ${delta >= 0 ? "+" : ""}${delta.toFixed(1)} pts since ${fmtDate(f.date)}` : ""} · corpus ${fmtInt(corpus)}</div>
       <div class="delta">Open issues: <b class="prio-high">${nIssues(p, "high")} high</b> · <b class="prio-mid">${nIssues(p, "mid")} mid</b> · ${nIssues(p, "low")} low</div></div>`;
   }).join("");
   const totalExecs = history.reduce((a, r) => a + Object.values(r.projects).reduce((b, d) => b + Object.values(d.targets).reduce((c, s) => c + (s.execs || 0), 0), 0), 0);
@@ -173,7 +178,7 @@ async function main() {
     <div class="tile"><div class="label">Inputs executed, all runs</div><div class="value">${fmtInt(totalExecs)}</div>
       <div class="delta">${history.length} runs since ${fmtDate(history[0].date)} · ${last.run_url ? `<a href="${esc(last.run_url)}">latest run</a>` : "latest run"} ${fmtDateTime(last.date)}</div></div>
   </div>
-  <div class="grid">${card("Line coverage by project", "Share of each project's lines reached when every target's corpus is replayed under coverage.py (union over targets). Includes lines run at import time.", pSeries)}</div>`;
+  <div class="grid">${card("Reached by fuzzing, by project", "Share of each project's lines that some target's corpus executes, leaving out the lines that run merely because the package is imported (every def, class and module-level statement). Union over targets, measured with coverage.py.", pSeries)}</div>`;
 
   html += `<div class="card" style="margin-bottom:16px"><h2>Open issues</h2><p class="desc">Opened automatically for new findings. Fuzzing keeps running while they are open; known findings only update their issue.${meta.repo ? ` <a href="https://github.com/${esc(meta.repo)}/issues?q=is%3Aissue+is%3Aopen+label%3Afuzz-finding">All on GitHub</a>.` : ""}</p>
     ${issues.length ? `<table><thead><tr><th class="l">Priority</th><th class="l">Project</th><th class="l">Issue</th><th>Opened</th></tr></thead><tbody>
@@ -186,28 +191,33 @@ async function main() {
     const targets = [...new Set(history.flatMap((h) => h.projects[p] ? Object.keys(h.projects[p].targets) : []))].sort();
     const tSeries = (key) => seriesFor(targets).map((s) => ({ ...s,
       points: history.filter((h) => h.projects[p] && h.projects[p].targets[s.name] && h.projects[p].targets[s.name][key] != null).map((h) => ({ x: h.date, y: h.projects[p].targets[s.name][key] })) }));
-    const lines = tSeries("lines_covered"), corp = tSeries("corpus_files");
+    const lines = tSeries("lines_fuzzed"), corp = tSeries("corpus_files");
+    const gap = (gaps[p] || []).filter((g) => g.unreached > 0);
     perProject.push([lines, corp]);
     const more = targets.length > SERIES_VARS.length ? ` Charts show the first ${SERIES_VARS.length} targets; the table lists all.` : "";
     html += `<section class="project"><h2>${esc(name)}</h2><p class="sub">${esc(d.description || "")} ${d.repo ? `Fuzzing <a href="${esc(d.repo)}">${esc(d.repo.replace("https://github.com/", ""))}</a>` : ""}${d.commit ? ` at <a href="${esc(d.repo)}/commit/${esc(d.commit)}"><code>${esc(d.commit.slice(0, 10))}</code></a>` : ""}.${more}</p>
-    <div class="grid">${card("Lines covered per target", `Lines of ${esc(name)} reached by each target's corpus.`, lines)}${card("Corpus size per target", "Inputs kept after minimization (libFuzzer -merge).", corp)}</div>
-    <div class="card"><table><thead><tr><th>Target</th><th>Line coverage</th><th>Lines covered</th><th>Features</th><th>Corpus</th><th>Execs, latest run</th><th>Findings, latest run</th><th>Report</th></tr></thead><tbody>
+    <div class="grid">${card("Lines reached per target", `Lines of ${esc(name)} each target's corpus executes beyond the import-time lines.`, lines)}${card("Corpus size per target", "Inputs kept after minimization (libFuzzer -merge).", corp)}</div>
+    <div class="card"><table><thead><tr><th>Target</th><th>Reached by fuzzing</th><th>Lines reached</th><th>With import lines</th><th>Features</th><th>Corpus</th><th>Execs, latest run</th><th>Fuzzed for</th><th>Findings, latest run</th><th>Report</th></tr></thead><tbody>
     ${targets.map((t) => { const s = d.targets[t] || {}; const f = (s.findings || []).filter((x) => !x.suppressed);
-      return `<tr><td>${esc(t)}</td><td>${fmtPct(s.line_pct)}</td><td>${fmtInt(s.lines_covered)}</td><td>${fmtInt(s.features)}</td><td>${fmtInt(s.corpus_files)}</td><td>${fmtInt(s.execs)}</td><td>${f.length ? f.length : "0"}</td><td>${s.coverage_report ? `<a href="${esc(s.coverage_report)}">line by line</a>` : ""}</td></tr>`; }).join("")}
-    </tbody></table></div></section>`;
+      return `<tr><td>${esc(t)}</td><td>${fmtPct(s.reach_pct)}</td><td>${fmtInt(s.lines_fuzzed)}</td><td>${fmtPct(s.line_pct)}</td><td>${fmtInt(s.features)}</td><td>${fmtInt(s.corpus_files)}</td><td>${fmtInt(s.execs)}</td><td>${s.wall_seconds != null ? Math.round(s.wall_seconds / 60) + " min" + (s.workers > 1 ? " × " + s.workers : "") + (s.stopped_on_plateau ? " (no new coverage)" : "") : "–"}</td><td>${f.length ? f.length : "0"}</td><td>${s.coverage_report ? `<a href="${esc(s.coverage_report)}">line by line</a>` : ""}</td></tr>`; }).join("")}
+    </tbody></table></div>
+    ${gap.length ? `<div class="card" style="margin-top:16px"><details><summary>Where the next harness should go: files with the most lines no target reaches</summary>
+      <table><thead><tr><th class="l">File</th><th>Lines not reached</th><th>Reached by fuzzing</th><th>Lines</th></tr></thead><tbody>
+      ${gap.map((g) => `<tr><td class="l"><code>${esc(g.file)}</code></td><td>${fmtInt(g.unreached)}</td><td>${fmtInt(g.reached)}</td><td>${fmtInt(g.total)}</td></tr>`).join("")}
+      </tbody></table></details></div>` : ""}</section>`;
   }
 
   html += `<div class="card" style="margin-top:16px"><details><summary>All runs as a table</summary>
-    <table><thead><tr><th>Run</th>${projects.map((p) => `<th>${esc((meta.projects[p] || {}).display_name || p)} coverage</th>`).join("")}</tr></thead><tbody>
-    ${history.slice().reverse().map((r) => `<tr><td>${r.run_url ? `<a href="${esc(r.run_url)}">${fmtDateTime(r.date)}</a>` : fmtDateTime(r.date)}</td>${projects.map((p) => `<td>${fmtPct(r.projects[p] && r.projects[p].overall && r.projects[p].overall.line_pct)}</td>`).join("")}</tr>`).join("")}
+    <table><thead><tr><th>Run</th>${projects.map((p) => `<th>${esc((meta.projects[p] || {}).display_name || p)} reached by fuzzing</th>`).join("")}</tr></thead><tbody>
+    ${history.slice().reverse().map((r) => `<tr><td>${r.run_url ? `<a href="${esc(r.run_url)}">${fmtDateTime(r.date)}</a>` : fmtDateTime(r.date)}</td>${projects.map((p) => `<td>${fmtPct(r.projects[p] && pct(r.projects[p].overall))}</td>`).join("")}</tr>`).join("")}
     </tbody></table></details></div>`;
   app.innerHTML = html;
 
   const charts = app.querySelectorAll(".grid .chart");
   const draw = () => {
-    lineChart(charts[0], pSeries, (v) => v.toFixed(1) + "%", { label: "Line coverage by project over time" });
+    lineChart(charts[0], pSeries, (v) => v.toFixed(1) + "%", { label: "Lines reached by fuzzing, by project, over time" });
     perProject.forEach(([lines, corp], i) => {
-      lineChart(charts[1 + 2 * i], lines, fmtInt, { label: "Lines covered per target over time" });
+      lineChart(charts[1 + 2 * i], lines, fmtInt, { label: "Lines reached per target over time" });
       lineChart(charts[2 + 2 * i], corp, fmtInt, { label: "Corpus size per target over time", zero: true });
     });
   };

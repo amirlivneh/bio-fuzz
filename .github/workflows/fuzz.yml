@@ -2,15 +2,20 @@
 #   1. resolve the project's default branch to a commit and install the project at that commit;
 #   2. restore the target's corpus from the Actions cache (the corpus is never committed);
 #   3. replay the saved input of every open issue, labelling the ones that stopped failing;
-#   4. fuzz for a fixed time, keeping going past every failure, then minimize the corpus;
+#   4. fuzz with one libFuzzer process per CPU, keeping going past every failure, and stop early
+#      when no process has found new coverage for 30 minutes; then minimize the corpus and shrink
+#      each finding's input;
 #   5. open, update or reopen one GitHub issue per finding signature (with a priority label);
 #   6. save the grown corpus under a new cache key and prune older ones;
-# then append the run to the dashboard and publish it with GitHub Pages (dashboard.yml).
+# then, per project, replay every open issue on the latest releases and compare the latest release
+# with the development branch on the corpora (readiness), and finally append the run to the
+# dashboard and publish it with GitHub Pages (dashboard.yml).
 #
-# Runs never overlap (concurrency group below). A run takes about 5 hours, so with the 6-hour
-# schedule a new run starts shortly after the previous one ends and fuzzing is effectively
-# nonstop. Each job stays under GitHub's 6-hour limit for hosted runners, which are free for
-# public repositories.
+# Runs never overlap (concurrency group below). At most 16 fuzzing jobs run at once, which leaves
+# 4 of the 20 free runners for CI and the other workflows. Saturated targets stop after about
+# 40 minutes, so all targets fit in the 6-hour interval and fuzzing is effectively nonstop. Each
+# job stays under GitHub's 6-hour limit for hosted runners, which are free for public
+# repositories.
 
 name: continuous-fuzzing
 
@@ -20,7 +25,7 @@ on:
   workflow_dispatch:
     inputs:
       seconds_per_target:
-        description: Fuzzing time per target, in seconds (default 7200 = 2 h, so all targets fit in two waves of 20 runners within the 6 h cron interval)
+        description: Most fuzzing time per target, in seconds (default 7200 = 2 h; a target stops earlier after 30 minutes without new coverage)
         default: "7200"
       project:
         description: Only this project (empty = all)
@@ -42,6 +47,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.m.outputs.matrix }}
+      projects: ${{ steps.m.outputs.projects }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -55,6 +61,7 @@ jobs:
           matrix=$(biofuzz matrix --resolve $args)
           echo "$matrix" | python -m json.tool
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "projects=$(echo "$matrix" | jq -c '[.include[] | {project, commit}] | unique')" >> "$GITHUB_OUTPUT"
 
   fuzz:
     name: fuzz ${{ matrix.project }}/${{ matrix.target }}
@@ -67,6 +74,7 @@ jobs:
       actions: write  # prune this target's older corpus caches
     strategy:
       fail-fast: false
+      max-parallel: 16
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     env:
       SECONDS_PER_TARGET: ${{ inputs.seconds_per_target || '7200' }}
@@ -150,6 +158,13 @@ jobs:
               gh api -X DELETE "repos/${{ github.repository }}/actions/caches/$id" || true
             done
 
+      # The corpus rides along in the artifact (it is never committed) for the readiness job.
+      - name: Pack the corpus for the readiness job
+        if: always() && hashFiles(format('corpus/{0}/{1}/*', matrix.project, matrix.target)) != ''
+        run: |
+          mkdir -p out/${{ matrix.project }}/${{ matrix.target }}
+          tar -czf out/${{ matrix.project }}/${{ matrix.target }}/corpus.tar.gz -C corpus/${{ matrix.project }}/${{ matrix.target }} .
+
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@v4
@@ -165,9 +180,69 @@ jobs:
           echo "::error::biofuzz run exited with ${{ steps.fuzz.outputs.code }} (harness error); findings never fail the job"
           exit 1
 
+  # What a maintainer asks first, answered for every open issue: is the latest release affected,
+  # since which release, and is it already known upstream. Then the regression oracle: the latest
+  # release and the development branch run each corpus, and values that changed are reported.
+  readiness:
+    name: readiness ${{ matrix.project }}
+    needs: [plan, fuzz]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      issues: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.projects) }}
+    env:
+      FILE_ISSUES: ${{ github.event_name == 'schedule' || inputs.file_issues }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install PyTorch (CPU) and bio-fuzz
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -e .
+      - name: Download this run's corpora
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: fuzz-${{ matrix.project }}-*
+          path: artifacts
+      - name: Check open issues on the latest releases; compare the latest release with ${{ matrix.commit }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p artifacts
+          flags=""
+          if [ "$FILE_ISSUES" != "true" ]; then flags="--dry-run"; fi
+          biofuzz readiness projects/${{ matrix.project }} --repo "${{ github.repository }}" \
+            --upstream-commit ${{ matrix.commit }} --artifacts artifacts $flags
+      - name: Open or update issues for values that changed since the latest release
+        if: env.FILE_ISSUES == 'true' && hashFiles(format('out/{0}/regression/report.json', matrix.project)) != ''
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          biofuzz file-issues out/${{ matrix.project }}/regression/report.json \
+            --repo "${{ github.repository }}" --run-url "$RUN_URL"
+      - name: Upload the comparison
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: readiness-${{ matrix.project }}
+          path: out/${{ matrix.project }}/regression
+          if-no-files-found: ignore
+          retention-days: 14
+
   dashboard:
     name: Update dashboard
-    needs: fuzz
+    needs: [fuzz, readiness]
     if: always() && github.ref == 'refs/heads/main'
     uses: ./.github/workflows/dashboard.yml
     permissions:

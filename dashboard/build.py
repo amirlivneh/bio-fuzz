@@ -10,7 +10,10 @@ open fuzz-finding issues are listed on the page with their priority.
 
 Combined line coverage per project is the union of the lines each target's corpus reaches,
 computed from ``coverage.json`` (covered and missed lines per file), so the project's sources are
-not needed here.
+not needed here. Lines that run merely because the package is imported (``import`` in
+``coverage.json``) are counted apart: "reached by fuzzing" is the share of the remaining lines
+that some target's corpus executes. ``gaps.json`` lists each project's files with the most lines
+no target reaches, which is where the next harness should go.
 """
 
 from __future__ import annotations
@@ -29,7 +32,9 @@ sys.path.insert(0, str(HERE.parent))
 
 MAX_RUNS = 3000
 STAT_KEYS = ("execs", "edges", "features", "corpus_files", "corpus_bytes", "lines_covered", "lines_total",
-             "line_pct", "restarts", "wall_seconds", "upstream_commit")
+             "line_pct", "lines_import", "lines_fuzzed", "lines_reachable", "reach_pct", "restarts", "wall_seconds",
+             "seconds", "workers", "stopped_on_plateau", "unreproduced", "rss_growth_mb", "upstream_commit")
+GAP_FILES = 25
 
 
 def load_projects_meta(root: Path) -> dict:
@@ -45,7 +50,8 @@ def load_projects_meta(root: Path) -> dict:
 
 def collect(artifacts: Path, site: Path) -> dict:
     projects: dict[str, dict] = {}
-    union: dict[str, dict[str, tuple[set, set]]] = {}
+    union: dict[str, dict[str, tuple[set, set, set]]] = {}
+    gaps: dict[str, list] = {}
     for stats_path in sorted(artifacts.glob("*/stats.json")):
         d = stats_path.parent
         s = json.loads(stats_path.read_text())
@@ -58,9 +64,11 @@ def collect(artifacts: Path, site: Path) -> dict:
         if cov.exists():
             files = union.setdefault(proj, {})
             for fname, info in json.loads(cov.read_text())["files"].items():
-                ex, miss = files.setdefault(fname, (set(), set()))
+                ex, miss, fz = files.setdefault(fname, (set(), set(), set()))
                 ex.update(info["executed"])
                 miss.update(info["missing"])
+                # without a baseline (older artifacts) nothing can be told apart from import lines
+                fz.update(set(info["executed"]) - set(info["import"]) if "import" in info else ())
         html = d / "coverage-html"
         if html.exists():
             dest = site / "coverage" / proj / target
@@ -68,10 +76,21 @@ def collect(artifacts: Path, site: Path) -> dict:
             shutil.copytree(html, dest)
             p["targets"][target]["coverage_report"] = f"coverage/{proj}/{target}/index.html"
     for proj, files in union.items():
-        covered = sum(len(ex) for ex, _ in files.values())
-        total = sum(len(ex | miss) for ex, miss in files.values())
+        covered = sum(len(ex) for ex, _, _ in files.values())
+        total = sum(len(ex | miss) for ex, miss, _ in files.values())
+        fuzzed = sum(len(fz) for _, _, fz in files.values())
+        reachable = total - (covered - fuzzed)
         projects[proj]["overall"] = {"lines_covered": covered, "lines_total": total,
                                      "line_pct": round(100.0 * covered / total, 3) if total else 0.0}
+        if fuzzed:
+            projects[proj]["overall"] |= {"lines_fuzzed": fuzzed, "lines_reachable": reachable,
+                                          "reach_pct": round(100.0 * fuzzed / reachable, 3) if reachable else 0.0}
+        rows = [{"file": f, "unreached": len(miss - ex), "reached": len(fz), "total": len(ex | miss)}
+                for f, (ex, miss, fz) in files.items()]
+        gaps[proj] = sorted(rows, key=lambda r: -r["unreached"])[:GAP_FILES]
+    if gaps:
+        old = json.loads((site / "gaps.json").read_text()) if (site / "gaps.json").exists() else {}
+        (site / "gaps.json").write_text(json.dumps(old | gaps, separators=(",", ":")))
     return projects
 
 
@@ -92,7 +111,9 @@ def open_issues(repo: str) -> list[dict]:
             proj = m.group(1) if m else ""
         out.append({"number": i["number"], "title": i["title"], "url": i["html_url"], "priority": prio,
                     "project": proj, "created": i.get("created_at", ""),
-                    "stale": iss.STALE_LABEL in labels})
+                    "stale": iss.STALE_LABEL in labels,
+                    "triage": next((lbl.split(": ", 1)[1] for lbl in labels if lbl.startswith("triage: ")), ""),
+                    "tags": [lbl for lbl in labels if lbl in iss.EVIDENCE_LABELS]})
     return out
 
 
@@ -131,10 +152,12 @@ def main() -> None:
                                                indent=1))
     shutil.copy(HERE / "index.html", site / "index.html")
     (site / ".nojekyll").touch()
-    summary = ["| Project | Line coverage | Open issues (high / mid / low) |", "|---|---|---|"]
+    summary = ["| Project | Reached by fuzzing | Including import-time lines | Open issues (high / mid / low) |",
+               "|---|---|---|---|"]
     for name, p in sorted(projects.items()):
         o, oi = p.get("overall", {}), p["open_issues"]
-        summary.append(f"| {p.get('display_name', name)} | {o.get('line_pct', 0):.1f}% ({o.get('lines_covered', 0)}/"
+        summary.append(f"| {p.get('display_name', name)} | {o.get('reach_pct', 0):.1f}% ({o.get('lines_fuzzed', 0)}/"
+                       f"{o.get('lines_reachable', 0)}) | {o.get('line_pct', 0):.1f}% ({o.get('lines_covered', 0)}/"
                        f"{o.get('lines_total', 0)}) | {oi['high']} / {oi['mid']} / {oi['low']} |")
     Path("dashboard-summary.md").write_text("\n".join(summary) + "\n")
     print("\n".join(summary))

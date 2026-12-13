@@ -27,9 +27,11 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -39,7 +41,12 @@ DONE_RE = re.compile(r"#(\d+)\s+(?:DONE|INITED|NEW|REDUCE|pulse)\s+cov: (\d+) ft
 EXECS_RE = re.compile(r"stat::number_of_executed_units: (\d+)")
 FRAME_RE = re.compile(r'File "([^"]+)", line (\d+) in (\S+)')
 ARTIFACT_KINDS = {"crash-": ("native-crash", "mid"), "timeout-": ("hang", "low"), "oom-": ("out-of-memory", "low")}
+RSS_RE = re.compile(r"#(\d+)\s+\S+\s+cov: .*? rss: (\d+)Mb")
 MAX_RESTARTS = 100
+# Stop a target early when no worker has found new coverage for this long (a saturated target
+# then frees its runner in minutes instead of hours). Per target: ``plateau_seconds`` (0 = never).
+PLATEAU_SECONDS = 1800
+MIN_SECONDS = 600
 
 
 class HarnessError(RuntimeError):
@@ -69,44 +76,100 @@ def _harness_cmd(project: Project, target: str) -> list[str]:
     return [sys.executable, str(project.harness(target))]
 
 
-def _libfuzzer_flags(project: Project, target: str) -> list[str]:
-    return [
+def _total_memory_mb() -> int:
+    try:
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") // (1024 * 1024)
+    except (ValueError, OSError):
+        return 8192
+
+
+def worker_count(project: Project, target: str) -> int:
+    """libFuzzer processes run side by side on one corpus: one per CPU unless the target says less."""
+    n = int(project.option(target, "workers", 0)) or int(os.environ.get("BIOFUZZ_WORKERS", "0") or 0) or (os.cpu_count() or 1)
+    return max(1, min(n, os.cpu_count() or 1, 8))
+
+
+def _libfuzzer_flags(project: Project, target: str, workers: int = 1) -> list[str]:
+    rss = int(project.option(target, "rss_limit_mb", 4096))
+    if workers > 1:  # the workers share the machine's memory
+        rss = max(1024, min(rss, int(_total_memory_mb() * 0.8) // workers))
+    flags = [
         f"-timeout={project.option(target, 'timeout', 25)}",
-        f"-rss_limit_mb={project.option(target, 'rss_limit_mb', 4096)}",
+        f"-rss_limit_mb={rss}",
         f"-max_len={project.option(target, 'max_len', 4096)}",
     ]
+    d = project.dictionary(target)
+    if d is not None:
+        flags.append(f"-dict={d}")
+    return flags
 
 
-def _fuzz_once(project, target, corpus, seeds, findings, seconds, log) -> dict:
+class _Shared:
+    """State the workers of one campaign share: when coverage last grew, and the stop request."""
+
+    def __init__(self) -> None:
+        self.last_new = time.time()
+        self.stop = threading.Event()
+        self.procs: set = set()
+        self.lock = threading.Lock()
+        self.plateau = False
+
+
+def _fuzz_once(project, target, corpus, seeds, findings, seconds, log, workers=1, worker=0, shared=None) -> dict:
     cmd = _harness_cmd(project, target) + [
         str(corpus),
         str(seeds),
         f"-max_total_time={seconds}",
-        *_libfuzzer_flags(project, target),
+        *_libfuzzer_flags(project, target, workers),
         "-print_final_stats=1",
         f"-artifact_prefix={findings}/",
+        f"-seed={int.from_bytes(os.urandom(4), 'little') or 1}",
     ]
+    env = _env(project, target, findings)
+    if workers > 1:  # one thread per process, or the workers fight over the CPUs
+        for var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+            env.setdefault(var, "1")
     print("+", " ".join(cmd), flush=True)
+    quiet = worker > 0
     with open(log, "w") as fh:
-        proc = subprocess.Popen(cmd, env=_env(project, target, findings), stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, text=True, errors="replace")
+        proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                errors="replace")
+        if shared is not None:
+            with shared.lock:
+                shared.procs.add(proc)
+            if shared.stop.is_set():
+                proc.send_signal(signal.SIGINT)
         assert proc.stdout is not None
         for line in proc.stdout:
             fh.write(line)
-            if " NEW " not in line and " REDUCE " not in line:  # keep CI logs readable
+            kind = line.split("\t", 2)[1].split(" ", 1)[0] if line.startswith("#") and "\t" in line else ""
+            if kind == "NEW" and shared is not None:
+                shared.last_new = time.time()
+            if not quiet and kind not in ("NEW", "REDUCE", "RELOAD"):  # keep CI logs readable
                 sys.stdout.write(line)
         rc = proc.wait()
+        if shared is not None:
+            with shared.lock:
+                shared.procs.discard(proc)
     text = log.read_text(errors="replace")
     progress = DONE_RE.findall(text)
     execs = EXECS_RE.findall(text)
+    rss = [(int(n), int(mb)) for n, mb in RSS_RE.findall(text)]
+    stopped = shared is not None and shared.stop.is_set()
     return {
-        "exit_code": rc,
+        "exit_code": 0 if stopped and not _artifact_reported(text) else rc,
+        "rss": rss[-1][1] if rss else 0,
+        "rss_start": rss[min(len(rss) - 1, 5)][1] if rss else 0,
         "execs": int(execs[-1]) if execs else (int(progress[-1][0]) if progress else 0),
         "edges": int(progress[-1][1]) if progress else 0,
         "features": int(progress[-1][2]) if progress else 0,
         "started": "INITED" in text or bool(progress),
         "tail": text[-3000:],
     }
+
+
+def _artifact_reported(log_text: str) -> bool:
+    return "Test unit written to" in log_text
 
 
 def classify_artifact(project: Project, target: str, path: Path) -> dict:
@@ -196,6 +259,9 @@ def _quarantine(data_hash: str, dirs: list[Path]) -> None:
 
 
 def minimize(project: Project, target: str, corpus: Path, seeds: Path) -> None:
+    harness = project.harness(target)
+    if not os.access(harness, os.X_OK):  # libFuzzer re-executes the harness file itself for -merge
+        harness.chmod(harness.stat().st_mode | 0o111)
     with tempfile.TemporaryDirectory() as tmp:
         merged = Path(tmp) / "merged"
         merged.mkdir()
@@ -210,43 +276,134 @@ def minimize(project: Project, target: str, corpus: Path, seeds: Path) -> None:
         shutil.copytree(merged, corpus)
 
 
+def _coverage_run(project: Project, target: str, roots: list[Path], tmp: Path, name: str) -> tuple[Path, Path] | None:
+    env = _env(project, target, tmp / "ignored")
+    rc = tmp / "coveragerc"
+    rc.write_text("[run]\nsource_pkgs = " + ", ".join(project.packages) + "\n")
+    data = tmp / f".coverage-{name}"
+    res = subprocess.run([sys.executable, "-m", "coverage", "run", f"--data-file={data}", f"--rcfile={rc}",
+                          str(project.harness(target)), "--replay", *map(str, roots)],
+                         env=env, capture_output=True, text=True)
+    if res.returncode != 0 or not data.exists():
+        print(f"coverage replay ({name}) failed\n" + res.stdout[-2000:] + res.stderr[-3000:])
+        return None
+    return data, rc
+
+
 def measure_coverage(project: Project, target: str, corpus: Path, seeds: Path, out: Path) -> dict:
-    """Replay the corpus under coverage.py; write coverage.json (per file) and coverage-html/."""
-    with tempfile.TemporaryDirectory() as tmp:
-        env = _env(project, target, Path(tmp) / "ignored")
-        rc = Path(tmp) / "coveragerc"
-        rc.write_text("[run]\nsource_pkgs = " + ", ".join(project.packages) + "\n")
-        data = Path(tmp) / ".coverage"
-        cov = [sys.executable, "-m", "coverage"]
-        res = subprocess.run(cov + ["run", f"--data-file={data}", f"--rcfile={rc}", str(project.harness(target)),
-                                    "--replay", str(corpus), str(seeds)], env=env, capture_output=True, text=True)
-        if res.returncode != 0 or not data.exists():
-            print("coverage replay failed\n" + res.stdout[-2000:] + res.stderr[-3000:])
+    """Replay the corpus under coverage.py; write coverage.json (per file) and coverage-html/.
+
+    Importing a package runs every ``def``, ``class`` and module-level line, so a harness that does
+    nothing still "covers" a third of a typical project. The harness is therefore also run on no
+    inputs at all; the lines that run executes are the *import baseline*. ``lines_fuzzed`` counts
+    only lines beyond the baseline, out of ``lines_reachable`` (all lines minus the baseline), and
+    that ratio (``reach_pct``) is what the dashboard leads with.
+    """
+    cov = [sys.executable, "-m", "coverage"]
+    with tempfile.TemporaryDirectory() as tmp_s:
+        tmp = Path(tmp_s)
+        empty = tmp / "empty"
+        empty.mkdir()
+        full = _coverage_run(project, target, [corpus, seeds], tmp, "corpus")
+        if full is None:
             return {"lines_covered": 0, "lines_total": 0, "line_pct": 0.0}
-        report = Path(tmp) / "cov.json"
+        data, rc = full
+        report = tmp / "cov.json"
         subprocess.run(cov + ["json", f"--data-file={data}", f"--rcfile={rc}", "-o", str(report), "-q"], check=True)
         shutil.rmtree(out / "coverage-html", ignore_errors=True)
         subprocess.run(cov + ["html", f"--data-file={data}", f"--rcfile={rc}", "-d", str(out / "coverage-html"), "-q",
                               "--title", f"{project.display_name or project.name} / {target}: lines reached by the fuzzing corpus"],
                        check=True)
         raw = json.loads(report.read_text())
-    files = {}
-    for fname, info in raw["files"].items():
+        base_raw = {"files": {}}
+        base = _coverage_run(project, target, [empty], tmp, "import")
+        if base is not None:
+            base_report = tmp / "base.json"
+            subprocess.run(cov + ["json", f"--data-file={base[0]}", f"--rcfile={rc}", "-o", str(base_report), "-q"],
+                           check=True)
+            base_raw = json.loads(base_report.read_text())
+
+    def rel(fname: str) -> str:
         norm = fname.replace("\\", "/")
-        rel = next((p + "/" + norm.rsplit(f"/{p}/", 1)[1] for p in project.packages if f"/{p}/" in norm), norm)
-        files[rel] = {"executed": info["executed_lines"], "missing": info["missing_lines"]}
+        return next((p + "/" + norm.rsplit(f"/{p}/", 1)[1] for p in project.packages if f"/{p}/" in norm), norm)
+
+    baseline = {rel(f): set(info["executed_lines"]) for f, info in base_raw["files"].items()}
+    files, fuzzed, imported = {}, 0, 0
+    for fname, info in raw["files"].items():
+        r = rel(fname)
+        imp = sorted(baseline.get(r, set()) & set(info["executed_lines"]))
+        files[r] = {"executed": info["executed_lines"], "missing": info["missing_lines"], "import": imp}
+        imported += len(imp)
+        fuzzed += len(info["executed_lines"]) - len(imp)
     (out / "coverage.json").write_text(json.dumps({"files": files}))
     t = raw["totals"]
+    reachable = t["num_statements"] - imported
     return {"lines_covered": t["covered_lines"], "lines_total": t["num_statements"],
-            "line_pct": round(t["percent_covered"], 3)}
+            "line_pct": round(t["percent_covered"], 3), "lines_import": imported, "lines_fuzzed": fuzzed,
+            "lines_reachable": reachable, "reach_pct": round(100.0 * fuzzed / reachable, 3) if reachable else 0.0}
+
+
+def _merge_worker_findings(findings: Path) -> None:
+    """Fold the workers' finding files into one per signature: shortest input, hits added up."""
+    for wdir in sorted(findings.glob(".w*")):
+        for path in sorted(wdir.glob("finding-*.json")):
+            rec = json.loads(path.read_text())
+            dest = findings / path.name
+            if dest.exists():
+                old = json.loads(dest.read_text())
+                hits = old.get("hits", 1) + rec.get("hits", 1)
+                rec = old if old["input_len"] <= rec["input_len"] else rec
+                rec["hits"] = hits
+            dest.write_text(json.dumps(rec, indent=1))
+        shutil.rmtree(wdir, ignore_errors=True)
+
+
+def minimize_findings(project: Project, target: str, findings: Path, total_seconds: int = 600) -> None:
+    """Shrink each finding's input (settings back to defaults first), keeping its signature."""
+    per = int(project.option(target, "minimize_seconds", 45))
+    unit = int(project.option(target, "timeout", 25))
+    deadline = time.time() + total_seconds
+    paths = sorted(findings.glob("finding-*.json"), key=lambda p: json.loads(p.read_text()).get("hits", 1))
+    for path in paths:
+        rec = json.loads(path.read_text())
+        if rec.get("kind") not in ("wrong-result", "crash") or time.time() + per > deadline:
+            continue
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dst = Path(tmp) / "input.bin", Path(tmp) / "min.json"
+            src.write_bytes(base64.b64decode(rec["input_b64"]))
+            env = _env(project, target, None)
+            env.update(BIOFUZZ_MINIMIZE_OUT=str(dst), BIOFUZZ_MINIMIZE_SECONDS=str(per), BIOFUZZ_HANG_SECONDS=str(per + unit * 2))
+            try:
+                subprocess.run([sys.executable, str(project.harness(target)), "--minimize", str(src)], env=env,
+                               capture_output=True, text=True, errors="replace", timeout=per + unit * 2 + 30)
+            except subprocess.TimeoutExpired:
+                pass
+            if not dst.exists():
+                continue
+            try:
+                new = json.loads(dst.read_text())
+            except json.JSONDecodeError:
+                continue
+        if new.get("signature") != rec["signature"]:
+            continue
+        new["hits"] = rec.get("hits", 1)
+        new["minimized"] = {"from": rec["input_len"], "to": new["input_len"]}
+        for k in ("note", "suppressed"):
+            if k in rec:
+                new[k] = rec[k]
+        path.write_text(json.dumps(new, indent=1))
+        print(f"minimized {rec['signature'][:80]}: {rec['input_len']} -> {new['input_len']} bytes", flush=True)
 
 
 def run_target(project: Project, target: str, seconds: int, corpus_root: Path, out_root: Path,
-               upstream_commit: str = "", coverage: bool = True) -> dict:
+               upstream_commit: str = "", coverage: bool = True, workers: int | None = None,
+               plateau: int | None = None) -> dict:
     if target not in project.targets:
         raise SystemExit(f"{project.name} has no target {target!r}; targets: {', '.join(project.targets)}")
     # slow targets (e.g. one that trains models) leave time for minimizing and replaying the corpus
     seconds = min(seconds, int(project.option(target, "max_seconds", seconds)))
+    workers = workers or worker_count(project, target)
+    plateau = int(project.option(target, "plateau_seconds", PLATEAU_SECONDS)) if plateau is None else plateau
     corpus = (corpus_root / project.name / target).resolve()
     out = (out_root / project.name / target).resolve()
     findings = out / "findings"
@@ -261,38 +418,95 @@ def run_target(project: Project, target: str, seconds: int, corpus_root: Path, o
         else:
             seeds.mkdir()
         t0 = time.time()
-        run = {"execs": 0, "edges": 0, "features": 0, "restarts": 0}
-        handled: set[str] = set()
-        for attempt in range(MAX_RESTARTS + 1):
-            left = int(seconds - (time.time() - t0))
-            if attempt and left < 10:
-                break
-            r = _fuzz_once(project, target, corpus, seeds, findings, max(left, 1), out / f"fuzz-{attempt}.log")
-            run["execs"] += r["execs"]
-            run["edges"], run["features"] = max(run["edges"], r["edges"]), max(run["features"], r["features"])
-            run["restarts"] = attempt
-            if r["exit_code"] == 0:
-                break
-            artifacts = [p for p in findings.iterdir()
-                         if p.name.startswith(tuple(ARTIFACT_KINDS)) and p.name not in handled]
-            if not artifacts:
-                if not r["started"] or r["execs"] == 0:
-                    raise HarnessError(f"{project.name}/{target} did not start:\n{r['tail']}")
-                print(f"libFuzzer exited with {r['exit_code']} without an artifact; restarting", flush=True)
-                continue
-            for a in artifacts:
-                handled.add(a.name)
-                rec = classify_artifact(project, target, a)
-                print(f"*** FINDING [{rec['priority']}] {rec['signature']} (libFuzzer {a.name}); "
-                      "restarting for the time left", flush=True)
-                _merge_native(findings, rec)
-                _quarantine(_sha1(a.read_bytes()), [corpus, seeds])
-                a.unlink()
+        run = {"execs": 0, "edges": 0, "features": 0, "restarts": 0, "workers": workers, "rss_growth_mb": 0,
+               "unreproduced": {}}
+        shared = _Shared()
+        lock = threading.Lock()
+        errors: list[BaseException] = []
+
+        def work(w: int) -> None:
+            mine = findings / f".w{w}"
+            mine.mkdir(parents=True, exist_ok=True)
+            handled: set[str] = set()
+            for attempt in range(MAX_RESTARTS + 1):
+                left = int(seconds - (time.time() - t0))
+                if attempt and (left < 10 or shared.stop.is_set()):
+                    break
+                r = _fuzz_once(project, target, corpus, seeds, mine, max(left, 1), out / f"fuzz-{w}-{attempt}.log",
+                               workers=workers, worker=w, shared=shared)
+                with lock:
+                    run["execs"] += r["execs"]
+                    run["edges"], run["features"] = max(run["edges"], r["edges"]), max(run["features"], r["features"])
+                    run["restarts"] += 1 if attempt else 0
+                    run["rss_growth_mb"] = max(run["rss_growth_mb"], r["rss"] - r["rss_start"])
+                if r["exit_code"] == 0:
+                    break
+                artifacts = [p for p in mine.iterdir()
+                             if p.name.startswith(tuple(ARTIFACT_KINDS)) and p.name not in handled]
+                if not artifacts:
+                    if not r["started"] or r["execs"] == 0:
+                        raise HarnessError(f"{project.name}/{target} did not start:\n{r['tail']}")
+                    print(f"libFuzzer exited with {r['exit_code']} without an artifact; restarting", flush=True)
+                    continue
+                for a in artifacts:
+                    handled.add(a.name)
+                    rec = classify_artifact(project, target, a)
+                    if not rec.get("reproduced", True) and rec["kind"] in ("out-of-memory", "hang"):
+                        # Memory that builds up over millions of inputs, or a slow moment on a busy
+                        # machine: the input is not to blame, so this is a restart, not a finding.
+                        with lock:
+                            run["unreproduced"][rec["kind"]] = run["unreproduced"].get(rec["kind"], 0) + 1
+                        print(f"libFuzzer reported {a.name} but the input passes alone "
+                              f"(rss grew {r['rss'] - r['rss_start']} MB in this process); restarting", flush=True)
+                        a.unlink()
+                        continue
+                    print(f"*** FINDING [{rec['priority']}] {rec['signature']} (libFuzzer {a.name}); "
+                          "restarting for the time left", flush=True)
+                    with lock:
+                        _merge_native(findings, rec)
+                        _quarantine(_sha1(a.read_bytes()), [corpus, seeds])
+                    a.unlink()
+
+        def guarded(w: int) -> None:
+            try:
+                work(w)
+            except BaseException as e:  # noqa: BLE001 - reported by the main thread
+                errors.append(e)
+                shared.stop.set()
+
+        def watchdog() -> None:
+            floor = min(MIN_SECONDS, max(30, seconds // 2))
+            while not done.wait(5):
+                idle = time.time() - shared.last_new
+                if plateau and time.time() - t0 >= floor and idle >= plateau and not shared.stop.is_set():
+                    print(f"no new coverage for {int(idle)}s: stopping early (plateau)", flush=True)
+                    shared.plateau = True
+                    shared.stop.set()
+                if shared.stop.is_set():
+                    with shared.lock:
+                        for proc in list(shared.procs):
+                            if proc.poll() is None:
+                                proc.send_signal(signal.SIGINT)
+
+        done = threading.Event()
+        threads = [threading.Thread(target=guarded, args=(w,), daemon=True) for w in range(workers)]
+        dog = threading.Thread(target=watchdog, daemon=True)
+        dog.start()
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        done.set()
+        dog.join()
+        if errors:
+            raise errors[0]
         wall = time.time() - t0
+        _merge_worker_findings(findings)
         minimize(project, target, corpus, seeds)
         cov = measure_coverage(project, target, corpus, seeds, out) if coverage else {}
+        minimize_findings(project, target, findings)
     for p in findings.iterdir():  # leftover slow-unit-* files are not findings
-        if not p.name.startswith("finding-"):
+        if p.is_file() and not p.name.startswith("finding-"):
             p.unlink()
 
     files, size = _dir_stats(corpus)
@@ -308,6 +522,7 @@ def run_target(project: Project, target: str, seconds: int, corpus_root: Path, o
         "upstream_commit": upstream_commit,
         "seconds": seconds,
         "wall_seconds": round(wall, 1),
+        "stopped_on_plateau": shared.plateau,
         **run,
         "corpus_files_before": files_before,
         "corpus_files": files,

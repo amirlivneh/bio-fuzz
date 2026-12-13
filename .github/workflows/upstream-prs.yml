@@ -1,0 +1,138 @@
+# Fuzz open upstream pull requests, once a day: a bug found before a pull request is merged costs
+# its author the least. For each project, the most recently updated open pull requests that change
+# the package's Python files are installed at their head commit and every target is fuzzed for a
+# few minutes, starting from the latest corpora. A finding that bio-fuzz has no issue for yet is
+# filed here (never upstream, and no comment is posted there), labelled `upstream-pr`.
+#
+# Pull-request code is untrusted. It runs in a job that has read-only access and no token in its
+# environment; issues are filed by a separate job that only reads the JSON results.
+
+name: upstream-pull-requests
+
+on:
+  schedule:
+    - cron: "37 3 * * *"
+  workflow_dispatch:
+    inputs:
+      project:
+        description: Only this project (empty = all)
+        default: ""
+      per_project:
+        description: Pull requests per project
+        default: "2"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream-pull-requests
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+      any: ${{ steps.m.outputs.any }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pyyaml
+      - id: m
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          args="--max ${{ inputs.per_project || '2' }}"
+          if [ -n "${{ inputs.project }}" ]; then args="$args --project ${{ inputs.project }}"; fi
+          matrix=$(python -m biofuzz.cli prs $args)
+          echo "$matrix" | python -m json.tool
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "any=$(echo "$matrix" | jq '.include | length > 0')" >> "$GITHUB_OUTPUT"
+
+  fuzz:
+    name: fuzz ${{ matrix.project }} PR ${{ matrix.pr }}
+    needs: plan
+    if: needs.plan.outputs.any == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: read  # download the latest corpora
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install PyTorch (CPU) and bio-fuzz
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -e .
+      # Before any pull-request code is installed: the only step here that sees a token.
+      - name: Latest corpora from continuous fuzzing
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=$(gh run list --repo "${{ github.repository }}" --workflow continuous-fuzzing --status success \
+            --limit 1 --json databaseId --jq '.[0].databaseId')
+          gh run download "$run" --repo "${{ github.repository }}" --pattern "fuzz-${{ matrix.project }}-*" --dir artifacts
+          python -c "from pathlib import Path; from biofuzz.cli import _unpack_corpora; _unpack_corpora(Path('artifacts'), Path('corpus'))"
+          rm -rf artifacts
+      - name: Install ${{ matrix.project }} at pull request ${{ matrix.pr }} (${{ matrix.commit }})
+        run: |
+          biofuzz show projects/${{ matrix.project }} --commit ${{ matrix.commit }} \
+            | jq -r '.install[]' | while read -r cmd; do echo "+ $cmd"; bash -ec "$cmd"; done
+      - name: Fuzz every target for a few minutes
+        run: |
+          biofuzz run projects/${{ matrix.project }} --total-seconds 3000 --no-coverage \
+            --upstream-commit ${{ matrix.commit }}
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr-${{ matrix.project }}-${{ matrix.pr }}
+          path: out/${{ matrix.project }}/*/report.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  file:
+    name: issues for ${{ matrix.project }} PR ${{ matrix.pr }}
+    needs: [plan, fuzz]
+    if: always() && needs.plan.outputs.any == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pyyaml
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: pr-${{ matrix.project }}-${{ matrix.pr }}
+          path: results
+      - name: Open issues for findings that are new with this pull request
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          shopt -s nullglob globstar
+          reports=(results/**/report.json)
+          if [ ${#reports[@]} -eq 0 ]; then echo "no results"; exit 0; fi
+          python -m biofuzz.cli file-issues "${reports[@]}" --repo "${{ github.repository }}" --only-new \
+            --pr-number ${{ matrix.pr }} --pr-url "${{ matrix.url }}" \
+            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
