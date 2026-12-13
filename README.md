@@ -16,9 +16,9 @@ parameters** of each API together with its data.
 
 | Project | Upstream | Targets |
 |---|---|---|
-| [`chemprop`](projects/chemprop) | [chemprop/chemprop](https://github.com/chemprop/chemprop) `main` | `molgraph`, `featurizer_settings`, `reaction`, `mol_featurizers`, `data_pipeline`, `metrics`, `model`, `train_config` |
-| [`monai`](projects/monai) | [Project-MONAI/MONAI](https://github.com/Project-MONAI/MONAI) `dev` | `spatial`, `spacing`, `compose`, `patches`, `intensity`, `metrics`, `losses`, `sliding_window`, `networks`, `datasets` |
-| [`deepchem`](projects/deepchem) | [deepchem/deepchem](https://github.com/deepchem/deepchem) `master` | `metrics`, `transformers`, `splitters`, `featurizers` |
+| [`chemprop`](projects/chemprop) | [chemprop/chemprop](https://github.com/chemprop/chemprop) `main` | `molgraph`, `featurizer_settings`, `reaction`, `mol_featurizers`, `data_pipeline`, `metrics`, `model`, `train_config`, `uncertainty` |
+| [`monai`](projects/monai) | [Project-MONAI/MONAI](https://github.com/Project-MONAI/MONAI) `dev` | `spatial`, `spacing`, `compose`, `patches`, `intensity`, `metrics`, `losses`, `sliding_window`, `networks`, `datasets`, `postprocessing`, `boxes`, `io` |
+| [`deepchem`](projects/deepchem) | [deepchem/deepchem](https://github.com/deepchem/deepchem) `master` | `metrics`, `transformers`, `splitters`, `featurizers`, `datasets` |
 | [`boltz`](projects/boltz) | [jwohlwend/boltz](https://github.com/jwohlwend/boltz) `main` | `alignment`, `lddt`, `a3m` |
 | [`biomni`](projects/biomni) | [snap-stanford/Biomni](https://github.com/snap-stanford/Biomni) `main` | `restriction`, `pcr`, `orfs`, `primers` |
 
@@ -93,6 +93,26 @@ Failures come in two kinds:
 * **crash** (an uncaught exception on a valid input), **native crash**, **hang** or **out of
   memory**, priority **mid** or **low**.
 
+Priority follows the evidence, not only the kind: an exception that the project raises on purpose
+with a message (a *validation error*) is **low** and titled "rejects the input"; a wrong result that
+needs unusual settings starts lower than one at default settings; and a finding that also fails on
+the latest release is raised one step by the readiness pass below.
+
+### Getting more out of each hour
+
+* Each job runs one libFuzzer worker per CPU on a shared corpus (`--workers`, or `workers:` per
+  target) and stops early once no input has reached new code for 30 minutes (`plateau_seconds:`).
+* The harness's own branches are instrumented too, and `harness.feature(...)` and
+  `harness.profile(name, values)` turn decisions that coverage cannot see (which memory layout,
+  whether a value was NaN, zero, tiny or huge) into coverage, so libFuzzer keeps such inputs.
+* A target can have a libFuzzer dictionary in `dicts/<target>.dict` (SMILES atoms and bonds,
+  reaction arrows).
+* Coverage is reported two ways: all lines executed, and **lines reached by fuzzing**, which leaves
+  out the lines that run just by importing the package. The dashboard lists the files with the most
+  unreached lines, which is where the next harness should go.
+* Before an issue is filed, the failing input is shrunk (`--minimize`), preferring inputs with
+  every setting at its default (`harness.setting(name, value, default)`).
+
 ### Known bugs never block fuzzing
 
 * Python exceptions and failed checks are caught inside the harness, recorded once per
@@ -129,6 +149,34 @@ labels issues whose input stopped failing `no-longer-reproduces` (with one comme
 easy to spot. The same replay moves an issue to a finer signature when the signature format gains
 detail (e.g. the message class), so the bug is not filed twice. The priority label is set once, so a priority changed by hand is kept.
 
+What is **not** filed: an out-of-memory or hang that does not reproduce when its input is replayed
+alone (counted in the job summary), and a crash with no frame of the project on the stack (a
+problem in the harness, also listed in the summary).
+
+### Is it worth reporting upstream?
+
+After fuzzing, the `readiness` job answers the questions a maintainer asks first, and writes the
+answers into an **Upstream status** block at the top of each open issue:
+
+* **Does it affect a release?** The saved input is replayed on the last three release tags
+  (label `affects-release`).
+* **Is it a regression?** If an older release passes, the issue names the range of releases in
+  which it broke (label `regression`).
+* **Is it already known?** Open and closed upstream issues and pull requests that mention the
+  failing function or message are linked.
+* **Did behavior change silently?** The whole corpus is run on the latest release and on the
+  development branch, and every checked output is compared; a difference opens a `behavior-change`
+  issue (set `regression: false` on a target to skip it).
+
+New issues start as `triage: needs-triage`; move them by hand to `triage: confirmed`,
+`upstream-candidate`, `reported-upstream` or `fixed-upstream`. Other labels: `default-settings`,
+`validation-error`, `upstream-pr`.
+
+[`upstream-prs.yml`](.github/workflows/upstream-prs.yml) fuzzes open upstream pull requests that
+touch the package once a day, with the saved corpora, and files only findings that are new compared
+with the tracker (label `upstream-pr`), so a bug can be reported while the pull request is still
+open. The pull request's code runs in a job without write access.
+
 ## Continuous fuzzing
 
 [`.github/workflows/fuzz.yml`](.github/workflows/fuzz.yml) runs every 6 hours on GitHub-hosted
@@ -136,7 +184,7 @@ runners (free for public repositories), one job per (project, target), each fuzz
 by default (with more than 20 targets, the jobs run in two waves on the 20 free runners, which still
 fits in the 6-hour interval). Runs never overlap, so fuzzing is effectively nonstop. Each job installs the project at
 the latest commit of its default branch, restores the target's corpus from the **Actions cache**
-(the corpus is never committed), re-checks open issues, fuzzes, minimizes the corpus, files issues,
+(the corpus is never committed), re-checks open issues, fuzzes, minimizes the corpus and the failing inputs, files issues,
 saves the corpus under a new cache key and prunes older ones. A manual run can pick a project and
 the fuzzing time.
 
@@ -178,7 +226,7 @@ python dashboard/build.py --artifacts out/monai --site site            # build t
    install:
      - pip install "mylib @ git+https://github.com/org/mylib@{commit}"
    targets:                     # optional per-target settings
-     slow_target: {timeout: 120, max_seconds: 12600}
+     slow_target: {timeout: 120, max_seconds: 12600, workers: 2, plateau_seconds: 0, dict: smiles, regression: false}
    known_issues: []             # optional: findings tracked elsewhere
    ```
 
