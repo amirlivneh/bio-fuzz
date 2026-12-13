@@ -1,0 +1,12 @@
+name: toy
+display_name: Toy
+repo: https://github.com/example/toy
+branch: main
+packages: [toylib]
+install: ["pip install toylib=={commit}"]
+targets:
+  ratio:
+    timeout: 5
+known_issues:
+  - match: "^wrong result: ignored check$"
+    reason: tracked elsewhere

@@ -1,1 +1,175 @@
 # bio-fuzz
+
+Continuous, coverage-guided fuzzing for open-source life-science software, in the spirit of
+OSS-Fuzz.
+
+**[Coverage dashboard](https://amirlivneh.github.io/bio-fuzz/)**: line coverage, corpus growth
+and open issues for every project, updated after each fuzzing run.
+
+Scientific software rarely crashes when it is wrong. A featurizer that mislabels one atom, a
+transform that shifts an image by a voxel in scanner space, or a metric that miscounts an edge case
+all return normal-looking numbers. bio-fuzz looks for those: every harness checks **correctness**
+with differential and metamorphic oracles, not only crashes, and fuzzes the **settings, flags and
+parameters** of each API together with its data.
+
+## Projects
+
+| Project | Upstream | Targets |
+|---|---|---|
+| [`chemprop`](projects/chemprop) | [chemprop/chemprop](https://github.com/chemprop/chemprop) `main` | `molgraph`, `reaction`, `mol_featurizers`, `data_pipeline`, `metrics`, `model`, `train_config` |
+| [`monai`](projects/monai) | [Project-MONAI/MONAI](https://github.com/Project-MONAI/MONAI) `dev` | `spatial`, `intensity`, `metrics`, `losses`, `sliding_window`, `networks` |
+
+### What the harnesses check
+
+**chemprop** (ported from [chemprop-fuzz](https://github.com/amirlivneh/chemprop-fuzz)):
+
+| Target | Oracles |
+|---|---|
+| `molgraph` | graph invariants for every SMILES RDKit accepts, under every `make_mol` flag and atom-feature mode; V1 features match chemprop v1's own featurizer (differential) |
+| `reaction` | condensed-graph-of-reaction invariants in every `RxnMode` |
+| `mol_featurizers` | Morgan binary vs count fingerprints agree; charge featurizer equals the sum of formal charges |
+| `data_pipeline` | scale/unscale round trips, batching never joins molecules, splits are disjoint |
+| `metrics` | every metric matches scikit-learn (differential), plus metric identities |
+| `model` | same prediction after renumbering atoms, rewriting the SMILES, batching, and save/load; matches an independent NumPy implementation of the MPNN equations (differential) |
+| `train_config` | `chemprop train` + `chemprop predict` over random but valid flag combinations |
+
+**MONAI**:
+
+| Target | Oracles |
+|---|---|
+| `spatial` | Flip, Rotate90, pads, crops and Orientation chains on images with random affines: every voxel keeps its world (scanner) position according to the output affine; `inverse()` undoes the chain; lazy resampling equals eager; dict transforms equal array transforms; NumPy equals torch |
+| `intensity` | ScaleIntensity, ScaleIntensityRange, NormalizeIntensity, ThresholdIntensity, ShiftIntensity, ClipIntensityPercentiles against NumPy implementations of their documented formulas; input not modified; NumPy equals torch; dict equals array |
+| `metrics` | Dice, IoU, confusion matrix vs their definitions; Hausdorff and average surface distance vs brute force over mask boundaries; Dice/IoU identity; ROC AUC vs scikit-learn |
+| `losses` | DiceLoss vs its documented formula; Tversky(0.5, 0.5) equals Dice; reductions consistent; finite gradients; perfect prediction scores zero |
+| `sliding_window` | patch-wise inference equals whole-image inference for voxel-wise predictors, over patch size, overlap, blending, padding, batching, buffering and output form (tensor, tuple, dict, upsampled) |
+| `networks` | UNet, BasicUNet, AttentionUnet, SegResNet, DynUNet, DenseNet121 over architecture settings: output shape, finite output, batch invariance in eval mode, determinism, state_dict round trip |
+
+## How it works
+
+Each harness is an [Atheris](https://github.com/google/atheris) (libFuzzer for Python) target. The
+project under test is instrumented, so libFuzzer's coverage feedback guides the search. Harnesses
+decode **everything** from the fuzzer input with `biofuzz.harness.Params`: which API, its mode
+and flags, sizes, numeric parameters, and the data. That way coverage steers the settings as well
+as the data, which reaches code that fixed-setting fuzzing never touches.
+
+Failures come in two kinds:
+
+* **wrong result** (a failed check: the code ran but returned the wrong answer), priority **high**
+  by default;
+* **crash** (an uncaught exception on a valid input), **native crash**, **hang** or **out of
+  memory**, priority **mid** or **low**.
+
+### Known bugs never block fuzzing
+
+* Python exceptions and failed checks are caught inside the harness, recorded once per
+  **signature** (the check, or the exception type and the innermost function in the project, with
+  no line numbers, so a bug keeps its signature as upstream code moves), and fuzzing continues.
+* Hangs, out-of-memory and native crashes end the libFuzzer process. The runner replays the input
+  to find where it hangs or crashes (Python stack via `faulthandler`), records it, removes it from
+  the corpus so it cannot crash the next start, and restarts fuzzing for the time left.
+* A finding that already has an open issue only updates that issue. Jobs fail only when a harness
+  itself is broken, never because of findings.
+* A known bug that hides deeper code can be switched off in its harness (for example, chemprop's
+  `FUZZ_FAIL_ON_*` variables), and a bug tracked elsewhere (such as a dependency's) can be listed
+  under `known_issues` in `project.yaml`: it is still reported in the run, but no issue is filed.
+
+### Issues
+
+Each new finding opens one issue in this repository (never upstream), labelled `fuzz-finding`,
+`project: <name>` and `priority: high|mid|low`. Issues are written to be read by a person:
+
+* a title that says what is wrong in plain words;
+* **What goes wrong**, and **Why it matters**;
+* expected vs got;
+* the input, described (for example the transforms, image shape and affine, or the SMILES and flags);
+* a **standalone reproducer** script that needs only the project, plus a one-line replay of the raw
+  fuzzer input;
+* environment, traceback and fuzzer details in collapsed sections.
+
+Later runs keep each issue current: a known finding updates "Last seen" and the hit count; an issue
+closed as *completed* is reopened if the bug comes back; *not planned* stops tracking. Before
+fuzzing, every run also replays the saved input of each open issue at the new upstream commit, and
+labels issues whose input stopped failing `no-longer-reproduces` (with one comment), so fixes are
+easy to spot. The priority label is set once, so a priority changed by hand is kept.
+
+## Continuous fuzzing
+
+[`.github/workflows/fuzz.yml`](.github/workflows/fuzz.yml) runs every 6 hours on GitHub-hosted
+runners (free for public repositories), one job per (project, target), each fuzzing for 4.5 hours
+by default. Runs never overlap, so fuzzing is effectively nonstop. Each job installs the project at
+the latest commit of its default branch, restores the target's corpus from the **Actions cache**
+(the corpus is never committed), re-checks open issues, fuzzes, minimizes the corpus, files issues,
+saves the corpus under a new cache key and prunes older ones. A manual run can pick a project and
+the fuzzing time.
+
+The `dashboard` job then appends the run to `history.json` on the `gh-pages` branch and rebuilds
+the [dashboard](https://amirlivneh.github.io/bio-fuzz/), including line-by-line coverage reports
+per target. Serve it with GitHub Pages: Settings → Pages → Deploy from a branch → `gh-pages` / root.
+
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs the unit tests and a 30-second smoke
+fuzz of every target on each pull request.
+
+## Running locally
+
+```sh
+pip install torch --index-url https://download.pytorch.org/whl/cpu
+pip install -e ".[dev]"
+biofuzz show projects/monai --commit dev | jq -r '.install[]' | sh   # install the project
+biofuzz run projects/monai --target spatial --seconds 120            # fuzz, minimize, measure coverage
+biofuzz reproduce projects/monai spatial input.bin                    # explain one input
+biofuzz file-issues out/monai/spatial/report.json --repo OWNER/NAME --dry-run
+python dashboard/build.py --artifacts out/monai --site site            # build the dashboard locally
+```
+
+`biofuzz run` writes `out/<project>/<target>/` with `report.json`, `stats.json`, `coverage.json`,
+`coverage-html/` and `findings/`.
+
+## Adding a project
+
+1. `projects/<name>/project.yaml`:
+
+   ```yaml
+   name: mylib
+   display_name: MyLib
+   description: One line about the project.
+   repo: https://github.com/org/mylib
+   branch: main
+   packages: [mylib]            # instrumented and measured for coverage
+   install:
+     - pip install "mylib @ git+https://github.com/org/mylib@{commit}"
+   targets:                     # optional per-target settings
+     slow_target: {timeout: 120, max_seconds: 12600}
+   known_issues: []             # optional: findings tracked elsewhere
+   ```
+
+2. One executable `projects/<name>/harnesses/fuzz_<target>.py` per target:
+
+   ```python
+   #!/usr/bin/env python3
+   from biofuzz import harness
+
+   with harness.instrumented_imports("mylib"):
+       import mylib
+
+   def test_one_input(data: bytes) -> None:
+       p = harness.Params(data)
+       mode = p.pick(["fast", "exact"])
+       x = p.floats(p.int(1, 64), -1e3, 1e3)
+       harness.note("mode", mode)                                  # shown in issues
+       harness.code(f"mylib.f(x, mode={mode!r})", imports=["import mylib"])  # standalone reproducer
+       got, want = mylib.f(x, mode=mode), reference_f(x)
+       harness.check(abs(got - want) < 1e-9, f"f(mode={mode!r}) disagrees with the reference",
+                     check="f matches reference", expected=want, got=got,
+                     why="Every caller of f gets the wrong number.")
+
+   if __name__ == "__main__":
+       harness.run(test_one_input)
+   ```
+
+3. Optional seeds in `projects/<name>/seeds/<target>/`.
+
+The workflows pick up new projects and targets automatically.
+
+## License
+
+MIT

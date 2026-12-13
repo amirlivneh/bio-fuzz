@@ -1,0 +1,114 @@
+"""Issue filing: one readable issue per signature, priority labels, never duplicated."""
+
+import copy
+
+from biofuzz.issues import LABEL, STALE_LABEL, file_issues, mark_reproduction, open_issue_inputs, title
+
+
+def _finding(**kw):
+    f = {"target": "spatial", "kind": "wrong-result", "signature": "wrong result: lazy voxels", "priority": "high",
+         "summary": "Lazy resampling gives different voxels than eager execution",
+         "why": "Lazy mode should not change results.", "expected": "[1, 2]", "got": "[1, 3]",
+         "input_b64": "AAEC", "input_len": 3, "notes": [["transforms", "Flip(spatial_axis=0)"]],
+         "reproducer": "print('repro')\n", "traceback": "Traceback ...", "hits": 4, "exception": "WrongResult",
+         "message": "Lazy resampling gives different voxels than eager execution"}
+    f.update(kw)
+    return f
+
+
+def _report(commit="abc123", **kw):
+    return {"project": "monai", "display_name": "MONAI", "repo": "https://github.com/Project-MONAI/MONAI",
+            "upstream_commit": commit, "environment": {"Python": "3.12"},
+            "targets": [{"target": "spatial", "findings": [_finding(**kw)]}]}
+
+
+class FakeGitHub:
+    def __init__(self):
+        self.issues, self.calls, self.labels = [], [], set()
+
+    def __call__(self, method, path, body=None):
+        self.calls.append((method, path, body))
+        if method == "GET" and path.startswith("issues?"):
+            state = "open" if "state=open" in path else None
+            items = [i for i in self.issues if state is None or i["state"] == state]
+            return copy.deepcopy(items) if "page=1" in path else []
+        if method == "POST" and path == "labels":
+            self.labels.add(body["name"])
+            return {}
+        if method == "POST" and path == "issues":
+            issue = {"number": len(self.issues) + 1, "state": "open", "state_reason": None,
+                     "html_url": f"https://gh/{len(self.issues) + 1}", **body}
+            self.issues.append(issue)
+            return issue
+        num = int(path.split("/")[1])
+        issue = self.issues[num - 1]
+        if method == "PATCH":
+            issue.update(body)
+        if method == "POST" and path.endswith("/labels"):
+            issue["labels"] = list(issue["labels"]) + body["labels"]
+        if method == "DELETE" and "/labels/" in path:
+            issue["labels"] = [x for x in issue["labels"] if x != STALE_LABEL]
+        return {}
+
+
+def quiet(*_):
+    pass
+
+
+def test_opens_one_readable_issue_with_priority_then_only_updates():
+    gh = FakeGitHub()
+    done = file_issues(_report(), gh, run_url="https://ci/1", log=quiet)
+    assert len(done["new"]) == 1 and len(gh.issues) == 1
+    issue = gh.issues[0]
+    assert issue["labels"] == [LABEL, "project: monai", "priority: high"]
+    assert {"priority: high", "priority: mid", "priority: low"} <= gh.labels
+    assert issue["title"] == "[monai/spatial] Lazy resampling gives different voxels than eager execution"
+    body = issue["body"]
+    for text in ("### What goes wrong", "**Why it matters:**", "### Input", "Flip(spatial_axis=0)",
+                 "### Reproduce", "print('repro')", "biofuzz reproduce projects/monai spatial input.bin", "- Hits: 4"):
+        assert text in body
+
+    again = file_issues(_report("def456"), gh, run_url="https://ci/2", log=quiet)
+    assert len(again["known"]) == 1 and len(gh.issues) == 1
+    body = gh.issues[0]["body"]
+    assert "Last seen: [run](https://ci/2)" in body and "First seen: [run](https://ci/1)" in body
+    assert "- Hits: 8" in body
+    assert gh.issues[0]["labels"] == [LABEL, "project: monai", "priority: high"]  # priority set only once
+
+
+def test_reopens_completed_and_skips_not_planned():
+    gh = FakeGitHub()
+    file_issues(_report(), gh, log=quiet)
+    gh.issues[0].update(state="closed", state_reason="completed")
+    done = file_issues(_report(), gh, log=quiet)
+    assert len(done["regressed"]) == 1 and gh.issues[0]["state"] == "open"
+    assert any(p.endswith("/comments") for _, p, _ in gh.calls)
+    gh.issues[0].update(state="closed", state_reason="not_planned")
+    done = file_issues(_report(), gh, log=quiet)
+    assert len(done["ignored"]) == 1 and gh.issues[0]["state"] == "closed" and len(gh.issues) == 1
+
+
+def test_suppressed_findings_are_not_filed():
+    gh = FakeGitHub()
+    done = file_issues(_report(suppressed={"reason": "RDKit bug", "link": ""}), gh, log=quiet)
+    assert len(done["suppressed"]) == 1 and not gh.issues
+
+
+def test_no_longer_reproduces_label_round_trip():
+    gh = FakeGitHub()
+    file_issues(_report(), gh, log=quiet)
+    [(issue, data)] = open_issue_inputs(gh, "monai", "spatial")
+    assert data == b"\x00\x01\x02"
+    assert mark_reproduction(gh, issue, reproduces=False, where="commit x", log=quiet) == "fixed?"
+    assert STALE_LABEL in gh.issues[0]["labels"]
+    [(issue, _)] = open_issue_inputs(gh, "monai")
+    assert mark_reproduction(gh, issue, reproduces=True, where="commit y", log=quiet) == "reproduces again"
+    assert STALE_LABEL not in gh.issues[0]["labels"]
+
+
+def test_titles_for_each_kind():
+    f = _finding(kind="crash", signature="IndexError in monai/inferers/utils.py:sliding_window_inference",
+                 exception="IndexError", message="index 3 is out of bounds\nmore")
+    assert title("monai", f) == "[monai/spatial] `sliding_window_inference` raises IndexError: index 3 is out of bounds"
+    f = _finding(kind="hang", signature="hang in chemprop/utils/utils.py:make_mol")
+    assert title("chemprop", f) == "[chemprop/spatial] `make_mol` hangs on a small input"

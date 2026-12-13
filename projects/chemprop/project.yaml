@@ -1,0 +1,24 @@
+name: chemprop
+display_name: Chemprop
+description: Message-passing neural networks for molecular property prediction.
+repo: https://github.com/chemprop/chemprop
+branch: main
+# Python packages whose code is instrumented for coverage feedback and measured for coverage.
+packages: [chemprop]
+# {commit} is replaced with the commit under test. The harnesses read chemprop's tests/data, so
+# chemprop is installed from a checkout.
+install:
+  - git clone --filter=blob:none --quiet https://github.com/chemprop/chemprop upstream/chemprop
+  - git -C upstream/chemprop checkout --quiet {commit}
+  - pip install -e upstream/chemprop scikit-learn
+# Per-target settings: libFuzzer timeout (s, default 25), rss_limit_mb (4096), max_len (4096), and
+# max_seconds (cap on fuzzing time per run).
+targets:
+  train_config:
+    timeout: 120  # every input trains and predicts with real models
+    max_seconds: 12600  # leave time in the 6-hour job to minimize and replay a slow corpus
+# Findings tracked elsewhere: recorded in the report, but no issue is filed here.
+known_issues:
+  - match: "^hang in chemprop/utils/utils.py:make_mol$"
+    reason: RDKit's SMILES sanitization runs for minutes on some long garbage strings (an RDKit issue, not chemprop's).
+    link: https://github.com/rdkit/rdkit/issues

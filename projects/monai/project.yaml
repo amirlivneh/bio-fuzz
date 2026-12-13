@@ -1,0 +1,10 @@
+name: monai
+display_name: MONAI
+description: PyTorch framework for deep learning in medical imaging.
+repo: https://github.com/Project-MONAI/MONAI
+branch: dev
+packages: [monai]
+install:
+  - pip install "monai @ git+https://github.com/Project-MONAI/MONAI@{commit}" nibabel scipy scikit-learn
+targets: {}
+known_issues: []

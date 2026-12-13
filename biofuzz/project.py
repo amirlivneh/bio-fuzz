@@ -1,0 +1,97 @@
+"""Load ``projects/<name>/project.yaml``."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import yaml
+
+
+@dataclass
+class KnownIssue:
+    """A finding that is tracked elsewhere (e.g. a bug in a dependency) and is not filed here.
+
+    ``match`` is a regular expression searched in the finding signature. ``targets`` limits it to
+    some targets. Matching findings are still recorded in the report, as "suppressed".
+    """
+
+    match: str
+    reason: str
+    link: str = ""
+    targets: list[str] = field(default_factory=list)
+
+    def matches(self, target: str, signature: str) -> bool:
+        if self.targets and target not in self.targets:
+            return False
+        return re.search(self.match, signature) is not None
+
+
+@dataclass
+class Project:
+    name: str
+    path: Path
+    display_name: str = ""
+    repo: str = ""
+    branch: str = "main"
+    description: str = ""
+    packages: list[str] = field(default_factory=list)
+    install: list[str] = field(default_factory=list)
+    target_options: dict[str, dict] = field(default_factory=dict)
+    known_issues: list[KnownIssue] = field(default_factory=list)
+
+    @property
+    def harness_dir(self) -> Path:
+        return self.path / "harnesses"
+
+    @property
+    def targets(self) -> list[str]:
+        return sorted(p.stem.removeprefix("fuzz_") for p in self.harness_dir.glob("fuzz_*.py"))
+
+    def harness(self, target: str) -> Path:
+        return self.harness_dir / f"fuzz_{target}.py"
+
+    def seeds(self, target: str) -> Path:
+        return self.path / "seeds" / target
+
+    def option(self, target: str, key: str, default):
+        return (self.target_options.get(target) or {}).get(key, default)
+
+    def suppressed(self, target: str, signature: str) -> KnownIssue | None:
+        for k in self.known_issues:
+            if k.matches(target, signature):
+                return k
+        return None
+
+    def meta(self, commit: str = "") -> dict:
+        return {
+            "name": self.name,
+            "display_name": self.display_name or self.name,
+            "repo": self.repo,
+            "branch": self.branch,
+            "packages": self.packages,
+            "targets": self.targets,
+            "install": [c.replace("{commit}", commit or self.branch) for c in self.install],
+        }
+
+
+def load_project(path: str | Path) -> Project:
+    path = Path(path).resolve()
+    meta = yaml.safe_load((path / "project.yaml").read_text()) or {}
+    return Project(
+        name=meta.get("name", path.name),
+        path=path,
+        display_name=meta.get("display_name", ""),
+        repo=meta.get("repo", ""),
+        branch=meta.get("branch", "main"),
+        description=meta.get("description", ""),
+        packages=list(meta.get("packages") or [path.name]),
+        install=list(meta.get("install") or []),
+        target_options=dict(meta.get("targets") or {}),
+        known_issues=[KnownIssue(**k) for k in meta.get("known_issues") or []],
+    )
+
+
+def all_projects(root: str | Path = "projects") -> list[Project]:
+    return [load_project(p.parent) for p in sorted(Path(root).glob("*/project.yaml"))]
