@@ -49,6 +49,7 @@
 | `alignment` | weighted rigid (Kabsch) alignment of Boltz-1 and Boltz-2 on random, planar, collinear, tiny and huge point clouds with weights and masks: rigid, no reflection, optimal vs a float64 NumPy Kabsch (differential), exact recovery of a rotation, v1 equals v2, batch independence; weighted RMSD vs NumPy |
 | `lddt` | lDDT (global and per atom) vs its definition; perfect and rigidly moved predictions score 1; range [0, 1]; atom renumbering invariance; v1 equals v2 |
 | `a3m` | A3M (plain and gzip) and CSV MSA parsers vs a reference parser over gaps, insertions, duplicates, rare residues, comments, taxonomy and `max_seqs`; CSV equals A3M |
+| `schema` | prediction requests (YAML, FASTA, dictionary) with proteins, DNA, RNA, ligands, modified residues, copies and constraints: the chain, residue and atom tables match the request; constraints point at the named atoms; the same request written another way gives the same chains |
 
 **Biomni** (the deterministic molecular-biology tools the agent calls):
 

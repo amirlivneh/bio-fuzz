@@ -6,5 +6,8 @@ branch: main
 packages: [boltz]
 install:
   - pip install "boltz @ git+https://github.com/jwohlwend/boltz@{commit}"
+  # The schema target needs Boltz's molecule dictionary. The archive is 1.9 GB; it is streamed and only
+  # the 43 molecules the harness uses (under 1 MB) are kept.
+  - 'mkdir -p ~/.cache/biofuzz/boltz-mols && curl -sSL --retry 3 https://huggingface.co/boltz-community/boltz-2/resolve/main/mols.tar | tar -x -C ~/.cache/biofuzz/boltz-mols --strip-components=1 mols/ALA.pkl mols/ARG.pkl mols/ASN.pkl mols/ASP.pkl mols/CYS.pkl mols/GLN.pkl mols/GLU.pkl mols/GLY.pkl mols/HIS.pkl mols/ILE.pkl mols/LEU.pkl mols/LYS.pkl mols/MET.pkl mols/PHE.pkl mols/PRO.pkl mols/SER.pkl mols/THR.pkl mols/TRP.pkl mols/TYR.pkl mols/VAL.pkl mols/UNK.pkl mols/A.pkl mols/G.pkl mols/C.pkl mols/U.pkl mols/N.pkl mols/DA.pkl mols/DG.pkl mols/DC.pkl mols/DT.pkl mols/DN.pkl mols/SEP.pkl mols/TPO.pkl mols/PTR.pkl mols/MSE.pkl mols/HYP.pkl mols/ATP.pkl mols/ADP.pkl mols/HEM.pkl mols/SAH.pkl mols/NAG.pkl mols/MG.pkl mols/ZN.pkl'
 targets: {}
 known_issues: []
