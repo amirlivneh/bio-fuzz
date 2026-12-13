@@ -32,16 +32,6 @@
 | `boxes` | box format conversions round trip; IoU/GIoU vs definitions; clipping, flipping and resizing boxes agree with the same operation on a mask |
 | `io` | NIfTI write then read returns the same voxels and affine over dtypes, axis orders, size-1 axes and resampling options |
 
-**DeepChem**:
-
-| Target | Oracles |
-|---|---|
-| `metrics` | `dc.metrics.Metric` over every classification and regression score, multitask, thresholds and label formats vs scikit-learn/SciPy (differential); class labels vs one-hot give the same score; concordance index vs brute force; BEDROC independent of sample order |
-| `transformers` | Normalization, MinMax, Log, Clipping, Power and Balancing transformers: `untransform` undoes `transform`; outputs have their documented properties (mean 0/std 1, range [0, 1], clipped, powers); balanced class weights; input dataset not modified |
-| `splitters` | Random, index, stratified, group, scaffold, molecular-weight, MaxMin, Butina and fingerprint splitters over fractions and seeds: train/valid/test disjoint and covering, requested sizes, groups and scaffolds kept together, same seed same split, k-fold partitions |
-| `featurizers` | Circular (Morgan) fingerprints, MACCS keys, RDKit descriptors and graph-convolution features over their settings: the same molecule written as different SMILES or as a Mol object gets the same features; fingerprints and descriptors match RDKit (differential), descriptors in the order requested; one node per atom and two edges per bond |
-| `datasets` | random sequences of reshard, select, merge, copy and shuffles on DiskDataset vs an in-memory model: no sample lost, duplicated or mismatched |
-
 **Boltz**:
 
 | Target | Oracles |

@@ -147,6 +147,13 @@ def main() -> None:
         history = json.loads(hist_path.read_text()) if hist_path.exists() else []
         history.append(record)
         hist_path.write_text(json.dumps(history[-MAX_RUNS:], separators=(",", ":")))
+    hist_path = site / "history.json"
+    if hist_path.exists():  # a project removed from projects/ leaves the page, including its past runs
+        history = json.loads(hist_path.read_text())
+        kept = [r | {"projects": {k: v for k, v in r["projects"].items() if k in meta}} for r in history]
+        kept = [r for r in kept if r["projects"]]
+        if kept != history:
+            hist_path.write_text(json.dumps(kept, separators=(",", ":")))
     (site / "meta.json").write_text(json.dumps({"projects": meta, "issues": issues, "repo": args.repo,
                                                 "updated": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")},
                                                indent=1))
