@@ -39,3 +39,8 @@ def test_behavior_changes_reports_only_stable_real_differences():
     found = readiness.behavior_changes(base, again, head, "metrics", "1.5.1", "abcdef1234567")
     assert [f["signature"] for f in found] == ["behavior change: dice"]
     assert found[0]["kind"] == "behavior-change" and found[0]["value_names"][0] == "1.5.1"
+
+
+def test_input_that_passes_on_the_development_branch_is_not_called_a_regression():
+    lines, labels, regression = readiness.status_lines(SIG, "abcdef123456", [("1.4.0", PASS), ("1.5.1", PASS)], [], PASS)
+    assert not regression and labels == [] and "Does not reproduce on the development branch" in lines[0]

@@ -64,6 +64,13 @@ def build_env(project: Project, ref: str, root: Path, log=print) -> Path | None:
     if res.returncode != 0:
         log(f"could not create an environment for {ref}: {res.stderr[-500:]}")
         return None
+    if sys.prefix != sys.base_prefix:  # bio-fuzz itself runs in a virtual environment: pass its packages on
+        import site
+
+        probe = subprocess.run([str(python), "-c", "import site; print(site.getsitepackages()[0])"],
+                               capture_output=True, text=True)
+        Path(probe.stdout.strip(), "zz-biofuzz-parent.pth").write_text(
+            "".join(f"import site; site.addsitedir({d!r})\n" for d in site.getsitepackages()))
     env = dict(os.environ, VIRTUAL_ENV=str(env_dir / "venv"), PIP_DISABLE_PIP_VERSION_CHECK="1")
     env["PATH"] = f"{env_dir / 'venv' / 'bin'}{os.pathsep}{env.get('PATH', '')}"
     env.pop("PYTHONPATH", None)
@@ -117,11 +124,17 @@ def _same_bug(signature: str, result: dict) -> str:
     return "other"
 
 
-def status_lines(signature: str, dev: str, results: list[tuple[str, dict]], related: list[dict] | None) -> tuple[list[str], list[str], bool]:
+def status_lines(signature: str, dev: str, results: list[tuple[str, dict]], related: list[dict] | None,
+                 dev_result: dict | None = None) -> tuple[list[str], list[str], bool]:
     """Markdown for the Upstream status block, evidence labels, and whether it is a regression.
 
-    ``results`` is [(release tag, replay result)], oldest release first.
+    ``results`` is [(release tag, replay result)], oldest release first. ``dev_result`` is the
+    replay on the development branch: when the input does not fail there, nothing can be said
+    about releases (the bug is fixed, or it never reproduced from this input alone).
     """
+    if dev_result is not None and _same_bug(signature, dev_result) != "fails":
+        return ([f"- Does not reproduce on the development branch (`{dev[:10]}`) from the saved input, so releases "
+                 "were not compared.", *issues._related_lines(related)], [], False)
     states = [(tag, _same_bug(signature, r)) for tag, r in results]
     words = {"fails": "fails the same way", "passes": "passes", "other": "fails differently (inconclusive)",
              "untestable": "could not be tested (the harness does not run on this version)"}
@@ -166,7 +179,8 @@ def check_issues(project: Project, api, envs: dict[str, Path], dev_commit: str, 
         finding = {"signature": signature, "message": issue.get("title", "").split("] ", 1)[-1],
                    "exception": (re.match(r"(\w+) in ", signature) or [None, ""])[1]}
         related = issues.related_upstream(api, project.repo, finding)
-        lines, labels, regression = status_lines(signature, dev_commit, results, related)
+        dev_result = replay(envs[dev_commit], project, target, data) if dev_commit in envs else None
+        lines, labels, regression = status_lines(signature, dev_commit, results, related, dev_result)
         drop = [lbl for lbl in ("affects-release", "regression") if lbl not in labels]
         issues.update_readiness(api, issue, issues.readiness_block(lines), labels, drop, regression,
                                 dry_run=dry_run, log=log)
