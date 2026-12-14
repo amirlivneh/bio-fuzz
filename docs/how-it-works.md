@@ -65,8 +65,8 @@ Each new finding opens one issue in this repository (never upstream), labelled `
 Later runs keep each issue current: a known finding updates "Last seen" and the hit count; an issue
 closed as *completed* is reopened if the bug comes back; *not planned* stops tracking. Before
 fuzzing, every run also replays the saved input of each open issue at the new upstream commit, and
-labels issues whose input stopped failing `no-longer-reproduces` (with one comment), so fixes are
-easy to spot. The same replay moves an issue to a finer signature when the signature format gains
+labels issues whose input stopped failing `no-longer-reproduces` (with one comment). After three
+such runs in a row the issue is closed as fixed; one failing run resets the count. The same replay moves an issue to a finer signature when the signature format gains
 detail (e.g. the message class), so the bug is not filed twice. The priority label is set once, so a priority changed by hand is kept.
 
 What is **not** filed: an out-of-memory or hang that does not reproduce when its input is replayed

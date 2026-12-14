@@ -193,3 +193,19 @@ def test_an_error_the_project_raises_on_purpose_is_not_filed():
     done = file_issues(_report(kind="crash", priority="low", validation=True,
                                signature="ValueError in proj/x.py:f: size should be positive"), gh, log=quiet)
     assert not gh.issues and len(done["rejected"]) == 1
+
+
+def test_an_issue_is_closed_after_its_input_passes_three_runs_in_a_row():
+    gh = FakeGitHub()
+    file_issues(_report(), gh, log=quiet)
+
+    def recheck(reproduces):
+        [(issue, _)] = open_issue_inputs(gh, "monai")
+        return mark_reproduction(gh, issue, reproduces=reproduces, where="commit x", log=quiet)
+
+    assert [recheck(False), recheck(False)] == ["fixed?", "still fixed?"]
+    assert recheck(True) == "reproduces again" and "biofuzz-passes" not in gh.issues[0]["body"]
+    assert [recheck(False), recheck(False), recheck(False)] == ["fixed?", "still fixed?", "closed as fixed"]
+    assert gh.issues[0]["state"] == "closed" and gh.issues[0]["state_reason"] == "completed"
+    done = file_issues(_report(), gh, log=quiet)  # fuzzing hits it again: reopened
+    assert len(done["regressed"]) == 1 and gh.issues[0]["state"] == "open"

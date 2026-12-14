@@ -53,6 +53,8 @@ EVIDENCE_LABELS = {
 _PRIO_RE = re.compile(r"<!-- biofuzz-priority: (\w+) -->")
 _READY_RE = re.compile(r"<!-- biofuzz-readiness:start -->.*?<!-- biofuzz-readiness:end -->", re.DOTALL)
 _ORDER = ["low", "mid", "high"]
+CLOSE_AFTER_PASSES = 3  # passing runs in a row before an issue is closed as fixed
+_PASSES_RE = re.compile(r"<!-- biofuzz-passes: (\d+) -->")
 MARKER = "biofuzz-signature"
 FORMAT_VERSION = 2
 _MARKER_RE = re.compile(r"<!-- " + MARKER + r": (.+?) -->")
@@ -491,23 +493,57 @@ def open_issue_inputs(api: Api, project: str, target: str | None = None) -> list
 
 
 def mark_reproduction(api: Api, issue: dict, reproduces: bool, where: str, dry_run: bool = False, log=print) -> str:
-    """Label (and comment once) an open issue whose input stopped failing; unlabel if it fails again."""
+    """Track an open issue whose saved input stopped failing, and close it once that has held.
+
+    The first passing run labels the issue and comments once. Each further passing run is counted
+    in a hidden marker; after ``CLOSE_AFTER_PASSES`` passing runs in a row the issue is closed as
+    completed (``file_issues`` reopens it if fuzzing hits the bug again). One failing run removes
+    the label and resets the count.
+    """
     labels = {lbl["name"] if isinstance(lbl, dict) else lbl for lbl in issue.get("labels", [])}
     num = issue["number"]
-    if not reproduces and STALE_LABEL not in labels:
+    old = issue.get("body") or ""
+    m = _PASSES_RE.search(old)
+    passes = int(m.group(1)) if m else 0
+
+    def set_passes(n: int) -> None:
+        marker = f"<!-- biofuzz-passes: {n} -->"
+        new = _PASSES_RE.sub(marker, old, count=1) if m else marker + "\n" + old
+        if n == 0:
+            new = _PASSES_RE.sub("", old, count=1).lstrip("\n") if m else old
+        if new != old and not dry_run:
+            api("PATCH", f"issues/{num}", {"body": new})
+        issue["body"] = new
+
+    if reproduces:
+        if passes:
+            set_passes(0)
+        if STALE_LABEL in labels:
+            log(f"#{num} reproduces again at {where}")
+            if not dry_run:
+                api("DELETE", f"issues/{num}/labels/{urllib.parse.quote(STALE_LABEL)}", None)
+            return "reproduces again"
+        return "reproduces"
+    passes += 1
+    if passes >= CLOSE_AFTER_PASSES:
+        log(f"#{num} passed {passes} runs in a row; closing as fixed (last at {where})")
+        if not dry_run:
+            api("POST", f"issues/{num}/comments", {"body": f"The saved input has not failed for {passes} fuzzing runs in a "
+                                                   f"row, most recently at {where}, so bio-fuzz is closing this as fixed. "
+                                                   "It is reopened automatically if fuzzing hits the bug again."})
+            api("PATCH", f"issues/{num}", {"state": "closed", "state_reason": "completed"})
+        issue["state"] = "closed"
+        return "closed as fixed"
+    set_passes(passes)
+    if STALE_LABEL not in labels:
         log(f"#{num} no longer reproduces at {where}")
         if not dry_run:
             api("POST", f"issues/{num}/labels", {"labels": [STALE_LABEL]})
-            api("POST", f"issues/{num}/comments", {"body": f"The saved input no longer fails at {where}. "
-                                                   "If a fix landed, close this issue as *completed*; bio-fuzz reopens it "
-                                                   "if the bug comes back."})
+            api("POST", f"issues/{num}/comments", {"body": f"The saved input no longer fails at {where}. bio-fuzz closes this "
+                                                   f"issue as fixed if that holds for {CLOSE_AFTER_PASSES} fuzzing runs in a "
+                                                   "row, and reopens it if the bug comes back."})
         return "fixed?"
-    if reproduces and STALE_LABEL in labels:
-        log(f"#{num} reproduces again at {where}")
-        if not dry_run:
-            api("DELETE", f"issues/{num}/labels/{urllib.parse.quote(STALE_LABEL)}", None)
-        return "reproduces again"
-    return "reproduces" if reproduces else "still fixed?"
+    return "still fixed?"
 
 
 def resign(api: Api, issue: dict, project: str, finding: dict, dry_run: bool = False, log=print) -> bool:
