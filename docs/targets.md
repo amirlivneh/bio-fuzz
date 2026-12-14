@@ -31,3 +31,12 @@
 | `postprocessing` | AsDiscrete, KeepLargestConnectedComponent, FillHoles, RemoveSmallObjects and label filters vs scikit-image/SciPy references |
 | `boxes` | box format conversions round trip; IoU/GIoU vs definitions; clipping, flipping and resizing boxes agree with the same operation on a mask |
 | `io` | NIfTI write then read returns the same voxels and affine over dtypes, axis orders, size-1 axes and resampling options |
+
+**Biopython**:
+
+| Target | Oracles |
+|---|---|
+| `seq` | `Seq` and `MutableSeq`: complement and reverse complement vs the IUPAC table; `translate` vs every NCBI codon table over `to_stop`, `stop_symbol`, `gap`, DNA/RNA; `count`, `find`, `split`, slicing vs Python strings; `gc_fraction` vs a direct count |
+| `seqio` | write then read gives the same records for FASTA, tab, FASTQ variants, QUAL, GenBank, EMBL (with features), SeqXML, nib and for Clustal, Stockholm, PHYLIP, NEXUS, MAF alignments; the file is stable when rewritten; `convert`, `index` and `to_dict` agree with `parse` |
+| `align` | `PairwiseAligner` (global/local, match/mismatch or BLOSUM62/PAM250, affine gaps, strand) vs an independent Gotoh implementation; every returned alignment has the score it reports and is made of the input sequences |
+| `features` | feature locations (joins, strands, fuzzy ends): `extract` vs direct slicing; GenBank location text round trip; record slicing, `reverse_complement` and addition keep each feature on the same letters |

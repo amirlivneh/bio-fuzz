@@ -1,0 +1,10 @@
+name: biopython
+display_name: Biopython
+description: Standard Python library for biological sequences, alignments and bioinformatics file formats.
+repo: https://github.com/biopython/biopython
+branch: master
+packages: [Bio]
+install:
+  - pip install "biopython @ git+https://github.com/biopython/biopython@{commit}"
+targets: {}
+known_issues: []
