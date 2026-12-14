@@ -1,9 +1,24 @@
 {
  "projects": {
+  "biomni": {
+   "display_name": "Biomni",
+   "repo": "https://github.com/snap-stanford/Biomni",
+   "description": "General-purpose biomedical AI agent; bio-fuzz checks its deterministic molecular-biology tools."
+  },
+  "boltz": {
+   "display_name": "Boltz",
+   "repo": "https://github.com/jwohlwend/boltz",
+   "description": "Open biomolecular structure and binding-affinity prediction model."
+  },
   "chemprop": {
    "display_name": "Chemprop",
    "repo": "https://github.com/chemprop/chemprop",
    "description": "Message-passing neural networks for molecular property prediction."
+  },
+  "deepchem": {
+   "display_name": "DeepChem",
+   "repo": "https://github.com/deepchem/deepchem",
+   "description": "Deep learning toolkit for drug discovery, materials science, quantum chemistry and biology."
   },
   "monai": {
    "display_name": "MONAI",
@@ -13,12 +28,165 @@
  },
  "issues": [
   {
-   "number": 23,
-   "title": "[monai/spatial] `resample` raises ValueError: Resampling out_spatial_size should be positive, got [2 0].",
-   "url": "https://github.com/amirlivneh/bio-fuzz/issues/23",
+   "number": 52,
+   "title": "[boltz/alignment] out of memory on a small input",
+   "url": "https://github.com/amirlivneh/bio-fuzz/issues/52",
+   "priority": "low",
+   "project": "boltz",
+   "created": "2026-12-14T01:36:33Z",
+   "stale": false
+  },
+  {
+   "number": 51,
+   "title": "[monai/spatial] `resample` raises ValueError: Resampling out_spatial_size should be positive, got [0 1].",
+   "url": "https://github.com/amirlivneh/bio-fuzz/issues/51",
    "priority": "mid",
    "project": "monai",
-   "created": "2026-12-13T18:45:04Z",
+   "created": "2026-12-14T01:18:20Z",
+   "stale": false
+  },
+  {
+   "number": 50,
+   "title": "[biomni/orfs] filter_subsets=True drops ORFs that the documentation says are kept (ORFs nested in a different reading frame, not just the same ORF with a later start)",
+   "url": "https://github.com/amirlivneh/bio-fuzz/issues/50",
+   "priority": "low",
+   "project": "biomni",
+   "created": "2026-12-14T00:49:50Z",
+   "stale": false
+  },
+  {
+   "number": 49,
+   "title": "[chemprop/train_config] `fit` raises RuntimeError: The size of tensor a (40) must match the size of tensor b (9) at no...",
+   "url": "https://github.com/amirlivneh/bio-fuzz/issues/49",
+   "priority": "mid",
+   "project": "chemprop",
+   "created": "2026-12-14T00:38:54Z",
+   "stale": false
+  },
+  {
+   "number": 48,
+   "title": "[chemprop/train_config] `validate_train_args` raises ArgumentError: Tracking metric must be one of f1,binary-mcc,val_loss. Got binary-m...",
+   "url": "https://github.com/amirlivneh/bio-fuzz/issues/48",
+   "priority": "mid",
+   "project": "chemprop",
+   "created": "2026-12-14T00:38:53Z",
+   "stale": false
+  },
+  {
+   "number": 47,
+   "title": "[chemprop/train_config] ('non-finite predictions', ['predict', '-i', '/tmp/fuzz_train_config_6zti1e_k/data/boun...",
+   "url": "https://github.com/amirlivneh/bio-fuzz/issues/47",
+   "priority": "high",
+   "project": "chemprop",
+   "created": "2026-12-14T00:38:53Z",
+   "stale": false
+  },
+  {
+   "number": 46,
+   "title": "[chemprop/train_config] `load_input_feats_and_descs` raises TypeError: expected str, bytes or os.PathLike object, not list",
+   "url": "https://github.com/amirlivneh/bio-fuzz/issues/46",
+   "priority": "mid",
+   "project": "chemprop",
+   "created": "2026-12-14T00:38:52Z",
+   "stale": false
+  },
+  {
+   "number": 45,
+   "title": "[chemprop/train_config] `fit` raises ValueError: Input X contains NaN.",
+   "url": "https://github.com/amirlivneh/bio-fuzz/issues/45",
+   "priority": "mid",
+   "project": "chemprop",
+   "created": "2026-12-14T00:38:52Z",
+   "stale": false
+  },
+  {
+   "number": 44,
+   "title": "[chemprop/train_config] `train_model` raises ValueError: Needs at least two samples to calculate r2 score.",
+   "url": "https://github.com/amirlivneh/bio-fuzz/issues/44",
+   "priority": "mid",
+   "project": "chemprop",
+   "created": "2026-12-14T00:38:51Z",
+   "stale": false
+  },
+  {
+   "number": 43,
+   "title": "[chemprop/train_config] ('NaN probabilities', ['predict', '-i', '/tmp/fuzz_train_config_6zti1e_k/data/multiclas...",
+   "url": "https://github.com/amirlivneh/bio-fuzz/issues/43",
+   "priority": "high",
+   "project": "chemprop",
+   "created": "2026-12-14T00:38:50Z",
+   "stale": false
+  },
+  {
+   "number": 42,
+   "title": "[chemprop/train_config] `Y` raises AttributeError: 'MulticomponentDataset' object has no attribute '_MolGraphDatasetMi...",
+   "url": "https://github.com/amirlivneh/bio-fuzz/issues/42",
+   "priority": "mid",
+   "project": "chemprop",
+   "created": "2026-12-14T00:38:50Z",
+   "stale": false
+  },
+  {
+   "number": 41,
+   "title": "[monai/sliding_window] `sliding_window_inference` raises RuntimeError: The size of tensor a (10) must match the size of tensor b (5) at no...",
+   "url": "https://github.com/amirlivneh/bio-fuzz/issues/41",
+   "priority": "mid",
+   "project": "monai",
+   "created": "2026-12-14T00:28:24Z",
+   "stale": false
+  },
+  {
+   "number": 40,
+   "title": "[deepchem/metrics] bedroc_score changes when the same samples are listed in a different order (tied scores are ranked by input position)",
+   "url": "https://github.com/amirlivneh/bio-fuzz/issues/40",
+   "priority": "low",
+   "project": "deepchem",
+   "created": "2026-12-14T00:28:07Z",
+   "stale": false
+  },
+  {
+   "number": 39,
+   "title": "[deepchem/metrics] `compute_singletask_metric` raises ValueError: Target is multilabel-indicator but average='binary'. Please choose ...",
+   "url": "https://github.com/amirlivneh/bio-fuzz/issues/39",
+   "priority": "mid",
+   "project": "deepchem",
+   "created": "2026-12-14T00:28:06Z",
+   "stale": false
+  },
+  {
+   "number": 38,
+   "title": "[boltz/lddt] out of memory on a small input",
+   "url": "https://github.com/amirlivneh/bio-fuzz/issues/38",
+   "priority": "low",
+   "project": "boltz",
+   "created": "2026-12-14T00:21:11Z",
+   "stale": false
+  },
+  {
+   "number": 37,
+   "title": "[biomni/primers] design_primer gives a different answer for a lowercase sequence: it counts only uppercase G/C, so lowercase templates get 0% GC and no primer (or a wrong one)",
+   "url": "https://github.com/amirlivneh/bio-fuzz/issues/37",
+   "priority": "mid",
+   "project": "biomni",
+   "created": "2026-12-14T00:20:53Z",
+   "stale": false
+  },
+  {
+   "number": 36,
+   "title": "[biomni/restriction] find_restriction_sites reports 1-based positions although its output documents them as 0-based",
+   "url": "https://github.com/amirlivneh/bio-fuzz/issues/36",
+   "priority": "mid",
+   "project": "biomni",
+   "created": "2026-12-14T00:20:40Z",
+   "stale": false
+  },
+  {
+   "number": 35,
+   "title": "[biomni/restriction] digest_sequence cuts at the wrong positions: its fragments differ from Biopython's digestion of the same sequence",
+   "url": "https://github.com/amirlivneh/bio-fuzz/issues/35",
+   "priority": "high",
+   "project": "biomni",
+   "created": "2026-12-14T00:20:39Z",
    "stale": false
   },
   {
@@ -67,27 +235,9 @@
    "stale": false
   },
   {
-   "number": 17,
-   "title": "[monai/intensity] out of memory on a small input",
-   "url": "https://github.com/amirlivneh/bio-fuzz/issues/17",
-   "priority": "low",
-   "project": "monai",
-   "created": "2026-12-13T18:44:52Z",
-   "stale": false
-  },
-  {
    "number": 16,
    "title": "[monai/intensity] NormalizeIntensity modified its input array in place",
    "url": "https://github.com/amirlivneh/bio-fuzz/issues/16",
-   "priority": "high",
-   "project": "monai",
-   "created": "2026-12-13T18:44:51Z",
-   "stale": false
-  },
-  {
-   "number": 15,
-   "title": "[monai/intensity] NormalizeIntensity(nonzero=True, channel_wise=False) disagrees with its documented formula",
-   "url": "https://github.com/amirlivneh/bio-fuzz/issues/15",
    "priority": "high",
    "project": "monai",
    "created": "2026-12-13T18:44:51Z",
@@ -103,39 +253,12 @@
    "stale": false
   },
   {
-   "number": 13,
-   "title": "[monai/intensity] ScaleIntensityRange(a_min=-999.9959585256998, a_max=-999.9959427386967, b_min=0.0, b_max=2.0, clip=False) disagrees with its documented formula",
-   "url": "https://github.com/amirlivneh/bio-fuzz/issues/13",
-   "priority": "high",
-   "project": "monai",
-   "created": "2026-12-13T18:44:50Z",
-   "stale": false
-  },
-  {
-   "number": 12,
-   "title": "[monai/metrics] out of memory on a small input",
-   "url": "https://github.com/amirlivneh/bio-fuzz/issues/12",
-   "priority": "low",
-   "project": "monai",
-   "created": "2026-12-13T18:44:27Z",
-   "stale": false
-  },
-  {
    "number": 11,
    "title": "[chemprop/reaction] `_calc_node_feature_matrix` raises IndexError: tuple index out of range",
    "url": "https://github.com/amirlivneh/bio-fuzz/issues/11",
    "priority": "mid",
    "project": "chemprop",
    "created": "2026-12-13T18:43:08Z",
-   "stale": false
-  },
-  {
-   "number": 10,
-   "title": "[chemprop/metrics] out of memory on a small input",
-   "url": "https://github.com/amirlivneh/bio-fuzz/issues/10",
-   "priority": "low",
-   "project": "chemprop",
-   "created": "2026-12-13T18:43:06Z",
    "stale": false
   },
   {
@@ -158,7 +281,7 @@
   },
   {
    "number": 7,
-   "title": "[chemprop/train_config] ('non-finite predictions', ['predict', '-i', '/tmp/fuzz_train_config_tjtdtzg_/data/boun...",
+   "title": "[chemprop/train_config] chemprop predict wrote NaN or infinite predictions after a training run that reported no error",
    "url": "https://github.com/amirlivneh/bio-fuzz/issues/7",
    "priority": "high",
    "project": "chemprop",
@@ -194,7 +317,7 @@
   },
   {
    "number": 3,
-   "title": "[chemprop/train_config] ('NaN probabilities', ['predict', '-i', '/tmp/fuzz_train_config_tjtdtzg_/data/multiclas...",
+   "title": "[chemprop/train_config] chemprop predict wrote NaN class probabilities after a training run that reported no error",
    "url": "https://github.com/amirlivneh/bio-fuzz/issues/3",
    "priority": "high",
    "project": "chemprop",
@@ -212,5 +335,5 @@
   }
  ],
  "repo": "amirlivneh/bio-fuzz",
- "updated": "2026-12-13T18:45:24+00:00"
+ "updated": "2026-12-14T01:36:57+00:00"
 }
