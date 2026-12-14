@@ -135,7 +135,6 @@ function card(title, desc, legendSeries) {
 }
 
 
-const prio = (p) => p ? `<span class="prio prio-${esc(p)}">${esc(p)}</span>` : "";
 const seriesFor = (names) => names.slice(0, SERIES_VARS.length).map((n, i) => ({ name: n, colorVar: SERIES_VARS[i] }));
 
 async function main() {
@@ -158,8 +157,6 @@ async function main() {
     points: history.filter((r) => r.projects[s.name] && pct(r.projects[s.name].overall) != null).map((r) => ({ x: r.date, y: pct(r.projects[s.name].overall) })) }));
   pSeries.forEach((s) => (s.name = (meta.projects[s.name] || {}).display_name || s.name));
   const issues = meta.issues || [];
-  const order = { high: 0, mid: 1, low: 2, "": 3 };
-  issues.sort((a, b) => (order[a.priority] ?? 3) - (order[b.priority] ?? 3) || a.project.localeCompare(b.project) || b.number - a.number);
   const nIssues = (p, pr) => issues.filter((i) => i.project === p && (!pr || i.priority === pr)).length;
 
   const tiles = projects.map((p) => {
@@ -179,11 +176,6 @@ async function main() {
       <div class="delta">${history.length} runs since ${fmtDate(history[0].date)} · ${last.run_url ? `<a href="${esc(last.run_url)}">latest run</a>` : "latest run"} ${fmtDateTime(last.date)}</div></div>
   </div>
   <div class="grid">${card("Reached by fuzzing, by project", "Share of each project's lines that some target's corpus executes, leaving out the lines that run merely because the package is imported (every def, class and module-level statement). Union over targets, measured with coverage.py.", pSeries)}</div>`;
-
-  html += `<div class="card" style="margin-bottom:16px"><h2>Open issues</h2><p class="desc">Opened automatically for new findings. Fuzzing keeps running while they are open; known findings only update their issue.${meta.repo ? ` <a href="https://github.com/${esc(meta.repo)}/issues?q=is%3Aissue+is%3Aopen+label%3Afuzz-finding">All on GitHub</a>.` : ""}</p>
-    ${issues.length ? `<table><thead><tr><th class="l">Priority</th><th class="l">Project</th><th class="l">Issue</th><th>Opened</th></tr></thead><tbody>
-    ${issues.map((i) => `<tr><td class="l">${prio(i.priority)}</td><td class="l">${esc((meta.projects[i.project] || {}).display_name || i.project)}</td><td class="l"><a href="${esc(i.url)}">#${i.number}</a> ${esc(i.title.replace(/^\[[^\]]+\]\s*/, ""))}${i.stale ? ' <span class="prio">no longer reproduces?</span>' : ""}</td><td>${i.created ? fmtDate(new Date(i.created)) : ""}</td></tr>`).join("")}
-    </tbody></table>` : '<p class="empty">No open issues.</p>'}</div>`;
 
   const perProject = [];
   for (const p of projects) {

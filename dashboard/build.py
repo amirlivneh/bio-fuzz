@@ -6,7 +6,7 @@
 ``--artifacts`` holds the ``fuzz-<project>-<target>`` artifacts of the fuzz workflow, each with
 ``stats.json``, ``coverage.json`` and ``coverage-html/``. ``--site`` is the previous site (restored from the Actions cache);
 ``history.json`` there is the dashboard's only state. With ``--repo`` (and ``GITHUB_TOKEN``), the
-open fuzz-finding issues are listed on the page with their priority.
+open fuzz-finding issues are counted per project on the page, by priority.
 
 Combined line coverage per project is the union of the lines each target's corpus reaches,
 computed from ``coverage.json`` (covered and missed lines per file), so the project's sources are
