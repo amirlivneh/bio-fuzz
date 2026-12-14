@@ -3,7 +3,7 @@
 [`.github/workflows/fuzz.yml`](../.github/workflows/fuzz.yml) runs every 6 hours on GitHub-hosted
 runners (free for public repositories), one job per (project, target), each fuzzing for 2 hours
 by default (with more than 20 targets, the jobs run in two waves on the 20 free runners, which still
-fits in the 6-hour interval). Runs never overlap, so fuzzing is effectively nonstop. Each job installs the project at
+fits in the 6-hour interval). Runs never overlap, and the last job of each run starts the next one, so fuzzing is back to back; the schedule only restarts it if the chain breaks. To stop, cancel the run in progress or disable the workflow. Each job installs the project at
 the latest commit of its default branch, restores the target's corpus from the **Actions cache**
 (the corpus is never committed), re-checks open issues, fuzzes, minimizes the corpus and the failing inputs, files issues,
 saves the corpus under a new cache key and prunes older ones. A manual run can pick a project and

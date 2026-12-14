@@ -11,6 +11,10 @@
 # with the development branch on the corpora (readiness), and finally append the run to the
 # dashboard and publish it with GitHub Pages (dashboard.yml).
 #
+# Fuzzing is back to back: the last job of each run starts the next run. The 6-hour schedule is only
+# a restart in case the chain breaks (GitHub often delays or skips scheduled runs). To stop, cancel
+# the run in progress (a cancelled run does not start another) or disable this workflow.
+#
 # Runs never overlap (concurrency group below). At most 16 fuzzing jobs run at once, which leaves
 # 4 of the 20 free runners for CI and the other workflows. Saturated targets stop after about
 # 40 minutes, so all targets fit in the 6-hour interval and fuzzing is effectively nonstop. Each
@@ -32,6 +36,10 @@ on:
         default: ""
       file_issues:
         description: Open/update GitHub issues for findings
+        type: boolean
+        default: true
+      chain:
+        description: Start the next run when this one ends (back-to-back fuzzing)
         type: boolean
         default: true
 
@@ -251,3 +259,26 @@ jobs:
       actions: write
       pages: write
       id-token: write
+
+  next:
+    name: Start the next run
+    needs: [dashboard]
+    # Not after a cancelled run, and not from a run that was started with chain switched off.
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.chain)
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Start the next fuzzing run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          started=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}" --jq .run_started_at)
+          minutes=$(( ($(date +%s) - $(date -d "$started" +%s)) / 60 ))
+          if [ "$minutes" -lt 15 ]; then
+            # A run this short did no fuzzing (a broken install, for example): do not spin.
+            echo "::warning::Run lasted $minutes minutes; not starting another. The schedule restarts fuzzing."
+            exit 0
+          fi
+          gh api -X POST "repos/${{ github.repository }}/actions/workflows/fuzz.yml/dispatches" -f ref=main
+          echo "Started the next run after $minutes minutes." >> "$GITHUB_STEP_SUMMARY"
