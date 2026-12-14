@@ -1,6 +1,6 @@
 # What the harnesses check
 
-**chemprop** (ported from [chemprop-fuzz](https://github.com/amirlivneh/chemprop-fuzz)):
+**chemprop**:
 
 | Target | Oracles |
 |---|---|
