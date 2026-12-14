@@ -31,21 +31,3 @@
 | `postprocessing` | AsDiscrete, KeepLargestConnectedComponent, FillHoles, RemoveSmallObjects and label filters vs scikit-image/SciPy references |
 | `boxes` | box format conversions round trip; IoU/GIoU vs definitions; clipping, flipping and resizing boxes agree with the same operation on a mask |
 | `io` | NIfTI write then read returns the same voxels and affine over dtypes, axis orders, size-1 axes and resampling options |
-
-**Boltz**:
-
-| Target | Oracles |
-|---|---|
-| `alignment` | weighted rigid (Kabsch) alignment of Boltz-1 and Boltz-2 on random, planar, collinear, tiny and huge point clouds with weights and masks: rigid, no reflection, optimal vs a float64 NumPy Kabsch (differential), exact recovery of a rotation, v1 equals v2, batch independence; weighted RMSD vs NumPy |
-| `lddt` | lDDT (global and per atom) vs its definition; perfect and rigidly moved predictions score 1; range [0, 1]; atom renumbering invariance; v1 equals v2 |
-| `a3m` | A3M (plain and gzip) and CSV MSA parsers vs a reference parser over gaps, insertions, duplicates, rare residues, comments, taxonomy and `max_seqs`; CSV equals A3M |
-| `schema` | prediction requests (YAML, FASTA, dictionary) with proteins, DNA, RNA, ligands, modified residues, copies and constraints: the chain, residue and atom tables match the request; constraints point at the named atoms; the same request written another way gives the same chains |
-
-**Biomni** (the deterministic molecular-biology tools the agent calls):
-
-| Target | Oracles |
-|---|---|
-| `restriction` | `digest_sequence` fragments vs Biopython's digestion (differential) over enzymes (including type IIS), planted sites and linear/circular topology; fragment coordinates; `find_restriction_sites` positions are 0-based as documented |
-| `pcr` | `align_sequences` vs brute-force primer matching with one mismatch; every `pcr_simple` product starts with the forward primer and ends with the reverse primer's complement; the planted amplicon is found |
-| `orfs` | `annotate_open_reading_frames` vs a brute-force ORF scan on both strands; every ORF is ATG..stop with correct coordinates, frame and translation; `filter_subsets` drops only what the docstring says |
-| `primers` | `design_primer` returns a primer inside the window that meets the GC/Tm limits; same answer for lowercase sequences; `find_sequence_mutations` vs its definition |

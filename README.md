@@ -18,8 +18,6 @@ parameters** of each API together with its data.
 |---|---|---|
 | [`chemprop`](projects/chemprop) | [chemprop/chemprop](https://github.com/chemprop/chemprop) `main` | `molgraph`, `featurizer_settings`, `reaction`, `mol_featurizers`, `data_pipeline`, `metrics`, `model`, `train_config`, `uncertainty` |
 | [`monai`](projects/monai) | [Project-MONAI/MONAI](https://github.com/Project-MONAI/MONAI) `dev` | `spatial`, `spacing`, `compose`, `patches`, `intensity`, `metrics`, `losses`, `sliding_window`, `networks`, `datasets`, `postprocessing`, `boxes`, `io` |
-| [`boltz`](projects/boltz) | [jwohlwend/boltz](https://github.com/jwohlwend/boltz) `main` | `alignment`, `lddt`, `a3m`, `schema` |
-| [`biomni`](projects/biomni) | [snap-stanford/Biomni](https://github.com/snap-stanford/Biomni) `main` | `restriction`, `pcr`, `orfs`, `primers` |
 
 What each target checks: [docs/targets.md](docs/targets.md).
 
