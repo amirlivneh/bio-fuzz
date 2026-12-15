@@ -202,17 +202,24 @@ def reproducer() -> str:
 
 
 class rejects(contextlib.AbstractContextManager):
-    """Swallow the project's refusal of a malformed input: ``with harness.rejects(): parse(text)``.
+    """Swallow the project's refusal of an input: ``with harness.rejects(): parse(text)``.
 
     A parser that raises on a damaged file is doing its job, and nearly every mutated file is
     damaged, so these errors are not findings. Code after the block runs only for inputs the
     project accepted (test ``.ok``), and that is where the checks go. Failed checks, hangs and
     native crashes are still reported. The kind of error is fed back to the fuzzer, so it keeps one
     input for each way of being rejected.
+
+    With ``strict=True`` only a *refusal* is swallowed: an error the project raises itself with a
+    ``raise`` statement, or one raised by a library the project called (PyTorch refusing a shape).
+    An error on one of the project's own lines (a ``TypeError`` or ``IndexError`` in its code) is
+    still a crash. Use it where the input is a combination of documented settings, not a damaged
+    file: there the project should either work or refuse, not fall over.
     """
 
-    def __init__(self, *expected: type) -> None:
+    def __init__(self, *expected: type, strict: bool = False) -> None:
         self.expected = expected or (Exception,)
+        self.strict = strict
         self.ok = True
         self.error: BaseException | None = None
 
@@ -221,9 +228,30 @@ class rejects(contextlib.AbstractContextManager):
             return False
         if isinstance(exc, (WrongResult, Hang)) or not isinstance(exc, self.expected):
             return False
+        if self.strict and not is_refusal(exc):
+            return False
         self.ok, self.error = False, exc
         feature("rejected", exc_type.__name__)
         return True
+
+
+def is_refusal(exc: BaseException) -> bool:
+    """True when the project, or a library it called, refused the input on purpose.
+
+    That is: the innermost frame is a ``raise`` statement of the project, or it is outside the
+    project (the project passed the input on and the library said no).
+    """
+    seen = set()
+    while exc.__cause__ is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        exc = exc.__cause__
+    frames = traceback.extract_tb(exc.__traceback__)
+    if not frames:
+        return True
+    f = frames[-1]
+    if not _is_target_frame(f.filename):
+        return any(_is_target_frame(x.filename) for x in frames)  # a library under the project; not the harness itself
+    return (f.line or "").strip().startswith("raise ") and bool(str(exc).strip())
 
 
 def upstream(*parts: str):
