@@ -27,6 +27,16 @@ the latest release is raised one step by the readiness pass below.
   whether a value was NaN, zero, tiny or huge) into coverage, so libFuzzer keeps such inputs.
 * A target can have a libFuzzer dictionary in `dicts/<target>.dict` (SMILES atoms and bonds,
   reaction arrows).
+* A harness can generate its own starting inputs and dictionary: `harness.run(test, seeds=...,
+  tokens=...)`. File-parser targets seed the corpus from the project's own test files
+  (`harness.upstream(...)`), and "zoo" targets add one seed per class they can build, so the first
+  minute already reaches every format and every class.
+* Zoo targets go wide: one table maps each class (network, transform, loss, metric) to a settings
+  builder, and generic checks (same call gives the same result, batch order does not matter) apply
+  to all of them. `harness.rejects()` skips input the project refuses; `rejects(strict=True)` skips
+  only errors the project raises on purpose, so an error on any other project line stays a crash.
+* An endless loop is reported from inside the process (`time_limit=` of `harness.run`, CPU time),
+  with the function that was looping, and fuzzing continues without a restart.
 * Coverage is reported two ways: all lines executed, and **lines reached by fuzzing**, which leaves
   out the lines that run just by importing the package. The dashboard lists the files with the most
   unreached lines, which is where the next harness should go.

@@ -13,6 +13,8 @@
 | `model` | same prediction after renumbering atoms, rewriting the SMILES, batching, and save/load; matches an independent NumPy implementation of the MPNN equations (differential) |
 | `train_config` | `chemprop train` + `chemprop predict` over random but valid flag combinations |
 | `uncertainty` | conformal calibrators reach their promised coverage and use the documented score rank; NLL evaluators vs their formulas; z-scaling |
+| `mol_atom_bond` | `MolAtomBondMPNN` (molecule, atom and bond predictions from one network) over message passing, predictor kinds, constrainers and extra descriptors: one row per atom and bond, batching does not matter, constrained predictions sum to the constraint, save and reload, finite training loss |
+| `mab_cli` | `chemprop train` + `chemprop predict` for mol-atom-bond models over datasets, task types, target groups, constraints, extras and uncertainty methods, and prediction with chemprop's shipped example models: one row per molecule, one value per atom and bond, same file twice |
 
 **MONAI**:
 
@@ -31,6 +33,11 @@
 | `postprocessing` | AsDiscrete, KeepLargestConnectedComponent, FillHoles, RemoveSmallObjects and label filters vs scikit-image/SciPy references |
 | `boxes` | box format conversions round trip; IoU/GIoU vs definitions; clipping, flipping and resizing boxes agree with the same operation on a mask |
 | `io` | NIfTI write then read returns the same voxels and affine over dtypes, axis orders, size-1 axes and resampling options |
+| `network_zoo` | 48 network architectures (auto-encoders, classifiers, ResNet, DenseNet, EfficientNet, SENet, UNETR, SwinUNETR, ViT, VQ-VAE, AutoencoderKL, diffusion UNet, ControlNet, ...) built from fuzzed settings: finite output, same output twice, alone and in a batch, and after a `state_dict` round trip |
+| `transform_zoo` | about 150 array transforms (intensity, utility, post-processing, spatial, crop and pad, smooth fields, signals, MixUp) and their dictionary twins on 1-D, 2-D and 3-D images: same call gives the same result, NumPy input equals PyTorch input, dictionary transform equals array transform |
+| `inferers` | `PatchInferer`, `SliceInferer` and `SlidingWindowInfererAdapt` give back the image with an identity network; diffusion, latent diffusion and ControlNet inferers with DDPM, DDIM, PNDM and rectified-flow schedulers sample reproducibly; saliency maps |
+| `score_zoo` | about 30 losses and 25 metrics over their settings: finite loss and gradient, same call gives the same result, batch order does not matter, a metric fed in two calls equals one call |
+| `detection` | `monai.apps.detection`: box coding round trip, flips, rotations and zooms undo themselves, mask round trip, clipping, anchors per cell, ATSS matching, non-maximum suppression, COCO score of a perfect prediction |
 
 **Biopython**:
 

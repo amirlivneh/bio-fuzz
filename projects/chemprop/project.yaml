@@ -22,6 +22,12 @@ targets:
   mol_featurizers: {dict: smiles}
   model: {dict: smiles}
   data_pipeline: {dict: smiles}
+  mol_atom_bond: {dict: smiles}
+  mab_cli:
+    timeout: 120  # every input trains and predicts with real models
+    plateau_seconds: 3600
+    minimize_seconds: 120
+    regression: false
   train_config:
     timeout: 120  # every input trains and predicts with real models
     max_seconds: 7200

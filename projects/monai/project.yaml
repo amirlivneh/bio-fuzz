@@ -5,6 +5,9 @@ repo: https://github.com/Project-MONAI/MONAI
 branch: dev
 packages: [monai]
 install:
-  - pip install "monai @ git+https://github.com/Project-MONAI/MONAI@{commit}" nibabel scipy scikit-learn scikit-image
-targets: {}
+  - pip install "monai @ git+https://github.com/Project-MONAI/MONAI@{commit}" nibabel scipy scikit-learn scikit-image einops torchvision
+# Per-target settings: see projects/chemprop/project.yaml for the list.
+targets:
+  network_zoo: {timeout: 60}  # builds and runs whole networks
+  inferers: {timeout: 60}
 known_issues: []
