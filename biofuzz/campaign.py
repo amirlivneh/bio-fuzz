@@ -67,6 +67,9 @@ def _env(project: Project, target: str, findings: Path | None) -> dict:
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(project.harness_dir), env.get("PYTHONPATH", "")]))
     if findings is not None:
         env["BIOFUZZ_FINDINGS_DIR"] = str(findings)
+    checkout = Path("upstream") / project.name  # where project.yaml's install commands clone the project
+    if "BIOFUZZ_UPSTREAM" not in env and checkout.is_dir():
+        env["BIOFUZZ_UPSTREAM"] = str(checkout.resolve())
     return env
 
 
@@ -89,6 +92,39 @@ def worker_count(project: Project, target: str) -> int:
     return max(1, min(n, os.cpu_count() or 1, 8))
 
 
+_AUTO_DICTS: dict[tuple[str, str], Path] = {}
+
+
+def prepare(project: Project, target: str, seeds: Path, work: Path) -> int:
+    """Ask the harness for its generated seeds and dictionary (``harness.run(seeds=, tokens=)``).
+
+    The seeds join ``seeds``; the dictionary is merged with the target's static one and used by
+    every later libFuzzer start of this target. Returns the number of generated seeds.
+    """
+    source = project.harness(target).read_text(errors="replace")
+    if "seeds=" not in source and "tokens=" not in source:
+        return 0
+    dest = work / "prepare"
+    res = subprocess.run([sys.executable, str(project.harness(target)), "--prepare", str(dest)],
+                         env=_env(project, target, None), capture_output=True, text=True, errors="replace")
+    if res.returncode != 0:
+        raise HarnessError(f"{project.name}/{target} --prepare failed:\n{res.stdout[-2000:]}{res.stderr[-3000:]}")
+    n = 0
+    max_len = int(project.option(target, "max_len", 4096))
+    for p in sorted((dest / "seeds").iterdir()) if (dest / "seeds").exists() else []:
+        if p.stat().st_size <= max_len:
+            shutil.copy(p, seeds / p.name)
+            n += 1
+    auto = dest / "auto.dict"
+    if auto.exists():
+        static = project.dictionary(target)
+        merged = work / f"{target}.dict"
+        merged.write_text((static.read_text() + "\n" if static else "") + auto.read_text())
+        _AUTO_DICTS[(project.name, target)] = merged
+    print(f"{project.name}/{target}: {n} generated seeds" + (", generated dictionary" if auto.exists() else ""), flush=True)
+    return n
+
+
 def _libfuzzer_flags(project: Project, target: str, workers: int = 1) -> list[str]:
     rss = int(project.option(target, "rss_limit_mb", 4096))
     if workers > 1:  # the workers share the machine's memory
@@ -98,9 +134,12 @@ def _libfuzzer_flags(project: Project, target: str, workers: int = 1) -> list[st
         f"-rss_limit_mb={rss}",
         f"-max_len={project.option(target, 'max_len', 4096)}",
     ]
-    d = project.dictionary(target)
+    d = _AUTO_DICTS.get((project.name, target)) or project.dictionary(target)
     if d is not None:
         flags.append(f"-dict={d}")
+    if project.option(target, "value_profile", False):
+        # Also keep inputs that get closer to satisfying a comparison (slower, larger corpus).
+        flags.append("-use_value_profile=1")
     return flags
 
 
@@ -139,6 +178,12 @@ def _fuzz_once(project, target, corpus, seeds, findings, seconds, log, workers=1
                 shared.procs.add(proc)
             if shared.stop.is_set():
                 proc.send_signal(signal.SIGINT)
+        # libFuzzer can deadlock in its own crash handler (a deadly signal that arrives inside
+        # malloc); a process that outlives its time by this much is killed, and counts as a restart.
+        unit = int(project.option(target, "timeout", 25))
+        killer = threading.Timer(seconds + 4 * unit + 180, proc.kill)
+        killer.daemon = True
+        killer.start()
         assert proc.stdout is not None
         for line in proc.stdout:
             fh.write(line)
@@ -148,6 +193,7 @@ def _fuzz_once(project, target, corpus, seeds, findings, seconds, log, workers=1
             if not quiet and kind not in ("NEW", "REDUCE", "RELOAD"):  # keep CI logs readable
                 sys.stdout.write(line)
         rc = proc.wait()
+        killer.cancel()
         if shared is not None:
             with shared.lock:
                 shared.procs.discard(proc)
@@ -265,7 +311,7 @@ def minimize(project: Project, target: str, corpus: Path, seeds: Path) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         merged = Path(tmp) / "merged"
         merged.mkdir()
-        cmd = _harness_cmd(project, target) + ["-merge=1", *_libfuzzer_flags(project, target),
+        cmd = _harness_cmd(project, target) + ["-merge=1", *_libfuzzer_flags(project, target), f"-artifact_prefix={tmp}/",
                                                 str(merged), str(corpus), str(seeds)]
         res = subprocess.run(cmd, env=_env(project, target, Path(tmp) / "ignored"),
                              capture_output=True, text=True, errors="replace")
@@ -417,6 +463,7 @@ def run_target(project: Project, target: str, seconds: int, corpus_root: Path, o
             shutil.copytree(project.seeds(target), seeds)
         else:
             seeds.mkdir()
+        generated = prepare(project, target, seeds, Path(tmp))
         t0 = time.time()
         run = {"execs": 0, "edges": 0, "features": 0, "restarts": 0, "workers": workers, "rss_growth_mb": 0,
                "unreproduced": {}}
@@ -524,6 +571,7 @@ def run_target(project: Project, target: str, seconds: int, corpus_root: Path, o
         "wall_seconds": round(wall, 1),
         "stopped_on_plateau": shared.plateau,
         **run,
+        "generated_seeds": generated,
         "corpus_files_before": files_before,
         "corpus_files": files,
         "corpus_bytes": size,

@@ -32,6 +32,8 @@ Modes (picked from the command line):
 * ``--digest DIR...``: run every file once and write one JSON line per input to
   ``BIOFUZZ_DIGEST_FILE``: how it ended and the values its checks looked at. Two versions of the
   project are compared on these lines (the regression oracle).
+* ``--prepare DIR``: write the harness's generated seeds to ``DIR/seeds`` and its dictionary
+  tokens to ``DIR/auto.dict`` (see ``seeds=`` and ``tokens=`` of :func:`run`).
 """
 
 from __future__ import annotations
@@ -51,7 +53,7 @@ import zlib
 from typing import Any, Callable, Iterable, Sequence
 
 REPLAY = "--replay" in sys.argv or "--digest" in sys.argv
-_OFFLINE = REPLAY or any(f in sys.argv for f in ("--reproduce", "--finding", "--minimize"))
+_OFFLINE = REPLAY or any(f in sys.argv for f in ("--reproduce", "--finding", "--minimize", "--prepare"))
 _PACKAGES: list[str] = [p for p in os.environ.get("BIOFUZZ_PACKAGES", "").split(",") if p]
 
 # Priorities, as GitHub labels "priority: high" etc.
@@ -86,6 +88,14 @@ class WrongResult(AssertionError):
         self.got = got
         self.why = why
         self.priority = priority
+
+
+class Hang(Exception):
+    """The input ran longer than the harness's ``time_limit``: most likely an endless loop.
+
+    Raised inside the running code by a CPU-time alarm, so the traceback ends where the time went.
+    Unlike libFuzzer's own timeout, which ends the process, fuzzing continues after it.
+    """
 
 
 def check(cond: Any, summary: str, **kw) -> None:
@@ -183,6 +193,112 @@ def reproducer() -> str:
     if not _CTX.code:
         return ""
     return "\n".join(_CTX.imports + ([""] if _CTX.imports else []) + _CTX.code) + "\n"
+
+
+# --------------------------------------------------------------------------- reach
+#
+# Three things decide how much of a project a harness reaches: which inputs it starts from, which
+# words the fuzzer knows, and whether garbage input ends the run before the interesting code.
+
+
+class rejects(contextlib.AbstractContextManager):
+    """Swallow the project's refusal of a malformed input: ``with harness.rejects(): parse(text)``.
+
+    A parser that raises on a damaged file is doing its job, and nearly every mutated file is
+    damaged, so these errors are not findings. Code after the block runs only for inputs the
+    project accepted (test ``.ok``), and that is where the checks go. Failed checks, hangs and
+    native crashes are still reported. The kind of error is fed back to the fuzzer, so it keeps one
+    input for each way of being rejected.
+    """
+
+    def __init__(self, *expected: type) -> None:
+        self.expected = expected or (Exception,)
+        self.ok = True
+        self.error: BaseException | None = None
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        if exc is None:
+            return False
+        if isinstance(exc, (WrongResult, Hang)) or not isinstance(exc, self.expected):
+            return False
+        self.ok, self.error = False, exc
+        feature("rejected", exc_type.__name__)
+        return True
+
+
+def upstream(*parts: str):
+    """Path inside the checkout of the project under test (``BIOFUZZ_UPSTREAM``), or None.
+
+    Harnesses use it to turn the project's own test files into seeds, so fuzzing starts from every
+    file format and option the project's tests already exercise.
+    """
+    from pathlib import Path
+
+    root = os.environ.get("BIOFUZZ_UPSTREAM", "")
+    if not root:
+        return None
+    path = Path(root).joinpath(*parts)
+    return path if path.exists() else None
+
+
+def head(data: bytes, limit: int) -> bytes:
+    """``data`` cut to at most ``limit`` bytes, at a line end when there is one in the second half."""
+    if len(data) <= limit:
+        return data
+    cut = data.rfind(b"\n", limit // 2, limit)
+    return data[: cut + 1] if cut > 0 else data[:limit]
+
+
+def literals(*modules: Any, min_len: int = 2, max_len: int = 32, limit: int = 1500) -> list[bytes]:
+    """String constants in the source of ``modules`` (modules, or names of modules): a dictionary.
+
+    Parsers compare the input with keywords (``"LOCUS"``, ``"ATOM  "``, ``"<Hit_id>"``) that the
+    fuzzer cannot guess one byte at a time. Docstrings are left out.
+    """
+    import ast
+    import importlib
+
+    out: dict[bytes, None] = {}
+    for mod in modules:
+        try:
+            if isinstance(mod, str):
+                mod = importlib.import_module(mod)
+            with open(mod.__file__, encoding="utf-8", errors="replace") as fh:
+                tree = ast.parse(fh.read())
+        except Exception:  # noqa: BLE001 - a dictionary is an optimization only
+            continue
+        docs = set()
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
+                first = node.body[0]
+                if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
+                    docs.add(id(first.value))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and id(node) not in docs and isinstance(node.value, (str, bytes)):
+                raw = node.value.encode("utf-8", "replace") if isinstance(node.value, str) else node.value
+                if min_len <= len(raw) <= max_len and not raw.isspace():
+                    out.setdefault(raw)
+    return list(out)[:limit]
+
+
+def _prepare(dest: str, seeds, tokens) -> None:
+    from pathlib import Path
+
+    root = Path(dest)
+    (root / "seeds").mkdir(parents=True, exist_ok=True)
+    n = 0
+    for blob in (seeds() if callable(seeds) else seeds or []):
+        blob = bytes(blob)
+        (root / "seeds" / hashlib.sha1(blob).hexdigest()).write_bytes(blob)
+        n += 1
+    toks = list(tokens() if callable(tokens) else tokens or [])
+    if toks:
+        lines = []
+        for t in dict.fromkeys(t.encode("utf-8", "replace") if isinstance(t, str) else bytes(t) for t in toks):
+            if t:
+                lines.append('"' + "".join(chr(b) if 32 <= b < 127 and b not in (34, 92) else f"\\x{b:02x}" for b in t) + '"')
+        (root / "auto.dict").write_text("\n".join(lines) + "\n")
+    print(f"prepared {n} seeds and {len(toks)} dictionary tokens", file=sys.stderr)
 
 
 # --------------------------------------------------------------------------- parameters
@@ -342,6 +458,11 @@ def classify(exc: BaseException) -> tuple[str, str, str]:
     """
     if isinstance(exc, WrongResult):
         return "wrong-result", f"wrong result: {exc.check}", exc.priority
+    if isinstance(exc, Hang):
+        frames = traceback.extract_tb(exc.__traceback__)
+        target = [f for f in frames if _is_target_frame(f.filename)]
+        f = (target or frames)[-1] if frames else None
+        return "hang", f"hang in {_rel(f.filename)}:{f.name}" if f else "hang", LOW
     # Libraries often wrap the real error (MONAI: "RuntimeError: applying transform ..."); use the
     # innermost cause, which says what actually went wrong.
     seen = set()
@@ -491,12 +612,37 @@ def instrumented_imports(*packages: str):
         yield
 
 
-def _wrap(test_one_input: Callable[[bytes], None]) -> Callable[[bytes], None]:
-    def wrapped(data: bytes) -> None:
-        _CTX.reset()
-        test_one_input(data)
+def _wrap(test_one_input: Callable[[bytes], None], time_limit: float = 0) -> Callable[[bytes], None]:
+    if not time_limit:
+        def wrapped(data: bytes) -> None:
+            _CTX.reset()
+            test_one_input(data)
 
-    return wrapped
+        return wrapped
+
+    import signal
+
+    armed = [False]
+
+    def alarm(*_):
+        if armed[0]:  # an alarm that was already on its way when the input finished is dropped
+            raise Hang(f"still running after {time_limit:g} s of CPU time")
+
+    # CPU time, on its own signal: libFuzzer's timeout uses the wall-clock alarm. The alarm repeats,
+    # in case the project catches the first one inside its loop.
+    signal.signal(signal.SIGVTALRM, alarm)
+
+    def limited(data: bytes) -> None:
+        _CTX.reset()
+        armed[0] = True
+        signal.setitimer(signal.ITIMER_VIRTUAL, time_limit, 1.0)
+        try:
+            test_one_input(data)
+        finally:
+            armed[0] = False
+            signal.setitimer(signal.ITIMER_VIRTUAL, 0)
+
+    return limited
 
 
 def keep_going(test_one_input: Callable[[bytes], None], findings_dir: str) -> Callable[[bytes], None]:
@@ -794,14 +940,27 @@ def _digest(test_one_input: Callable[[bytes], None], roots: list[str]) -> None:
     print(f"digested {len(files)} inputs", file=sys.stderr)
 
 
-def run(test_one_input: Callable[[bytes], None], about: str | None = None) -> None:
-    """Entry point for a harness. See the module docstring for the modes."""
+def run(test_one_input: Callable[[bytes], None], about: str | None = None, *, seeds: Any = None,
+        tokens: Any = None, time_limit: float = 0) -> None:
+    """Entry point for a harness. See the module docstring for the modes.
+
+    ``seeds`` is a list of inputs (or a function returning one) built when a campaign starts, for
+    seeds that are derived from the project itself (its test files, its registry of classes) and
+    so are not committed here. ``tokens`` is a list of strings (or a function returning one) for
+    the fuzzer's dictionary, see :func:`literals`. With ``time_limit`` (seconds of CPU time), an
+    input that runs longer is recorded as a hang and fuzzing continues, see :class:`Hang`; use it
+    for parsers, where an endless loop on a damaged file is a common bug that would otherwise
+    restart the fuzzer every time it is found again.
+    """
+    if "--prepare" in sys.argv:
+        _prepare(_arg_after("--prepare"), seeds, tokens)
+        return
     if not _OFFLINE:
         try:
             _instrument_harness(test_one_input)
         except Exception:  # noqa: BLE001 - instrumentation is an optimization only
             pass
-    test_one_input = _wrap(test_one_input)
+    test_one_input = _wrap(test_one_input, time_limit)
     if "--reproduce" in sys.argv:
         _reproduce(test_one_input, _arg_after("--reproduce"), as_json=False)
         return

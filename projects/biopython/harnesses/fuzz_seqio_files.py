@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Fuzz every sequence file parser of Biopython with file bytes, starting from its own test files.
+
+Each input is a file and one of the 49 formats ``SeqIO.parse`` reads (GenBank, EMBL, Swiss-Prot,
+UniProt XML, ABI traces, SFF, PDB, mmCIF, ACE, PHD, PIR, SnapGene, 2bit, GFA ...). A damaged file
+may be refused; a file that is accepted must give records that work:
+
+1. A slice or a reverse complement of a record has the right length.
+2. A record written in another format and read back has the same letters.
+
+Slicing, reverse complement, translation, feature extraction, ``SeqIO.index`` and ``SeqIO.to_dict``
+also run on every accepted file, for hangs and crashes of the interpreter.
+"""
+
+import io
+import os
+import tempfile
+
+import filefuzz
+from biofuzz import harness
+
+with harness.instrumented_imports("Bio"):
+    from Bio import SeqIO
+    from Bio.Seq import UndefinedSequenceError
+
+FORMATS = sorted(SeqIO._FormatToIterator)
+WRITERS = sorted(SeqIO._FormatToWriter)
+INDEXED = ("ace", "embl", "fasta", "fastq", "fastq-sanger", "fastq-solexa", "fastq-illumina", "genbank", "gb", "ig", "imgt",
+           "phd", "pir", "sff", "sff-trim", "swiss", "tab", "qual", "uniprot-xml")
+BINARY_OUT = ("nib", "seqxml", "sff", "xdna")
+CASE_FOLDING = ("nib", "genbank", "gb", "embl", "imgt", "xdna")  # these formats do not keep letter case
+WHY = ("Sequence files are how data moves between tools. A record that changes when written and read "
+       "back means a pipeline silently works on different data than it was given.")
+
+
+def parse(fmt, body, limit=6):
+    def run(handle):
+        out = []
+        for rec in SeqIO.parse(handle, fmt):
+            out.append(rec)
+            if len(out) >= limit:
+                break
+        return out
+    return filefuzz.open_both(run, body)
+
+
+def letters(rec):
+    try:
+        return str(rec.seq)
+    except (UndefinedSequenceError, TypeError, UnicodeDecodeError):
+        return None
+
+
+def use(rec, opt):
+    """Exercise a parsed record. Garbage files give odd records (no sequence, features past the
+    end), so refusals here are not findings; the checks are on what does come back."""
+    seq = letters(rec)
+    n = len(rec) if rec.seq is not None else 0
+    with harness.rejects():
+        rec.format("fasta")
+    with harness.rejects():
+        part = rec[n // 4: n - n // 4]
+        harness.check(len(part) == n - n // 4 - n // 4, "Slicing a record gives the wrong length", check="record slice length",
+                      expected=n - n // 4 - n // 4, got=len(part), priority=harness.MID)
+    with harness.rejects():
+        rec.upper(), rec.lower(), rec.count("A")
+    for f in rec.features[:8]:
+        with harness.rejects():
+            str(f.location), f.location.start, f.location.end, len(f)
+            if seq is not None:
+                f.extract(rec.seq)
+                f.extract(rec)
+    if opt & 1 and seq is not None:
+        with harness.rejects():
+            rc = rec.reverse_complement()
+            harness.check(len(rc) == n, "reverse_complement changes the length of a record", check="reverse complement length",
+                          expected=n, got=len(rc))
+    if opt & 2 and seq is not None:
+        with harness.rejects():
+            rec.translate()
+    with harness.rejects():
+        str(rec), repr(rec)
+        for key in ("dbxrefs", "annotations", "letter_annotations"):
+            repr(getattr(rec, key))
+
+
+def test_one_input(data: bytes) -> None:
+    got = filefuzz.split(data, FORMATS)
+    if got is None:
+        return
+    fmt, opt, body = got
+    harness.feature("format", fmt)
+    harness.note("format", fmt)
+    harness.note("file", body[:300])
+    harness.attach("input.bin", filefuzz.text(body))
+    harness.code(f"records = list(SeqIO.parse('input.bin', {fmt!r}))", imports=["from Bio import SeqIO"])
+    with harness.rejects() as r:
+        records = parse(fmt, body)
+    if not r.ok or not records:
+        return
+    harness.feature("parsed", fmt, min(len(records), 3))
+    for rec in records:
+        use(rec, opt)
+
+    out_fmt = WRITERS[(opt >> 2) % len(WRITERS)]
+    harness.note("then written as", out_fmt)
+    handle = io.BytesIO() if out_fmt in BINARY_OUT else io.StringIO()
+    with harness.rejects() as w:
+        SeqIO.write(records, handle, out_fmt)
+    if w.ok:
+        harness.feature("written", fmt, out_fmt)
+        written = handle.getvalue()
+        harness.code(f"SeqIO.write(records, 'out.{out_fmt}', {out_fmt!r})",
+                     f"print(list(SeqIO.parse('out.{out_fmt}', {out_fmt!r})))")
+        with harness.rejects() as rb:  # odd ids and letters from a damaged file may not survive the format
+            back = parse(out_fmt, written if isinstance(written, bytes) else written.encode("latin-1", "replace"), limit=len(records))
+        if not rb.ok:
+            return
+        want = [letters(rec) for rec in records]
+        simple = all(s is not None and s.isascii() and s.isalpha() for s in want) and out_fmt != "qual"
+        if simple and len(back) == len(records) and out_fmt not in ("phd", "sff"):  # those two store trimmed reads
+            have = [letters(rec) for rec in back]
+            if out_fmt in CASE_FOLDING:
+                want, have = [s.upper() for s in want], [s.upper() if s else s for s in have]
+            harness.check(have == want, f"Sequences read from {fmt} change when written as {out_fmt} and read back",
+                          check=f"letters kept when written as {out_fmt}", expected=want, got=have, why=WHY)
+
+    if opt & 128:
+        with harness.rejects():
+            SeqIO.to_dict(parse(fmt, body))
+        if fmt in INDEXED:
+            with tempfile.TemporaryDirectory() as d:
+                path = os.path.join(d, "f")
+                with open(path, "wb") as fh:
+                    fh.write(body)
+                with harness.rejects():
+                    idx = SeqIO.index(path, fmt)
+                    try:
+                        for key in list(idx)[:4]:
+                            idx[key], idx.get_raw(key)
+                    finally:
+                        idx.close()
+
+
+def accepts(fmt, body):
+    return bool(parse(fmt, body, limit=1))
+
+
+def seeds():
+    files = filefuzz.test_files("GenBank", "EMBL", "SwissProt", "Fasta", "Quality", "Abi", "Ace", "Phd", "Roche", "Nib",
+                                "TwoBit", "SnapGene", "Xdna", "Gck", "NBRF", "IntelliGenetics", "SeqXML", "GFA", "PDB",
+                                "Clustalw", "Stockholm", "Phylip", "Nexus", "MAF", "Mauve", "msf", "Emboss", "UniProt")
+    return filefuzz.seeds(FORMATS, accepts, files, per_format=16)
+
+
+def tokens():
+    return harness.literals("Bio.GenBank.Scanner", "Bio.SeqIO.InsdcIO", "Bio.SeqIO.SwissIO", "Bio.SwissProt", "Bio.SeqIO.UniprotIO",
+                            "Bio.SeqIO.PirIO", "Bio.SeqIO.AceIO", "Bio.Sequencing.Ace", "Bio.Sequencing.Phd", "Bio.SeqIO.PdbIO",
+                            "Bio.SeqIO.GfaIO", "Bio.SeqIO.SeqXmlIO", "Bio.SeqIO.IgIO", "Bio.SeqIO.QualityIO", limit=1200)
+
+
+if __name__ == "__main__":
+    harness.run(test_one_input, seeds=seeds, tokens=tokens, time_limit=5)

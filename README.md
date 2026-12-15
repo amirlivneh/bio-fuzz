@@ -18,7 +18,7 @@ parameters** of each API together with its data.
 |---|---|---|
 | [`chemprop`](projects/chemprop) | [chemprop/chemprop](https://github.com/chemprop/chemprop) `main` | `molgraph`, `featurizer_settings`, `reaction`, `mol_featurizers`, `data_pipeline`, `metrics`, `model`, `train_config`, `uncertainty` |
 | [`monai`](projects/monai) | [Project-MONAI/MONAI](https://github.com/Project-MONAI/MONAI) `dev` | `spatial`, `spacing`, `compose`, `patches`, `intensity`, `metrics`, `losses`, `sliding_window`, `networks`, `datasets`, `postprocessing`, `boxes`, `io` |
-| [`biopython`](projects/biopython) | [biopython/biopython](https://github.com/biopython/biopython) `master` | `seq`, `seqio`, `align`, `features` |
+| [`biopython`](projects/biopython) | [biopython/biopython](https://github.com/biopython/biopython) `master` | `seq`, `seqio`, `align`, `features`, `seqio_files`, `align_files`, `searchio`, `phylo`, `motifs`, `pdb_files`, `records`, `sequtils`, `restriction`, `pairwise2`, `cluster` |
 
 What each target checks: [docs/targets.md](docs/targets.md).
 

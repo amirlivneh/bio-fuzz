@@ -4,7 +4,20 @@ description: Standard Python library for biological sequences, alignments and bi
 repo: https://github.com/biopython/biopython
 branch: master
 packages: [Bio]
+# Installed from a checkout: the file-parser targets cut their seeds from Biopython's own test
+# files (Tests/), so fuzzing starts from every format and dialect the project already tests.
 install:
-  - pip install "biopython @ git+https://github.com/biopython/biopython@{commit}"
-targets: {}
+  - git clone --filter=blob:none --quiet https://github.com/biopython/biopython upstream/biopython
+  - git -C upstream/biopython fetch --quiet origin {commit}
+  - git -C upstream/biopython checkout --quiet FETCH_HEAD
+  - pip install ./upstream/biopython
+# The file-parser targets take whole files as input, so they need longer inputs than the default.
+targets:
+  seqio_files: {max_len: 16384}
+  align_files: {max_len: 16384}
+  searchio: {max_len: 16384}
+  phylo: {max_len: 16384}
+  motifs: {max_len: 16384}
+  records: {max_len: 16384}
+  pdb_files: {max_len: 16384}
 known_issues: []
