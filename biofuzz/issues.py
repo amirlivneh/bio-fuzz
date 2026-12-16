@@ -385,7 +385,18 @@ def ensure_labels(api: Api, project: str) -> None:
     wanted.update({f"priority: {p}": (c, f"{p.capitalize()} priority") for p, c in PRIORITY_LABELS.items()})
     wanted.update({f"triage: {t}": ("ededed", d) for t, d in TRIAGE_LABELS.items()})
     wanted.update(EVIDENCE_LABELS)
+    # Creating labels counts against GitHub's secondary rate limit, which answers 403. So read the
+    # existing labels first and create only the missing ones.
+    have, page = set(), 1
+    while True:
+        batch = api("GET", f"labels?per_page=100&page={page}", None) or []
+        have |= {lbl["name"] for lbl in batch}
+        if len(batch) < 100:
+            break
+        page += 1
     for name, (color, desc) in wanted.items():
+        if name in have:
+            continue
         try:
             api("POST", "labels", {"name": name, "color": color, "description": desc})
         except urllib.error.HTTPError as e:

@@ -32,6 +32,8 @@ class FakeGitHub:
             state = "open" if "state=open" in path else None
             items = [i for i in self.issues if state is None or i["state"] == state]
             return copy.deepcopy(items) if "page=1" in path else []
+        if method == "GET" and path.startswith("labels?"):
+            return [{"name": n} for n in sorted(self.labels)] if "page=1" in path else []
         if method == "POST" and path == "labels":
             self.labels.add(body["name"])
             return {}
@@ -68,8 +70,10 @@ def test_opens_one_readable_issue_with_priority_then_only_updates():
                  "### Reproduce", "print('repro')", "biofuzz reproduce projects/monai spatial input.bin", "- Hits: 4"):
         assert text in body
 
+    gh.calls.clear()
     again = file_issues(_report("def456"), gh, run_url="https://ci/2", log=quiet)
     assert len(again["known"]) == 1 and len(gh.issues) == 1
+    assert ("POST", "labels") not in [(m, p) for m, p, _ in gh.calls]  # labels exist: none created again
     body = gh.issues[0]["body"]
     assert "Last seen: [run](https://ci/2)" in body and "First seen: [run](https://ci/1)" in body
     assert "- Hits: 8" in body
