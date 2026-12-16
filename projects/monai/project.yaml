@@ -5,6 +5,9 @@ repo: https://github.com/Project-MONAI/MONAI
 branch: dev
 packages: [monai]
 install:
+  # MONAI cannot be imported with PyTorch 2.16, which removed torch.jit.interface.
+  # Keep 2.15 until MONAI stops using it (monai/networks/nets/dints.py).
+  - pip install "torch<2.16" "torchvision<0.29" --index-url https://download.pytorch.org/whl/cpu
   - pip install "monai @ git+https://github.com/Project-MONAI/MONAI@{commit}" nibabel scipy scikit-learn scikit-image einops torchvision
 # Per-target settings: see projects/chemprop/project.yaml for the list.
 targets:
