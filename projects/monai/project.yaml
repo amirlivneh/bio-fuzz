@@ -8,7 +8,10 @@ install:
   # MONAI cannot be imported with PyTorch 2.16, which removed torch.jit.interface.
   # Keep 2.15 until MONAI stops using it (monai/networks/nets/dints.py).
   - pip install "torch<2.16" "torchvision<0.29" --index-url https://download.pytorch.org/whl/cpu
-  - pip install "monai @ git+https://github.com/Project-MONAI/MONAI@{commit}" nibabel scipy scikit-learn scikit-image einops torchvision
+  # MONAI's build imports MONAI. Pip's isolated build gets the newest PyTorch, so build without
+  # isolation, on the PyTorch above, with MONAI's build requirements (its pyproject.toml).
+  - pip install "setuptools>=78.1.1" wheel "versioneer[toml]" "more-itertools>=8.0" ninja packaging "numpy>=1.24,<3.0" backports.tarfile
+  - pip install --no-build-isolation "monai @ git+https://github.com/Project-MONAI/MONAI@{commit}" nibabel scipy scikit-learn scikit-image einops torchvision
 # Per-target settings: see projects/chemprop/project.yaml for the list.
 targets:
   network_zoo: {timeout: 60}  # builds and runs whole networks
