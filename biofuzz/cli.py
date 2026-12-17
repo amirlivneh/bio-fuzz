@@ -132,7 +132,8 @@ def cmd_verify_issues(a) -> int:
     project = load_project(a.project)
     api = _api(a)
     where = f"{project.name} commit {a.upstream_commit[:10] or '(unknown)'}" + (f" ([run]({a.run_url}))" if a.run_url else "")
-    for issue, data in issues.open_issue_inputs(api, project.name, a.target):
+    seen: dict[str, dict] = {}  # signature -> the oldest open issue that has it
+    for issue, data in sorted(issues.open_issue_inputs(api, project.name, a.target), key=lambda x: x[0]["number"]):
         target = issues._MARKER_RE.search(issue["body"]).group(1).split("|")[1]
         if target not in project.targets:
             continue
@@ -152,12 +153,22 @@ def cmd_verify_issues(a) -> int:
                                          else res.stdout)
                 except ValueError:
                     finding = None
+                if not finding:  # a hang stopped by the wall-clock watchdog prints stack samples instead
+                    pick = campaign.hang_pick(project, res.stderr)
+                    if pick:
+                        finding = {"kind": "hang", "signature": f"hang in {pick}"}
         except subprocess.TimeoutExpired:
             rc = -1
         os.unlink(fh.name)
         if finding:
             finding["target"] = target
             issues.resign(api, issue, project.name, finding, dry_run=a.dry_run)
+        sig = issues.issue_signature(issue)
+        if rc != 0 and sig in seen:  # two issues now name the same bug: keep the older one
+            issues.close_duplicate(api, issue, seen[sig], dry_run=a.dry_run)
+            print(f"#{issue['number']} {issue['title']}: duplicate of #{seen[sig]['number']}")
+            continue
+        seen.setdefault(sig, issue)
         state = issues.mark_reproduction(api, issue, rc != 0, where, dry_run=a.dry_run)
         print(f"#{issue['number']} {issue['title']}: {state}")
     return 0

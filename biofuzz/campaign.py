@@ -35,6 +35,7 @@ import threading
 import time
 from pathlib import Path
 
+from . import harness
 from .project import Project
 
 DONE_RE = re.compile(r"#(\d+)\s+(?:DONE|INITED|NEW|REDUCE|pulse)\s+cov: (\d+) ft: (\d+) corp: (\d+)/")
@@ -218,6 +219,33 @@ def _artifact_reported(log_text: str) -> bool:
     return "Test unit written to" in log_text
 
 
+def _pick_frame(project: Project, frames: list[tuple[str, str, str]]) -> str | None:
+    """The innermost frame of the project (or else of the harness) in frames, most recent first."""
+    for fname, line, func in frames:
+        norm = fname.replace("\\", "/")
+        if "/harnesses/" in norm and "/site-packages/" not in norm:
+            norm = "/" + norm.rsplit("/harnesses/", 1)[1]  # our harness dir is not the project's code
+        if any(f"/{p}/" in norm for p in project.packages):
+            rel = next(p + "/" + norm.rsplit(f"/{p}/", 1)[1] for p in project.packages if f"/{p}/" in norm)
+            return f"{rel}:{func}"
+    for fname, line, func in frames:
+        if "/harnesses/" in fname.replace("\\", "/"):
+            return f"harnesses/{fname.replace(chr(92), '/').rsplit('/harnesses/', 1)[1]}:{func}"
+    return None
+
+
+def hang_pick(project: Project, err: str) -> str | None:
+    """Where a replay that hung spends its time, from the frames its "Hang sample" stacks share."""
+    blocks = re.split(r"^Hang sample \d+ .*$", err, flags=re.M)[1:]
+    samples = [[(f, fn) for f, _, fn in reversed(FRAME_RE.findall(b))] for b in blocks]
+    if len(samples) < 2:
+        return None
+    pick = _pick_frame(project, [(f, "", fn) for f, fn in reversed(harness.stable_frames(samples))])
+    if pick is None or pick.startswith("harnesses/"):  # the samples share no frame of the project
+        pick = _pick_frame(project, [(f, "", fn) for f, fn in reversed(samples[-1])])
+    return pick
+
+
 def classify_artifact(project: Project, target: str, path: Path) -> dict:
     """Replay a libFuzzer crash/timeout/oom input and turn it into a finding record."""
     kind, priority = next((v for k, v in ARTIFACT_KINDS.items() if path.name.startswith(k)), ("native-crash", "mid"))
@@ -245,21 +273,7 @@ def classify_artifact(project: Project, target: str, path: Path) -> dict:
     if rec:  # the input raises a Python exception when replayed alone: an ordinary finding
         rec["note"] = f"libFuzzer reported this input as {kind}; replayed alone it raises a Python exception."
         return rec
-    frames = FRAME_RE.findall(err)  # faulthandler prints the most recent call first
-    pick = None
-    for fname, line, func in frames:
-        norm = fname.replace("\\", "/")
-        if "/harnesses/" in norm and "/site-packages/" not in norm:
-            norm = "/" + norm.rsplit("/harnesses/", 1)[1]  # our harness dir is not the project's code
-        if any(f"/{p}/" in norm for p in project.packages):
-            rel = next(p + "/" + norm.rsplit(f"/{p}/", 1)[1] for p in project.packages if f"/{p}/" in norm)
-            pick = f"{rel}:{func}"
-            break
-    if pick is None:
-        for fname, line, func in frames:
-            if "/harnesses/" in fname.replace("\\", "/"):
-                pick = f"harnesses/{fname.replace(chr(92), '/').rsplit('/harnesses/', 1)[1]}:{func}"
-                break
+    pick = hang_pick(project, err) or _pick_frame(project, FRAME_RE.findall(err))
     reproduced = rc != 0
     label = {"native-crash": "native crash", "hang": "hang", "out-of-memory": "out of memory"}[kind]
     sig = f"{label} in {pick}" if pick else f"{label}" + ("" if reproduced else " (did not reproduce alone)")

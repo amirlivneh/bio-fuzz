@@ -571,16 +571,44 @@ def resign(api: Api, issue: dict, project: str, finding: dict, dry_run: bool = F
         return False
     old = m.group(1)
     new = signature(project, finding)
-    if new == old or not new.startswith(old + ":"):
-        return False
     old_short, new_short = old.split("|", 2)[2], finding["signature"]
+    # A hang signature names where the time goes, which bio-fuzz now finds from several stack samples
+    # instead of one; so a hang may move to another frame of the same input, not only refine.
+    rehang = old_short.startswith("hang in ") and new_short.startswith("hang in ")
+    if new == old or not (new.startswith(old + ":") or rehang):
+        return False
     body = b.replace(m.group(0), f"<!-- {MARKER}: {new} -->", 1)
     body = body.replace(f"- Signature: `{old_short}`", f"- Signature: `{new_short}`", 1)
     log(f"#{issue['number']}: signature {old_short!r} -> {new_short!r}")
+    patch = {"body": body}
+    if rehang:  # the title names the function
+        patch["title"] = title(project, {**finding, "kind": "hang"})
+        issue["title"] = patch["title"]
     if not dry_run:
-        api("PATCH", f"issues/{issue['number']}", {"body": body})
+        api("PATCH", f"issues/{issue['number']}", patch)
     issue["body"] = body
     return True
+
+
+def issue_signature(issue: dict) -> str:
+    m = _MARKER_RE.search(issue.get("body") or "")
+    return m.group(1) if m else ""
+
+
+def close_duplicate(api: Api, issue: dict, original: dict, dry_run: bool = False, log=print) -> None:
+    """Close an issue whose signature an older open issue has, and take its marker away.
+
+    Without the marker, fuzzing never matches the closed copy, so later hits go to the original.
+    """
+    num, b = issue["number"], issue.get("body") or ""
+    body = _MARKER_RE.sub(lambda m: f"<!-- biofuzz-duplicate-of: #{original['number']} {m.group(1)} -->", b, count=1)
+    log(f"#{num} is a duplicate of #{original['number']}; closing")
+    if not dry_run:
+        api("POST", f"issues/{num}/comments", {"body": f"Duplicate of #{original['number']}. Both saved inputs spend their "
+                                               "time in the same place, so bio-fuzz now gives them one signature and "
+                                               "keeps tracking the bug there."})
+        api("PATCH", f"issues/{num}", {"state": "closed", "state_reason": "not_planned", "body": body})
+    issue["body"], issue["state"] = body, "closed"
 
 
 def token_from_env() -> str:

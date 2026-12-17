@@ -123,3 +123,11 @@ def test_minimize_returns_settings_to_defaults_and_shrinks(tmp_path, monkeypatch
 
     rec = json.loads(out.read_text())
     assert rec["signature"] == "wrong result: n" and rec["non_default"] == [] and rec["input_len"] <= 2
+
+
+def test_hang_signature_uses_the_frames_all_samples_share(monkeypatch):
+    monkeypatch.setattr(harness, "_PACKAGES", ["Bio"])
+    outer = [("/x/harnesses/fuzz_a.py", "test_one_input"), ("/s/Bio/pairwise2.py", "__call__"),
+             ("/s/Bio/pairwise2.py", "_recover_alignments")]
+    e = _raise(harness.Hang("slow", [outer + [("/s/Bio/pairwise2.py", "_find_gap_open")], outer]))
+    assert harness.classify(e)[1] == "hang in Bio/pairwise2.py:_recover_alignments"

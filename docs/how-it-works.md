@@ -53,6 +53,10 @@ the latest release is raised one step by the readiness pass below.
 * Hangs, out-of-memory and native crashes end the libFuzzer process. The runner replays the input
   to find where it hangs or crashes (Python stack via `faulthandler`), records it, removes it from
   the corpus so it cannot crash the next start, and restarts fuzzing for the time left.
+* A hang is named after the frames that ten stack samples, 0.1 s apart, all share. One sample
+  lands at a random point of the slow loop, which filed one bug under many names.
+* Every replay (this one, the open-issue check and `biofuzz reproduce`) uses half the time limit.
+  An input that runs close to the limit then fails the same way on a busy runner and a quiet one.
 * A finding that already has an open issue only updates that issue. Jobs fail only when a harness
   itself is broken, never because of findings.
 * A known bug that hides deeper code can be switched off in its harness (for example, chemprop's
@@ -77,7 +81,8 @@ closed as *completed* is reopened if the bug comes back; *not planned* stops tra
 fuzzing, every run also replays the saved input of each open issue at the new upstream commit, and
 labels issues whose input stopped failing `no-longer-reproduces` (with one comment). After three
 such runs in a row the issue is closed as fixed; one failing run resets the count. The same replay moves an issue to a finer signature when the signature format gains
-detail (e.g. the message class), so the bug is not filed twice. The priority label is set once, so a priority changed by hand is kept.
+detail (e.g. the message class) or a hang moves to a steadier frame, so the bug is not filed twice. When two open
+issues end up with one signature, the newer one is closed as a duplicate of the older one. The priority label is set once, so a priority changed by hand is kept.
 
 What is **not** filed: an out-of-memory or hang that does not reproduce when its input is replayed
 alone (counted in the job summary), an error that the project raises itself with a message

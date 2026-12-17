@@ -24,8 +24,10 @@ Modes (picked from the command line):
   there once per signature and fuzzing *keeps going*, so a known bug never stops a run.
 * ``--replay DIR...``: run every file once without Atheris (used under coverage.py).
 * ``--reproduce FILE``: run one input, print what it is and what went wrong, exit 1 if it fails.
-  With ``BIOFUZZ_HANG_SECONDS`` set, a Python stack is dumped and the process exits if the input
-  runs longer than that (used to tell where a hang is).
+  With ``BIOFUZZ_HANG_SECONDS`` set, the Python stack is sampled and the process exits if
+  the input runs longer than half of that (used to tell where a hang is). Replays use half of
+  every time limit, so an input that is slow but not quite over the limit while fuzzing still
+  counts as a hang when it is replayed on a quieter machine.
 * ``--finding FILE``: like ``--reproduce`` but print the finding as JSON.
 * ``--minimize FILE``: shrink a failing input while it keeps its signature, moving settings to
   their defaults first; write the smallest finding found to ``BIOFUZZ_MINIMIZE_OUT`` as JSON.
@@ -95,7 +97,37 @@ class Hang(Exception):
 
     Raised inside the running code by a CPU-time alarm, so the traceback ends where the time went.
     Unlike libFuzzer's own timeout, which ends the process, fuzzing continues after it.
+
+    ``samples`` holds the stack, outermost frame first, at each alarm. Where one alarm lands
+    inside a slow loop is chance, so the signature uses the part that all samples share.
     """
+
+    def __init__(self, message: str, samples: list | None = None):
+        super().__init__(message)
+        self.samples = samples or []
+
+
+HANG_SAMPLES = 10  # stack samples taken of a hang ...
+HANG_SAMPLE_SECONDS = 0.1  # ... this far apart
+
+
+def stable_frames(samples: Sequence[Sequence[tuple[str, str]]]) -> list[tuple[str, str]]:
+    """The (filename, function) frames, outermost first, that every stack sample shares.
+
+    A hang stopped by a timer stops at a random point of a slow loop, so its innermost frame
+    changes from run to run (issues 135 and 136 were one slow input stopped in two places). The
+    frames that every sample shares are the loop the time goes to, and they do not change. Ten
+    samples make it unlikely that all of them land in the same short call the loop makes.
+    """
+    if not samples:
+        return []
+    common = list(samples[0])
+    for s in samples[1:]:
+        n = 0
+        while n < min(len(common), len(s)) and tuple(common[n]) == tuple(s[n]):
+            n += 1
+        common = common[:n]
+    return common
 
 
 def check(cond: Any, summary: str, **kw) -> None:
@@ -487,10 +519,11 @@ def classify(exc: BaseException) -> tuple[str, str, str]:
     if isinstance(exc, WrongResult):
         return "wrong-result", f"wrong result: {exc.check}", exc.priority
     if isinstance(exc, Hang):
-        frames = traceback.extract_tb(exc.__traceback__)
-        target = [f for f in frames if _is_target_frame(f.filename)]
+        frames = [(f.filename, f.name) for f in traceback.extract_tb(exc.__traceback__)]
+        target = [f for f in stable_frames(exc.samples) if _is_target_frame(f[0])]
+        target = target or [f for f in frames if _is_target_frame(f[0])]
         f = (target or frames)[-1] if frames else None
-        return "hang", f"hang in {_rel(f.filename)}:{f.name}" if f else "hang", LOW
+        return "hang", f"hang in {_rel(f[0])}:{f[1]}" if f else "hang", LOW
     # Libraries often wrap the real error (MONAI: "RuntimeError: applying transform ..."); use the
     # innermost cause, which says what actually went wrong.
     seen = set()
@@ -651,10 +684,14 @@ def _wrap(test_one_input: Callable[[bytes], None], time_limit: float = 0) -> Cal
     import signal
 
     armed = [False]
+    samples: list = []
 
-    def alarm(*_):
-        if armed[0]:  # an alarm that was already on its way when the input finished is dropped
-            raise Hang(f"still running after {time_limit:g} s of CPU time")
+    def alarm(_signum, frame):
+        if not armed[0]:  # an alarm that was already on its way when the input finished is dropped
+            return
+        samples.append([(f.filename, f.name) for f in traceback.extract_stack(frame)])
+        if len(samples) >= HANG_SAMPLES:  # the earlier alarms only sample the stack; see Hang.samples
+            raise Hang(f"still running after {time_limit:g} s of CPU time", list(samples))
 
     # CPU time, on its own signal: libFuzzer's timeout uses the wall-clock alarm. The alarm repeats,
     # in case the project catches the first one inside its loop.
@@ -662,8 +699,9 @@ def _wrap(test_one_input: Callable[[bytes], None], time_limit: float = 0) -> Cal
 
     def limited(data: bytes) -> None:
         _CTX.reset()
+        samples.clear()
         armed[0] = True
-        signal.setitimer(signal.ITIMER_VIRTUAL, time_limit, 1.0)
+        signal.setitimer(signal.ITIMER_VIRTUAL, time_limit, HANG_SAMPLE_SECONDS)
         try:
             test_one_input(data)
         finally:
@@ -733,10 +771,40 @@ def _arg_after(flag: str) -> str:
     return sys.argv[i + 1]
 
 
+def _sample_hang(seconds: float) -> None:
+    """After ``seconds`` of wall-clock time, print samples of the main thread's stack and exit 1.
+
+    Each sample is printed in faulthandler's layout under a "Hang sample" line, so the campaign
+    can find the frames that both share (see :func:`stable_frames`). This needs the project to
+    release the GIL now and then, as Python code does; for a loop inside C code that holds it,
+    faulthandler's own dump a little later is the fallback.
+    """
+    import threading
+
+    main = threading.main_thread().ident
+
+    def watch() -> None:
+        time.sleep(seconds)
+        out = []
+        for n in range(1, HANG_SAMPLES + 1):
+            if n > 1:
+                time.sleep(HANG_SAMPLE_SECONDS)
+            frame = sys._current_frames().get(main)
+            stack = traceback.extract_stack(frame) if frame is not None else []
+            out.append(f"Hang sample {n} after {seconds:g} s (most recent call first):")
+            out.extend(f'  File "{f.filename}", line {f.lineno} in {f.name}' for f in reversed(stack))
+        sys.stderr.write("\n".join(out) + "\n")
+        sys.stderr.flush()
+        os._exit(1)
+
+    threading.Thread(target=watch, daemon=True).start()
+    faulthandler.dump_traceback_later(seconds + HANG_SAMPLES * HANG_SAMPLE_SECONDS + 10, exit=True)
+
+
 def _reproduce(test_one_input: Callable[[bytes], None], path: str, as_json: bool) -> None:
     hang = float(os.environ.get("BIOFUZZ_HANG_SECONDS", "0") or 0)
     if hang:
-        faulthandler.dump_traceback_later(hang, exit=True)
+        _sample_hang(hang / 2)  # half the limit: see the module docstring
     with open(path, "rb") as fh:
         data = fh.read()
     try:
@@ -988,7 +1056,9 @@ def run(test_one_input: Callable[[bytes], None], about: str | None = None, *, se
             _instrument_harness(test_one_input)
         except Exception:  # noqa: BLE001 - instrumentation is an optimization only
             pass
-    test_one_input = _wrap(test_one_input, time_limit)
+    replay = "--reproduce" in sys.argv or "--finding" in sys.argv
+    # A replay uses half the time limit, so a slow input does not pass or fail by machine load.
+    test_one_input = _wrap(test_one_input, time_limit / 2 if replay else time_limit)
     if "--reproduce" in sys.argv:
         _reproduce(test_one_input, _arg_after("--reproduce"), as_json=False)
         return

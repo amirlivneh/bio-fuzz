@@ -213,3 +213,19 @@ def test_an_issue_is_closed_after_its_input_passes_three_runs_in_a_row():
     assert gh.issues[0]["state"] == "closed" and gh.issues[0]["state_reason"] == "completed"
     done = file_issues(_report(), gh, log=quiet)  # fuzzing hits it again: reopened
     assert len(done["regressed"]) == 1 and gh.issues[0]["state"] == "open"
+
+
+def test_hang_moves_to_its_stable_frame_and_duplicates_close():
+    from biofuzz.issues import close_duplicate, existing_issues, issue_signature, resign
+
+    gh = FakeGitHub()
+    for func in ("_find_gap_open", "_recover_alignments"):
+        file_issues(_report(kind="hang", signature=f"hang in Bio/pairwise2.py:{func}", priority="low"), gh, log=quiet)
+    first, second = gh.issues
+    stable = _finding(kind="hang", signature="hang in Bio/pairwise2.py:_recover_alignments")
+    assert resign(gh, first, "monai", stable, log=quiet)
+    assert first["title"] == "[monai/spatial] `_recover_alignments` hangs on a small input"
+    assert issue_signature(first) == issue_signature(second)
+    close_duplicate(gh, second, first, log=quiet)
+    assert second["state"] == "closed" and second["state_reason"] == "not_planned"
+    assert existing_issues(gh)[issue_signature(first)]["number"] == first["number"]
