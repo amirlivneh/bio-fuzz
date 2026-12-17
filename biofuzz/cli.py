@@ -142,6 +142,7 @@ def cmd_verify_issues(a) -> int:
             fh.write(data)
         env = campaign._env(project, target, None)
         env["BIOFUZZ_HANG_SECONDS"] = str(unit)
+        env["BIOFUZZ_REPLAY_SCALE"] = "0.25"  # below the filing line (0.5), see harness.replay_scale
         finding = None
         try:
             res = subprocess.run([sys.executable, str(project.harness(target)), "--finding", fh.name], env=env,

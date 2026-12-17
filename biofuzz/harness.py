@@ -25,9 +25,8 @@ Modes (picked from the command line):
 * ``--replay DIR...``: run every file once without Atheris (used under coverage.py).
 * ``--reproduce FILE``: run one input, print what it is and what went wrong, exit 1 if it fails.
   With ``BIOFUZZ_HANG_SECONDS`` set, the Python stack is sampled and the process exits if
-  the input runs longer than half of that (used to tell where a hang is). Replays use half of
-  every time limit, so an input that is slow but not quite over the limit while fuzzing still
-  counts as a hang when it is replayed on a quieter machine.
+  the input runs longer than that, scaled by :func:`replay_scale` (used to tell where a hang is).
+  Replays scale every time limit the same way, see :func:`replay_scale`.
 * ``--finding FILE``: like ``--reproduce`` but print the finding as JSON.
 * ``--minimize FILE``: shrink a failing input while it keeps its signature, moving settings to
   their defaults first; write the smallest finding found to ``BIOFUZZ_MINIMIZE_OUT`` as JSON.
@@ -771,6 +770,17 @@ def _arg_after(flag: str) -> str:
     return sys.argv[i + 1]
 
 
+def replay_scale() -> float:
+    """The share of each time limit that a replay uses (``BIOFUZZ_REPLAY_SCALE``, default 0.5).
+
+    Fuzzing runs instrumented code on a busy machine; a replay runs plain code alone, often several
+    times faster. A hang found while fuzzing is filed only if a replay at half the limit still hangs.
+    The check of an open issue replays at a quarter of the limit, so an input near the filing line
+    keeps its issue open instead of closing and reopening it as the machine load changes.
+    """
+    return float(os.environ.get("BIOFUZZ_REPLAY_SCALE", "") or 0.5)
+
+
 def _sample_hang(seconds: float) -> None:
     """After ``seconds`` of wall-clock time, print samples of the main thread's stack and exit 1.
 
@@ -804,7 +814,7 @@ def _sample_hang(seconds: float) -> None:
 def _reproduce(test_one_input: Callable[[bytes], None], path: str, as_json: bool) -> None:
     hang = float(os.environ.get("BIOFUZZ_HANG_SECONDS", "0") or 0)
     if hang:
-        _sample_hang(hang / 2)  # half the limit: see the module docstring
+        _sample_hang(hang * replay_scale())  # see the module docstring
     with open(path, "rb") as fh:
         data = fh.read()
     try:
@@ -1057,8 +1067,8 @@ def run(test_one_input: Callable[[bytes], None], about: str | None = None, *, se
         except Exception:  # noqa: BLE001 - instrumentation is an optimization only
             pass
     replay = "--reproduce" in sys.argv or "--finding" in sys.argv
-    # A replay uses half the time limit, so a slow input does not pass or fail by machine load.
-    test_one_input = _wrap(test_one_input, time_limit / 2 if replay else time_limit)
+    # A replay uses part of the time limit, so a slow input does not pass or fail by machine load.
+    test_one_input = _wrap(test_one_input, time_limit * replay_scale() if replay else time_limit)
     if "--reproduce" in sys.argv:
         _reproduce(test_one_input, _arg_after("--reproduce"), as_json=False)
         return

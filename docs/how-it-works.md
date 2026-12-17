@@ -55,8 +55,9 @@ the latest release is raised one step by the readiness pass below.
   the corpus so it cannot crash the next start, and restarts fuzzing for the time left.
 * A hang is named after the frames that ten stack samples, 0.1 s apart, all share. One sample
   lands at a random point of the slow loop, which filed one bug under many names.
-* Every replay (this one, the open-issue check and `biofuzz reproduce`) uses half the time limit.
-  An input that runs close to the limit then fails the same way on a busy runner and a quiet one.
+* A hang is filed only if the input still hangs when replayed alone, without instrumentation, at
+  half the time limit. The open-issue check replays at a quarter of the limit. An input near the
+  line then keeps its issue open, instead of closing and reopening as the runner's load changes.
 * A finding that already has an open issue only updates that issue. Jobs fail only when a harness
   itself is broken, never because of findings.
 * A known bug that hides deeper code can be switched off in its harness (for example, chemprop's

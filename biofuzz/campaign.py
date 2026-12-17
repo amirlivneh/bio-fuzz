@@ -418,6 +418,43 @@ def _merge_worker_findings(findings: Path) -> None:
         shutil.rmtree(wdir, ignore_errors=True)
 
 
+def confirm_hangs(project: Project, target: str, findings: Path, run: dict) -> None:
+    """Keep a hang that the fuzzer's time limit caught only if a plain replay alone still hangs.
+
+    Fuzzing runs instrumented code on a busy machine, so a slow input can cross the limit there
+    and finish in a second alone. Such an input is counted as unreproduced, like libFuzzer's own
+    timeouts, instead of filed: the open-issue check, which replays the same way, would close it.
+    """
+    for path in sorted(findings.glob("finding-*.json")):
+        rec = json.loads(path.read_text())
+        if rec.get("kind") != "hang":
+            continue
+        unit = int(project.option(target, "timeout", 25))
+        env = _env(project, target, None)
+        env["BIOFUZZ_HANG_SECONDS"] = str(unit)
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "input.bin"
+            src.write_bytes(base64.b64decode(rec["input_b64"]))
+            try:
+                res = subprocess.run([sys.executable, str(project.harness(target)), "--finding", str(src)], env=env,
+                                     capture_output=True, text=True, errors="replace", timeout=unit * 3 + 60)
+                out, err, rc = res.stdout, res.stderr, res.returncode
+            except subprocess.TimeoutExpired:
+                continue  # it did not even end: keep it
+        again = None
+        if rc == 1 and "{" in out:
+            try:
+                again = json.loads(out[out.index("{"):])
+            except json.JSONDecodeError:
+                again = None
+        pick = hang_pick(project, err) if rc == 1 and not again else None
+        if again and again.get("kind") == "hang" or pick:
+            continue
+        run["unreproduced"]["hang"] = run["unreproduced"].get("hang", 0) + rec.get("hits", 1)
+        print(f"{rec['signature']}: the input passes when replayed alone; not a finding", flush=True)
+        path.unlink()
+
+
 def minimize_findings(project: Project, target: str, findings: Path, total_seconds: int = 600) -> None:
     """Shrink each finding's input (settings back to defaults first), keeping its signature."""
     per = int(project.option(target, "minimize_seconds", 45))
@@ -563,6 +600,7 @@ def run_target(project: Project, target: str, seconds: int, corpus_root: Path, o
             raise errors[0]
         wall = time.time() - t0
         _merge_worker_findings(findings)
+        confirm_hangs(project, target, findings, run)
         minimize(project, target, corpus, seeds)
         cov = measure_coverage(project, target, corpus, seeds, out) if coverage else {}
         minimize_findings(project, target, findings)
