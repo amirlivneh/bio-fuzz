@@ -546,12 +546,22 @@ def run_target(project: Project, target: str, seconds: int, corpus_root: Path, o
                         raise HarnessError(f"{project.name}/{target} did not start:\n{r['tail']}")
                     print(f"libFuzzer exited with {r['exit_code']} without an artifact; restarting", flush=True)
                     continue
+                if shared.stop.is_set():
+                    # The campaign stopped this process with SIGINT. Code that turns the interrupt
+                    # into an exit (Lightning calls sys.exit(1)) leaves a crash artifact that is
+                    # not a bug: issue 193 was filed and reopened from such artifacts.
+                    for a in artifacts:
+                        print(f"libFuzzer wrote {a.name} while the campaign stopped it; not a finding", flush=True)
+                        a.unlink()
+                    break
                 for a in artifacts:
                     handled.add(a.name)
                     rec = classify_artifact(project, target, a)
-                    if not rec.get("reproduced", True) and rec["kind"] in ("out-of-memory", "hang"):
-                        # Memory that builds up over millions of inputs, or a slow moment on a busy
-                        # machine: the input is not to blame, so this is a restart, not a finding.
+                    if not rec.get("reproduced", True):
+                        # Memory that builds up over millions of inputs, a slow moment on a busy
+                        # machine, or a native crash that the input alone does not cause: the input
+                        # is not to blame, so this is a restart, not a finding. Filed, it would close
+                        # and reopen, because the open-issue check replays the input alone.
                         with lock:
                             run["unreproduced"][rec["kind"]] = run["unreproduced"].get(rec["kind"], 0) + 1
                         print(f"libFuzzer reported {a.name} but the input passes alone "
