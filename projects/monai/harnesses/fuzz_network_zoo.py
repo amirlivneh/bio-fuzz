@@ -13,11 +13,14 @@ its own is skipped; an error on one of MONAI's own lines is a crash. For a netwo
 
 1. Outputs are finite for a finite input.
 2. In eval mode two forward passes give identical outputs.
-3. In eval mode a sample gives the same output alone as inside a batch.
+3. In eval mode a sample gives the same output alone as inside a batch. A float32 difference is
+   reported only if it survives in float64, because float32 rounding alone can exceed the
+   tolerance (instance normalization over a 2x2 map amplifies it).
 4. Loading the ``state_dict`` into a second network of the same configuration gives identical
    outputs.
 """
 
+import copy
 import warnings
 
 from biofuzz import harness
@@ -520,6 +523,26 @@ def tensors(out):
     return []
 
 
+def float32_rounding(net, name, inputs, pos, scale) -> bool:
+    """True if the network is batch invariant in float64, so a float32 difference is only rounding.
+
+    Deep networks amplify float32 rounding, and the rounding depends on the batch size, the
+    thread count and the CPU. Without this check the same input fails on one runner and passes
+    on another, so its issue keeps closing and reopening.
+    """
+    try:
+        wide = copy.deepcopy(net).double()
+        wide.biofuzz_classes = getattr(net, "biofuzz_classes", None)
+        cast = [t.double() if t is not None and t.is_floating_point() else t for t in inputs]
+        whole = tensors(call(wide, name, cast))
+        one = tensors(call(wide, name, [None if t is None else t[pos:pos + 1] for t in cast]))
+    except Exception:  # some layers have no float64 kernel: keep the float32 verdict
+        return False
+    return len(whole) == len(one) and all(
+        float((w[pos:pos + 1].double() - o.double()).abs().max()) <= 1e-7 * max(1.0, scale)
+        for w, o in zip(whole, one) if w.is_floating_point() and o.shape[:1] == (1,) and w.shape[1:] == o.shape[1:])
+
+
 _cache: dict = {}
 
 
@@ -594,6 +617,8 @@ def test_one_input(data: bytes) -> None:
                     continue
                 err = float((whole[pos:pos + 1].float() - one.float()).abs().max())
                 scale = float(whole.float().abs().max()) + 1e-6
+                if err > 1e-3 * max(1.0, scale) and float32_rounding(net, name, inputs, pos, scale):
+                    continue
                 harness.check(err <= 1e-3 * max(1.0, scale), f"{name} in eval mode predicts differently for a sample inside a batch than alone",
                               check="batch invariance (eval)", expected=one, got=whole[pos:pos + 1],
                               why="In eval mode each sample's prediction must not depend on the other samples in the batch.")
