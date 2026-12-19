@@ -12,8 +12,12 @@ install:
   # isolation, on the PyTorch above, with MONAI's build requirements (its pyproject.toml).
   - pip install "setuptools>=78.1.1" wheel "versioneer[toml]" "more-itertools>=8.0" ninja packaging "numpy>=1.24,<3.0" backports.tarfile
   - pip install --no-build-isolation "monai @ git+https://github.com/Project-MONAI/MONAI@{commit}" nibabel scipy scikit-learn scikit-image einops torchvision
+  # pytorch-ignite: the engines target (trainers, evaluators, handlers).
+  - pip install pytorch-ignite
 # Per-target settings: see projects/chemprop/project.yaml for the list.
 targets:
   network_zoo: {timeout: 90}  # builds and runs whole networks; a HoVerNet input takes about 30 s
   inferers: {timeout: 60}
+  detection_pipeline: {timeout: 90}  # one mode trains a ResNet-50 RetinaNet
+  engines: {timeout: 120}  # whole training runs with validation and checkpoints
 known_issues: []
