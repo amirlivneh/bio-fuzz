@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Fuzz every network architecture MONAI ships, with small random configurations.
 
-``networks`` checks six common networks in depth. This target goes wide: about fifty
+``networks`` checks six common networks in depth. This target goes wide: 56
 architectures (auto-encoders, classifiers, GAN parts, DenseNet, EfficientNet, ResNet, SENet,
 HighResNet, VNet, registration networks, SegResNet variants, UNet++, UNETR, SwinUNETR, ViT, masked
 auto-encoder, MedNeXt, ConvNeXt, Quicknat, VQ-VAE, AutoencoderKL, diffusion UNet, ControlNet,
-transformer decoder, patch discriminators, VoxelMorph, FlexibleUNet ...), each built from fuzzed
+transformer decoder, patch discriminators, VoxelMorph, FlexibleUNet, HoVerNet, DiNTS, SPADE networks,
+Restormer, NaViT, DAF3D, VISTA3D ...), each built from fuzzed
 settings (dimensions, channels, depth, normalization, activation, dropout, flags) with fixed random
 weights and run on a small input. A configuration that MONAI or PyTorch refuses with an error of
 its own is skipped; an error on one of MONAI's own lines is a crash. For a network that is built:
@@ -26,6 +27,8 @@ with harness.instrumented_imports("monai"):
     import torch
 
     from monai.networks import nets
+    from monai.networks.nets.restormer import Restormer
+    from monai.networks.nets.vista3d import vista3d132
 
 warnings.filterwarnings("ignore")
 torch.set_num_threads(1)
@@ -358,9 +361,64 @@ def b_spade_autoencoder(p, nd):
                 spade_intermediate_channels=8), [[cin, *size(nd, 8)], [2, *size(nd, 8)]]
 
 
-def b_hovernet(p, nd):
+def b_hovernet(p, nd):  # FAST mode takes 256 x 256 images only; a forward pass takes seconds
     return dict(mode="fast", in_channels=p.int(1, 3), np_out_channels=2, out_classes=p.pick([0, 3]), decoder_padding=p.bool(),
-                dropout_prob=0.0), [["cin", 256, 256]]
+                dropout_prob=0.0, act=p.pick(["relu", ("leakyrelu", {"negative_slope": 0.1})]), norm=p.pick(["batch", "instance"])), [["cin", 256, 256]]
+
+
+def b_dints(p, nd):
+    cin = p.int(1, 2)
+    down = p.bool()
+    act = p.pick(["RELU", ("leakyrelu", {"negative_slope": 0.1})])
+    norm = p.pick([("INSTANCE", {"affine": True}), "BATCH"])
+    space = dict(channel_mul=p.pick([0.25, 0.5]), num_blocks=p.int(1, 3), num_depths=p.int(2, 4), spatial_dims=nd, use_downsample=down,
+                 act_name=act, norm_name=norm)
+    return dict(dints_space=space, in_channels=cin, num_classes=p.int(1, 3), act_name=act, norm_name=norm, spatial_dims=nd,
+                use_downsample=down), [[cin, *size(nd, 32)]]
+
+
+def b_spade_net(p, nd):
+    cin = p.int(1, 2)
+    return dict(spatial_dims=nd, in_channels=cin, out_channels=p.int(1, 2), label_nc=2, input_shape=size(nd, 16), channels=[4, 8],
+                z_dim=p.pick([4, 8]), is_vae=p.bool(), spade_intermediate_channels=4, norm=p.pick(["INSTANCE", "BATCH"]),
+                kernel_size=p.pick([3, 5]), upsampling_mode=p.pick(["nearest", "bilinear" if nd == 2 else "trilinear"])), [[2, *size(nd, 16)], [cin, *size(nd, 16)]]
+
+
+def b_spade_diffusion(p, nd):
+    cin = p.int(1, 2)
+    cond = p.bool()
+    classes = p.pick([None, None, 3])
+    kw = dict(spatial_dims=nd, in_channels=cin, out_channels=cin, label_nc=2, num_res_blocks=p.pick([1, (1, 2)]), channels=(8, 8),
+              attention_levels=(p.bool(), True), norm_num_groups=p.pick([4, 8]), resblock_updown=p.bool(), num_head_channels=p.pick([4, 8, (4, 8)]),
+              with_conditioning=cond, transformer_num_layers=1, cross_attention_dim=6 if cond else None, num_class_embeds=classes,
+              upcast_attention=p.bool(), spade_intermediate_channels=p.pick([4, 8]), include_fc=p.bool(), use_combined_linear=p.bool())
+    shapes = [[cin, *size(nd, 8)], "timesteps", [2, *size(nd, 8)]] + ([[3, 6]] if cond else [None]) + (["classes"] if classes else [])
+    return kw, shapes
+
+
+def b_restormer(p, nd):
+    cin = p.int(1, 3)
+    return dict(spatial_dims=nd, in_channels=cin, out_channels=p.int(1, 3), dim=8, num_blocks=p.pick([(1, 1, 1, 1), (1, 2, 1, 2)]),
+                heads=p.pick([(1, 1, 1, 1), (1, 2, 4, 8)]), num_refinement_blocks=p.int(1, 2), ffn_expansion_factor=p.pick([1.0, 2.66]),
+                bias=p.bool(), layer_norm_use_bias=p.bool(), dual_pixel_task=False), [[cin, *size(nd, 16)]]
+
+
+def b_navit(p, nd):
+    cin = p.int(1, 2)
+    heads = p.pick([1, 2, 4])
+    return dict(image_size=16, patch_size=p.pick([4, 8]), num_classes=p.int(1, 3), hidden_size=16, mlp_dim=p.pick([16, 32]), num_layers=p.int(1, 2),
+                num_heads=heads, in_channels=cin, dim_head=p.pick([None, 4]), dropout_rate=0.0, emb_dropout_rate=0.0, spatial_dims=nd,
+                qkv_bias=p.bool()), [[cin, *size(nd, 16)]]
+
+
+def b_daf3d(p, nd):
+    cin = p.int(1, 2)
+    return dict(in_channels=cin, out_channels=p.int(1, 2)), [[cin, 16, 16, 16]]
+
+
+def b_vista3d(p, nd):
+    classes = p.pick([[1], [1, 3], [5, 140]])  # 140 is past the 132 supported classes: zero-shot
+    return dict(encoder_embed_dim=p.pick([8, 16]), in_channels=1, class_vector=classes), [[1, 32, 32, 32]]
 
 
 BUILDERS = {
@@ -378,8 +436,42 @@ BUILDERS = {
     "SPADEAutoencoderKL": b_spade_autoencoder,
 }
 NAMES = list(BUILDERS)
+# Added later. The first draw picks the network from one byte: values below 240 still pick
+# NAMES[byte % len(NAMES)] as before, so saved inputs (open issues, the corpus) replay unchanged,
+# and the 16 values from 240 pick these.
+LATER = {"HoVerNet": b_hovernet, "DiNTS": b_dints, "SPADENet": b_spade_net, "SPADEDiffusionModelUNet": b_spade_diffusion,
+         "Restormer": b_restormer, "NaViT": b_navit, "DAF3D": b_daf3d, "VISTA3D": b_vista3d}
+BUILDERS.update(LATER)
+LATER_NAMES = list(LATER)
+ONLY_3D = {"DAF3D", "VISTA3D"}
 ONLY_2D = {"Quicknat", "TorchVisionFCModel", "MILModel", "AHNet", "FlexibleUNet", "VNet"}  # the others also take 3-D input
-RANDOM_IN_EVAL = {"VarAutoEncoder", "VarFullyConnectedNet", "SegResNetVAE", "MaskedAutoEncoderViT", "SPADEAutoencoderKL", "AutoencoderKL"}  # sample noise in forward
+RANDOM_IN_EVAL = {"VarAutoEncoder", "VarFullyConnectedNet", "SegResNetVAE", "MaskedAutoEncoderViT", "SPADEAutoencoderKL", "AutoencoderKL",
+                  "SPADENet"}  # sample noise in forward
+NO_BATCH_AXIS = {"VISTA3D"}  # the first output axis is the prompted class, not the sample
+
+
+def pick_network(p):
+    b = p.int(0, 255)
+    return NAMES[b % len(NAMES)] if b < 240 else LATER_NAMES[(b - 240) % len(LATER_NAMES)]
+
+
+def construct(name, kw):
+    """Build the network; also return the call that builds it, for the issue's reproduction code."""
+    kw = dict(kw)
+    if name == "DiNTS":
+        space = kw.pop("dints_space")
+        text = f"nets.DiNTS(dints_space=nets.TopologyInstance({_args(space)}), {_args(kw)})"
+        return (lambda: nets.DiNTS(dints_space=nets.TopologyInstance(**space), **kw)), text
+    if name == "VISTA3D":
+        kw.pop("class_vector")
+        return (lambda: vista3d132(**kw)), f"vista3d132({_args(kw)})"
+    if name == "Restormer":
+        return (lambda: Restormer(**kw)), f"Restormer({_args(kw)})"
+    return (lambda: getattr(nets, name)(**kw)), f"nets.{name}({_args(kw)})"
+
+
+def _args(kw):
+    return ", ".join(f"{k}={v!r}" for k, v in kw.items())
 
 
 def make_inputs(shapes, batch, seed, kw):
@@ -407,6 +499,13 @@ def call(net, name, inputs):
     if name == "ControlNet":
         x, t, cond = inputs
         return net(x, timesteps=t, controlnet_cond=cond)
+    if name == "SPADEDiffusionModelUNet":
+        x, t, seg, ctx, *cls = inputs
+        return net(x, timesteps=t, seg=seg, context=ctx, class_labels=cls[0] if cls else None)
+    if name == "NaViT":  # one image per packed sequence
+        return net([[img] for img in inputs[0]])
+    if name == "VISTA3D":
+        return net(inputs[0], class_vector=torch.tensor([[c] for c in net.biofuzz_classes]))
     return net(*inputs)
 
 
@@ -426,29 +525,37 @@ _cache: dict = {}
 
 def test_one_input(data: bytes) -> None:
     p = harness.Params(data)
-    name = p.pick(NAMES)
+    name = pick_network(p)
     nd = 2 if name in ONLY_2D else p.pick([2, 3])
+    nd = 3 if name in ONLY_3D else nd
     harness.feature("net", name, nd)
     kw, shapes = BUILDERS[name](p, nd)
     batch = p.int(2, 3)
+    if name == "HoVerNet":  # seconds per image: keep the input within the time limit
+        batch = 2
     pos = p.int(0, batch - 1)
     seed = p.int(0, 1000)
     data_seed = p.int(0, 2**31 - 1)
     cells = sum(int(np.prod([d for d in s if isinstance(d, int)])) for s in shapes if isinstance(s, list))
     if cells > 70000:
         return
-    call_text = f"nets.{name}(" + ", ".join(f"{k}={v!r}" for k, v in kw.items()) + ")"
+    build, call_text = construct(name, kw)
     harness.note("network", call_text)
     harness.note("input", f"batch {batch}, shapes {shapes}, standard normal (seed {data_seed}); sample {pos} also run alone")
+    if name == "VISTA3D":
+        harness.note("prompt", f"class_vector {[[c] for c in kw['class_vector']]}")
     harness.code(f"torch.manual_seed({seed})", f"net = {call_text}.eval()", f"# inputs: batch {batch} of shapes {shapes}, np.random.default_rng({data_seed}).normal",
-                 imports=["import numpy as np", "import torch", "from monai.networks import nets"])
+                 imports=["import numpy as np", "import torch", "from monai.networks import nets"]
+                 + (["from monai.networks.nets.restormer import Restormer"] if name == "Restormer" else [])
+                 + (["from monai.networks.nets.vista3d import vista3d132"] if name == "VISTA3D" else []))
     key = (name, repr(sorted(kw.items(), key=lambda kv: kv[0])), seed)
     with harness.rejects(strict=True) as built:  # a combination of settings the constructor or PyTorch refuses
         if key not in _cache:
             if len(_cache) > 24:
                 _cache.clear()
             torch.manual_seed(seed)
-            net = getattr(nets, name)(**kw)
+            net = build()
+            net.biofuzz_classes = kw.get("class_vector")
             with torch.no_grad():
                 for m in net.modules():
                     if isinstance(m, (torch.nn.BatchNorm1d, torch.nn.BatchNorm2d, torch.nn.BatchNorm3d)):
@@ -471,7 +578,15 @@ def test_one_input(data: bytes) -> None:
         harness.check(len(again) == len(out) and all(torch.equal(a, b) for a, b in zip(out, again)),
                       f"{name} in eval mode gives different outputs for two identical forward passes", check="determinism",
                       expected=out[0], got=again[0], why="Inference should be reproducible.")
-        if name != "MILModel":
+        if name == "NaViT":
+            # Patch n' Pack: images packed into one sequence are kept apart by the attention mask,
+            # so packing must not change any image's prediction.
+            packed = net([list(inputs[0])])
+            harness.check(torch.allclose(packed.float(), out[0].float(), atol=1e-4, rtol=1e-3),
+                          "NaViT predicts differently for images packed into one sequence than for the same images apart",
+                          check="packing invariance", expected=out[0], got=packed,
+                          why="Packing is an efficiency device; the attention mask must keep each image's prediction independent of its neighbours.")
+        if name not in ("MILModel", *NO_BATCH_AXIS):
             with harness.rejects(strict=True) as alone:  # instance normalization refuses a single sample with one voxel
                 solo = tensors(call(net, name, [None if t is None else t[pos:pos + 1] for t in inputs]))
             for whole, one in zip(out, solo if alone.ok else []):
@@ -483,7 +598,8 @@ def test_one_input(data: bytes) -> None:
                               check="batch invariance (eval)", expected=one, got=whole[pos:pos + 1],
                               why="In eval mode each sample's prediction must not depend on the other samples in the batch.")
         torch.manual_seed(seed + 1)
-        fresh = getattr(nets, name)(**kw)
+        fresh = build()
+        fresh.biofuzz_classes = kw.get("class_vector")
         fresh.load_state_dict(net.state_dict())
         fresh.eval()
         rel = tensors(call(fresh, name, inputs))
@@ -495,8 +611,9 @@ def test_one_input(data: bytes) -> None:
 def seeds():
     """One seed per architecture and dimension, so every network is built from the first second."""
     # integers are drawn from the end of the input: the last byte picks the network, the one before it the dimension
-    return [bytes(40) + bytes([d, i]) for i in range(len(NAMES)) for d in (0, 1)] + \
-           [bytes([(7 * i + 3 * j) % 256 for j in range(48)]) + bytes([d, i]) for i in range(len(NAMES)) for d in (0, 1)]
+    picks = list(range(len(NAMES))) + [240 + i for i in range(len(LATER_NAMES))]
+    return [bytes(40) + bytes([d, i]) for i in picks for d in (0, 1)] + \
+           [bytes([(7 * i + 3 * j) % 256 for j in range(48)]) + bytes([d, i]) for i in picks for d in (0, 1)]
 
 
 if __name__ == "__main__":
