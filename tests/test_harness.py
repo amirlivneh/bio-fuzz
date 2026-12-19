@@ -131,3 +131,24 @@ def test_hang_signature_uses_the_frames_all_samples_share(monkeypatch):
              ("/s/Bio/pairwise2.py", "_recover_alignments")]
     e = _raise(harness.Hang("slow", [outer + [("/s/Bio/pairwise2.py", "_find_gap_open")], outer]))
     assert harness.classify(e)[1] == "hang in Bio/pairwise2.py:_recover_alignments"
+
+
+def test_replay_stops_at_the_memory_limit(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    script = tmp_path / "grow.py"
+    script.write_text("from biofuzz import harness\n"
+                      "def test_one_input(data):\n"
+                      "    chunks = []\n"
+                      "    while True:\n"
+                      "        chunks.append(bytearray(1 << 24))\n"
+                      "harness.run(test_one_input)\n")
+    src = tmp_path / "in.bin"
+    src.write_bytes(b"x")
+    env = dict(os.environ, BIOFUZZ_RSS_LIMIT_MB="300")
+    res = subprocess.run([sys.executable, str(script), "--finding", str(src)], env=env,
+                         capture_output=True, text=True, timeout=120)
+    assert res.returncode == harness.OOM_EXIT
+    assert "Out of memory" in res.stderr and "in test_one_input" in res.stderr

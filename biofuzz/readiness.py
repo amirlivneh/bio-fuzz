@@ -26,7 +26,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import campaign, issues
+from . import campaign, harness, issues
 from .project import Project
 
 _VERSION_RE = re.compile(r"^v?(\d+)\.(\d+)(?:\.(\d+))?$")
@@ -105,6 +105,8 @@ def replay(python: Path, project: Project, target: str, data: bytes) -> dict:
             return {"status": "fails", "finding": json.loads(out[out.rindex("\n{\n") + 1:] if "\n{\n" in out else out)}
         except ValueError:
             pass
+    if res.returncode == harness.OOM_EXIT:
+        return {"status": "fails", "finding": {"signature": "out of memory", "kind": "out-of-memory"}}
     if res.returncode < 0 or res.returncode > 1 and "Traceback" not in res.stderr:
         return {"status": "fails", "finding": {"signature": "native crash", "kind": "native-crash"}}
     # the harness itself does not run against this version (an API it uses does not exist there)

@@ -69,6 +69,7 @@ def _dir_stats(d: Path) -> tuple[int, int]:
 
 def _env(project: Project, target: str, findings: Path | None) -> dict:
     env = dict(os.environ, BIOFUZZ_PACKAGES=",".join(project.packages), BIOFUZZ_TARGET=target)
+    env["BIOFUZZ_RSS_LIMIT_MB"] = str(project.option(target, "rss_limit_mb", 4096))  # bounds replays (harness)
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(project.harness_dir), env.get("PYTHONPATH", "")]))
     if findings is not None:
         env["BIOFUZZ_FINDINGS_DIR"] = str(findings)
@@ -556,7 +557,7 @@ def confirm_findings(project: Project, target: str, findings: Path, run: dict) -
                 again = None
         if kind == "hang":
             pick = hang_pick(project, err) if rc == 1 and not again else None
-            if again and again.get("kind") == "hang" or pick:
+            if again and again.get("kind") == "hang" or pick or rc == harness.OOM_EXIT:
                 continue
         elif again and again.get("signature") == rec["signature"]:
             continue

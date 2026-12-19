@@ -27,6 +27,8 @@ Modes (picked from the command line):
   With ``BIOFUZZ_HANG_SECONDS`` set, the Python stack is sampled and the process exits if
   the input runs longer than that, scaled by :func:`replay_scale` (used to tell where a hang is).
   Replays scale every time limit the same way, see :func:`replay_scale`.
+  With ``BIOFUZZ_RSS_LIMIT_MB`` set, the process prints the Python stack and exits with
+  :data:`OOM_EXIT` once its memory use passes that many megabytes (see :func:`_watch_memory`).
 * ``--finding FILE``: like ``--reproduce`` but print the finding as JSON.
 * ``--minimize FILE``: shrink a failing input while it keeps its signature, moving settings to
   their defaults first; write the smallest finding found to ``BIOFUZZ_MINIMIZE_OUT`` as JSON.
@@ -811,10 +813,49 @@ def _sample_hang(seconds: float) -> None:
     faulthandler.dump_traceback_later(seconds + HANG_SAMPLES * HANG_SAMPLE_SECONDS + 10, exit=True)
 
 
+OOM_EXIT = 3  # exit code of a replay stopped by the memory watchdog
+
+
+def _rss_mb() -> float:
+    with open("/proc/self/statm") as fh:
+        return int(fh.read().split()[1]) * os.sysconf("SC_PAGE_SIZE") / (1024 * 1024)
+
+
+def _watch_memory(limit_mb: float) -> None:
+    """Print the main thread's stack and exit with :data:`OOM_EXIT` once memory use passes ``limit_mb``.
+
+    libFuzzer's ``-rss_limit_mb`` bounds memory only while fuzzing. A replay has no such bound, so
+    one input could take all of a runner's memory, and GitHub then loses the runner and fails the
+    job. The stack is printed in faulthandler's layout, without the word "Traceback", so callers
+    read the exit as a native failure and can pick the frame from it.
+    """
+    import threading
+
+    if not os.path.exists("/proc/self/statm"):
+        return
+    main = threading.main_thread().ident
+
+    def watch() -> None:
+        while _rss_mb() <= limit_mb:
+            time.sleep(0.05)
+        frame = sys._current_frames().get(main)
+        stack = traceback.extract_stack(frame) if frame is not None else []
+        out = [f"Out of memory: more than {limit_mb:g} MB (most recent call first):"]
+        out.extend(f'  File "{f.filename}", line {f.lineno} in {f.name}' for f in reversed(stack))
+        sys.stderr.write("\n".join(out) + "\n")
+        sys.stderr.flush()
+        os._exit(OOM_EXIT)
+
+    threading.Thread(target=watch, daemon=True).start()
+
+
 def _reproduce(test_one_input: Callable[[bytes], None], path: str, as_json: bool) -> None:
     hang = float(os.environ.get("BIOFUZZ_HANG_SECONDS", "0") or 0)
     if hang:
         _sample_hang(hang * replay_scale())  # see the module docstring
+    rss = float(os.environ.get("BIOFUZZ_RSS_LIMIT_MB", "0") or 0)
+    if rss:
+        _watch_memory(rss)
     with open(path, "rb") as fh:
         data = fh.read()
     try:
