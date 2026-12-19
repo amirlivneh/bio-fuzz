@@ -90,8 +90,9 @@ such runs in a row the issue is closed as fixed; one failing run resets the coun
 detail (e.g. the message class) or a hang moves to a steadier frame, so the bug is not filed twice. When two open
 issues end up with one signature, the newer one is closed as a duplicate of the older one. The priority label is set once, so a priority changed by hand is kept.
 
-What is **not** filed: an out-of-memory, hang or native crash that does not reproduce when its input
-is replayed alone (counted in the job summary), an artifact libFuzzer writes while the campaign stops it, an error that the project raises itself with a message
+What is **not** filed: a finding of any kind that does not reproduce when its input is replayed
+alone (counted in the job summary; a wrong result or crash that needs earlier inputs comes from state
+that the project keeps between calls, which a harness should reset and check on its own), an artifact libFuzzer writes while the campaign stops it, an error that the project raises itself with a message
 (it most likely rejects the input on purpose; listed in the job log), and a crash with no frame of the project on the stack (a
 problem in the harness, also listed in the summary).
 

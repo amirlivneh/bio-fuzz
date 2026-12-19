@@ -115,6 +115,7 @@ def test_one_input(data: bytes) -> None:
     if got is None:
         return
     (kind, fmt), opt, body = got
+    filefuzz.forget_parser_state()
     harness.feature("format", kind, fmt)
     harness.note("reader", f"Bio.{kind}.parse(..., {fmt!r})")
     harness.note("file", body[:300])

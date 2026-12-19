@@ -39,8 +39,8 @@ problem, why it matters, the input in readable form, a standalone reproducer, an
 An **Upstream status** block says which releases are affected, whether it is a regression, and
 links related upstream issues.
 
-Not filed: errors a project most likely raises on purpose, out-of-memory reports that do not
-reproduce alone, and crashes in the harness itself.
+Not filed: errors a project most likely raises on purpose, findings that do not reproduce when
+their input is replayed alone, and crashes in the harness itself.
 
 ## Running locally
 

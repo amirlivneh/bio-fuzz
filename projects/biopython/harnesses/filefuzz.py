@@ -28,6 +28,35 @@ def text(body: bytes) -> str:
     return body.decode("latin-1")
 
 
+def forget_parser_state():
+    """Undo what Biopython's parsers keep between files, so that each input gives the same result alone.
+
+    ``Bio.AlignIO.MauveIO.MauveIterator`` keeps the ids of every Mauve file it reads in one list
+    that all its instances share (a class attribute, ``_ids``). A later Mauve file then gives its
+    records in the order and with the names of the earlier files. While fuzzing, that made the
+    result of an input depend on the inputs before it: issue 95 was filed from such a run and
+    closed and reopened, because its input alone passes. :func:`check_parser_state` reports the
+    kept ids as a finding of its own.
+    """
+    from Bio.AlignIO.MauveIO import MauveIterator
+
+    MauveIterator._ids.clear()
+
+
+def check_parser_state():
+    """Fail if reading the files of this input left state that changes how later files are read."""
+    from Bio.AlignIO.MauveIO import MauveIterator
+
+    kept = list(MauveIterator._ids)
+    if kept:
+        harness.code("from Bio.AlignIO.MauveIO import MauveIterator",
+                     "print(MauveIterator._ids)  # ids kept for the next Mauve file read by this program")
+    harness.check(not kept, "Reading a Mauve file changes how later Mauve files are read", check="no ids kept after reading Mauve",
+                  expected=[], got=kept[:6],
+                  why="A program that reads two Mauve files gets the records of the second one in the order, and with the "
+                      "numbers, of the first one. Its sequences are then matched to the wrong genomes, or it is refused.")
+
+
 def open_both(parse, body: bytes):
     """Call ``parse(handle)`` with a text handle, or a binary one when the format wants bytes."""
     from Bio import StreamModeError

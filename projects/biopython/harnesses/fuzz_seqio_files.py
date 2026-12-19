@@ -7,6 +7,7 @@ may be refused; a file that is accepted must give records that work:
 
 1. A slice or a reverse complement of a record has the right length.
 2. A record written in another format and read back has the same letters.
+3. Reading the files leaves no state that changes how later files are read.
 
 Slicing, reverse complement, translation, feature extraction, ``SeqIO.index`` and ``SeqIO.to_dict``
 also run on every accepted file, for hangs and crashes of the interpreter.
@@ -89,6 +90,7 @@ def test_one_input(data: bytes) -> None:
     if got is None:
         return
     fmt, opt, body = got
+    filefuzz.forget_parser_state()
     harness.feature("format", fmt)
     harness.note("format", fmt)
     harness.note("file", body[:300])
@@ -140,6 +142,7 @@ def test_one_input(data: bytes) -> None:
                             idx[key], idx.get_raw(key)
                     finally:
                         idx.close()
+    filefuzz.check_parser_state()
 
 
 def accepts(fmt, body):

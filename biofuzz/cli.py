@@ -191,7 +191,7 @@ def cmd_summary(a) -> int:
             s = t["stats"]
             how = f"{s.get('wall_seconds', 0) / 60:.0f} min x {s.get('workers', 1)}" + (
                 ", stopped: no new coverage" if s.get("stopped_on_plateau") else "")
-            noise = ", ".join(f"{n} {k} restarts" for k, n in (s.get("unreproduced") or {}).items())
+            noise = ", ".join(f"{n} {k} (passes alone)" for k, n in (s.get("unreproduced") or {}).items())
             rows.append(f"| {report['project']} | {t['target']} | {s.get('execs', 0):,} | {how} | {s.get('corpus_files', 0)} | "
                         f"{s.get('reach_pct', 0):.1f}% ({s.get('lines_fuzzed', 0)}/{s.get('lines_reachable', 0)}) | "
                         f"{s.get('line_pct', 0):.1f}% | {len(t['findings'])} | {noise} |")

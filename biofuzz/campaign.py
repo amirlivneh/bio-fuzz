@@ -523,16 +523,18 @@ def _merge_worker_findings(findings: Path) -> None:
         shutil.rmtree(wdir, ignore_errors=True)
 
 
-def confirm_hangs(project: Project, target: str, findings: Path, run: dict) -> None:
-    """Keep a hang that the fuzzer's time limit caught only if a plain replay alone still hangs.
+def confirm_findings(project: Project, target: str, findings: Path, run: dict) -> None:
+    """Keep a finding only if a plain replay of its input alone fails the same way.
 
-    Fuzzing runs instrumented code on a busy machine, so a slow input can cross the limit there
-    and finish in a second alone. Such an input is counted as unreproduced, like libFuzzer's own
-    timeouts, instead of filed: the open-issue check, which replays the same way, would close it.
+    A hang can cross the time limit on a busy machine and finish in a second alone. A wrong result
+    or a crash can depend on state that earlier inputs left in the same process: issue 95 came from
+    ids that one Mauve file left for the next. Such an input is counted as unreproduced instead of
+    filed, because the open-issue check, which replays it alone, would close and reopen its issue.
     """
     for path in sorted(findings.glob("finding-*.json")):
         rec = json.loads(path.read_text())
-        if rec.get("kind") != "hang":
+        kind = rec.get("kind")
+        if kind not in ("hang", "wrong-result", "crash"):
             continue
         unit = int(project.option(target, "timeout", 25))
         env = _env(project, target, None)
@@ -552,10 +554,13 @@ def confirm_hangs(project: Project, target: str, findings: Path, run: dict) -> N
                 again = json.loads(out[out.index("{"):])
             except json.JSONDecodeError:
                 again = None
-        pick = hang_pick(project, err) if rc == 1 and not again else None
-        if again and again.get("kind") == "hang" or pick:
+        if kind == "hang":
+            pick = hang_pick(project, err) if rc == 1 and not again else None
+            if again and again.get("kind") == "hang" or pick:
+                continue
+        elif again and again.get("signature") == rec["signature"]:
             continue
-        run["unreproduced"]["hang"] = run["unreproduced"].get("hang", 0) + rec.get("hits", 1)
+        run["unreproduced"][kind] = run["unreproduced"].get(kind, 0) + rec.get("hits", 1)
         print(f"{rec['signature']}: the input passes when replayed alone; not a finding", flush=True)
         path.unlink()
 
@@ -715,7 +720,7 @@ def run_target(project: Project, target: str, seconds: int, corpus_root: Path, o
             raise errors[0]
         wall = time.time() - t0
         _merge_worker_findings(findings)
-        confirm_hangs(project, target, findings, run)
+        confirm_findings(project, target, findings, run)
         minimize(project, target, corpus, seeds)
         cov = measure_coverage(project, target, corpus, seeds, out) if coverage else {}
         minimize_findings(project, target, findings)
