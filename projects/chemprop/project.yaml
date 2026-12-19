@@ -15,7 +15,8 @@ install:
 # Per-target settings: libFuzzer timeout (s, default 25), rss_limit_mb (4096), max_len (4096),
 # max_seconds (cap on fuzzing time per run), plateau_seconds (stop after this long without new
 # coverage; default 1800, 0 = never), workers (libFuzzer processes; default one per CPU), dict (a
-# file in dicts/), minimize_seconds (per finding, default 45), regression (false = leave the target
+# file in dicts/), minimize_seconds (per finding, default 45),
+# merge_seconds and coverage_seconds (caps on the corpus merge and each coverage replay, default 3000), regression (false = leave the target
 # out of the release-vs-development comparison).
 targets:
   molgraph: {dict: smiles}

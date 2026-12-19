@@ -22,6 +22,11 @@ the latest release is raised one step by the readiness pass below.
 
 * Each job runs one libFuzzer worker per CPU on a shared corpus (`--workers`, or `workers:` per
   target) and stops early once no input has reached new code for 30 minutes (`plateau_seconds:`).
+* A process that uses no CPU for 5 minutes (or 4 libFuzzer timeouts, if longer) is deadlocked
+  (a C extension that corrupts the heap can freeze libFuzzer's crash handler) and is killed, so
+  the worker restarts or the corpus merge goes on after that input. The corpus merge and each
+  coverage replay also stop after 50 minutes (`merge_seconds:`, `coverage_seconds:`), so the job
+  always gets to write its statistics.
 * The harness's own branches are instrumented too, and `harness.feature(...)` and
   `harness.profile(name, values)` turn decisions that coverage cannot see (which memory layout,
   whether a value was NaN, zero, tiny or huge) into coverage, so libFuzzer keeps such inputs.

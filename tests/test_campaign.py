@@ -32,3 +32,21 @@ def test_every_harness_is_executable():
 
     harnesses = sorted((ROOT / "projects").glob("*/harnesses/fuzz_*.py"))
     assert harnesses and all(os.access(h, os.X_OK) and h.read_text().startswith("#!/usr/bin/env python3") for h in harnesses)
+
+
+def test_bounded_run_kills_a_deadlocked_child_and_stops_at_its_limit():
+    import sys
+    import time
+
+    # A parent that waits for a child that sleeps (uses no CPU), like libFuzzer's merge waiting
+    # for a harness process deadlocked in its crash handler.
+    sleeper = [sys.executable, "-c", "import subprocess, sys; "
+               "sys.exit(subprocess.call([sys.executable, '-c', 'import time; time.sleep(600)']))"]
+    t0 = time.time()
+    res = campaign._run_bounded(sleeper, {}, seconds=120, idle_seconds=6)
+    assert res.returncode != 0 and time.time() - t0 < 60  # the child was killed long before the limit
+
+    t0 = time.time()
+    busy = [sys.executable, "-c", "while True: pass"]
+    res = campaign._run_bounded(busy, {}, seconds=8, idle_seconds=300)
+    assert res.returncode == -9 and time.time() - t0 < 30

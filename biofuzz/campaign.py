@@ -48,6 +48,10 @@ MAX_RESTARTS = 100
 # then frees its runner in minutes instead of hours). Per target: ``plateau_seconds`` (0 = never).
 PLATEAU_SECONDS = 1800
 MIN_SECONDS = 600
+# Caps on the steps after fuzzing, so a stuck step cannot run into the job's time limit and lose
+# the run's statistics and coverage. Per target: ``merge_seconds``, ``coverage_seconds``.
+MERGE_SECONDS = 3000
+COVERAGE_SECONDS = 3000
 
 
 class HarnessError(RuntimeError):
@@ -144,6 +148,105 @@ def _libfuzzer_flags(project: Project, target: str, workers: int = 1) -> list[st
     return flags
 
 
+def _children(pid: int) -> list[int]:
+    try:
+        tasks = os.listdir(f"/proc/{pid}/task")
+    except OSError:
+        return []
+    kids: list[int] = []
+    for tid in tasks:
+        try:
+            with open(f"/proc/{pid}/task/{tid}/children") as fh:
+                kids += [int(k) for k in fh.read().split()]
+        except OSError:
+            pass
+    return kids
+
+
+def _cpu_ticks(pid: int) -> int | None:
+    try:
+        with open(f"/proc/{pid}/stat") as fh:
+            fields = fh.read().rsplit(")", 1)[1].split()
+    except (OSError, IndexError):
+        return None
+    return int(fields[11]) + int(fields[12])  # utime + stime
+
+
+def _kill_when_idle(proc: subprocess.Popen, idle_seconds: float) -> threading.Event:
+    """Kill any process in ``proc``'s tree that has no children and uses no CPU for ``idle_seconds``.
+
+    A heap corruption in a C extension can make glibc abort inside ``free``; libFuzzer's crash
+    handler then calls ``malloc`` and waits forever for the lock that the aborted ``free`` holds.
+    The process sleeps without end and without output, and a corpus merge that waits for it ran
+    until GitHub cancelled the job (biopython align_files and motifs, December 2026). A harness
+    process always uses CPU while it works, so one that uses none for this long is deadlocked.
+    Killing it lets a merge resume after the input, and a fuzzing worker restart. Returns an event
+    that stops the watch; the watch also stops when ``proc`` exits.
+    """
+    stop = threading.Event()
+    if not os.path.isdir("/proc"):
+        return stop
+    seen: dict[int, tuple[int, float]] = {}
+
+    def watch() -> None:
+        while not stop.wait(5) and proc.poll() is None:
+            now = time.time()
+            tree, todo = [], [proc.pid]
+            while todo:
+                pid = todo.pop()
+                kids = _children(pid)
+                tree.append((pid, not kids))
+                todo += kids
+            for pid, leaf in tree:
+                ticks = _cpu_ticks(pid)
+                if ticks is None:
+                    continue
+                last = seen.get(pid)
+                if last is None or last[0] != ticks or not leaf:
+                    seen[pid] = (ticks, now)
+                elif now - last[1] >= idle_seconds:
+                    print(f"process {pid} used no CPU for {int(now - last[1])}s (deadlocked): killing it", flush=True)
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except OSError:
+                        pass
+                    seen.pop(pid, None)
+
+    threading.Thread(target=watch, daemon=True).start()
+    return stop
+
+
+def _idle_limit(project: Project, target: str) -> float:
+    return max(300.0, 4.0 * float(project.option(target, "timeout", 25)))
+
+
+def _run_bounded(cmd: list[str], env: dict, seconds: float, idle_seconds: float) -> subprocess.CompletedProcess:
+    """Run ``cmd`` like ``subprocess.run(capture_output=True, text=True)``, but never for longer than
+    ``seconds``: then its whole process group is killed and the return code is -9. Deadlocked
+    processes in its tree are killed after ``idle_seconds`` (see :func:`_kill_when_idle`)."""
+    with tempfile.TemporaryFile("w+", errors="replace") as out, tempfile.TemporaryFile("w+", errors="replace") as err:
+        proc = subprocess.Popen(cmd, env=env, stdout=out, stderr=err, text=True, start_new_session=True)
+        idle = _kill_when_idle(proc, idle_seconds)
+        try:
+            rc = proc.wait(timeout=seconds)
+        except subprocess.TimeoutExpired:
+            print(f"{Path(cmd[1]).name if len(cmd) > 1 else cmd[0]} ran for {int(seconds)}s: stopping it", flush=True)
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            rc = proc.wait()
+        finally:
+            idle.set()
+        try:  # children that outlive the process (libFuzzer's merge runs the harness through sh)
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        out.seek(0)
+        err.seek(0)
+        return subprocess.CompletedProcess(cmd, rc, out.read(), err.read())
+
+
 class _Shared:
     """State the workers of one campaign share: when coverage last grew, and the stop request."""
 
@@ -185,6 +288,7 @@ def _fuzz_once(project, target, corpus, seeds, findings, seconds, log, workers=1
         killer = threading.Timer(seconds + 4 * unit + 180, proc.kill)
         killer.daemon = True
         killer.start()
+        idle = _kill_when_idle(proc, _idle_limit(project, target))
         assert proc.stdout is not None
         for line in proc.stdout:
             fh.write(line)
@@ -195,6 +299,7 @@ def _fuzz_once(project, target, corpus, seeds, findings, seconds, log, workers=1
                 sys.stdout.write(line)
         rc = proc.wait()
         killer.cancel()
+        idle.set()
         if shared is not None:
             with shared.lock:
                 shared.procs.discard(proc)
@@ -327,8 +432,8 @@ def minimize(project: Project, target: str, corpus: Path, seeds: Path) -> None:
         merged.mkdir()
         cmd = _harness_cmd(project, target) + ["-merge=1", *_libfuzzer_flags(project, target), f"-artifact_prefix={tmp}/",
                                                 str(merged), str(corpus), str(seeds)]
-        res = subprocess.run(cmd, env=_env(project, target, Path(tmp) / "ignored"),
-                             capture_output=True, text=True, errors="replace")
+        res = _run_bounded(cmd, _env(project, target, Path(tmp) / "ignored"),
+                           float(project.option(target, "merge_seconds", MERGE_SECONDS)), _idle_limit(project, target))
         if res.returncode != 0 or not any(merged.iterdir()):
             print("corpus merge failed; keeping the unminimized corpus\n" + res.stdout[-2000:] + res.stderr[-2000:])
             return
@@ -341,9 +446,9 @@ def _coverage_run(project: Project, target: str, roots: list[Path], tmp: Path, n
     rc = tmp / "coveragerc"
     rc.write_text("[run]\nsource_pkgs = " + ", ".join(project.packages) + "\n")
     data = tmp / f".coverage-{name}"
-    res = subprocess.run([sys.executable, "-m", "coverage", "run", f"--data-file={data}", f"--rcfile={rc}",
-                          str(project.harness(target)), "--replay", *map(str, roots)],
-                         env=env, capture_output=True, text=True)
+    res = _run_bounded([sys.executable, "-m", "coverage", "run", f"--data-file={data}", f"--rcfile={rc}",
+                        str(project.harness(target)), "--replay", *map(str, roots)],
+                       env, float(project.option(target, "coverage_seconds", COVERAGE_SECONDS)), _idle_limit(project, target))
     if res.returncode != 0 or not data.exists():
         print(f"coverage replay ({name}) failed\n" + res.stdout[-2000:] + res.stderr[-3000:])
         return None
