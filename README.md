@@ -6,11 +6,11 @@ OSS-Fuzz.
 **[Coverage dashboard](https://amirlivneh.github.io/bio-fuzz/)**: line coverage, corpus growth
 and open issues for every project, updated after each fuzzing run.
 
-Scientific software rarely crashes when it is wrong. A featurizer that mislabels one atom, a
-transform that shifts an image by a voxel in scanner space, or a metric that miscounts an edge case
-all return normal-looking numbers. bio-fuzz looks for those: every harness checks **correctness**
-with differential and metamorphic oracles, not only crashes, and fuzzes the **settings, flags and
-parameters** of each API together with its data.
+bio-fuzz continuously fuzzes life-science libraries, such as chemprop, MONAI and Biopython, to find
+wrong results as well as crashes and hangs. Each harness checks its output against an independent
+calculation or a known property, such as a rotated input giving a matching output. It fuzzes each
+API's settings and parameters together with its input data, and it files a GitHub issue for each
+finding.
 
 ## Projects
 
