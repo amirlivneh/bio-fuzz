@@ -1,0 +1,16 @@
+name: scanpy
+display_name: Scanpy
+description: "Single-cell analysis in Python: preprocessing, clustering, embeddings and differential expression."
+repo: https://github.com/scverse/scanpy
+branch: main
+packages: [scanpy]
+# scanpy's development branch needs Python 3.13 or newer.
+python: "3.13"
+install:
+  # leiden: clustering; scikit-misc: the seurat_v3 gene selection; scanpy2: what the
+  # scanpy-v2-preview settings preset needs (the harnesses fuzz both presets).
+  - pip install "scanpy[leiden,scanpy2] @ git+https://github.com/scverse/scanpy@{commit}" scikit-misc
+# Per-target settings: see projects/chemprop/project.yaml for the list.
+targets:
+  neighbors: {timeout: 60}  # UMAP and t-SNE layouts
+known_issues: []

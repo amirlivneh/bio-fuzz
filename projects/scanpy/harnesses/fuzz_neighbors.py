@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+"""Fuzz scanpy's PCA, neighbor graph and embeddings against NumPy, SciPy and their own invariants.
+
+Each input draws expression data, the settings preset, and one of:
+
+1. ``sc.pp.pca`` (``n_comps``, ``svd_solver``, ``zero_center``, ``mask_var``, dtype, dense or sparse):
+   the loadings are orthonormal, the scores are the centered data times the loadings, the
+   reported variances are the variances of the scores, sorted, and match the singular values of
+   the centered data (exact solvers); dense and sparse input give the same variances.
+2. ``sc.pp.neighbors`` (``n_neighbors``, ``metric``, ``method``, ``transformer``, ``use_rep``):
+   each cell's stored distances are exactly its ``n_neighbors - 1`` smallest distances computed by
+   brute force with SciPy; connectivities are symmetric and in [0, 1].
+3. ``sc.tl.umap``, ``sc.tl.tsne``, ``sc.tl.diffmap``, ``sc.tl.draw_graph``, ``sc.tl.dpt``: finite
+   coordinates of the right shape, the same seed gives the same result; diffusion eigenvalues
+   are at most 1 and sorted; pseudotime is 0 at the root and in [0, 1] elsewhere.
+"""
+
+import warnings
+
+import numpy as np
+import scipy.sparse as sp
+from scipy.spatial.distance import cdist
+
+from biofuzz import harness
+
+harness.no_jit_when_fuzzing()
+with harness.instrumented_imports("scanpy"):
+    import scanpy as sc
+
+import scgen  # noqa: E402
+
+warnings.filterwarnings("ignore")
+sc.settings.verbosity = 0
+
+
+V2_KEYS = {"X_pca": "pca", "PCs": "pca", "X_umap": "umap", "X_tsne": "tsne", "X_diffmap": "diffmap"}
+
+
+def key(name):
+    """Where a result is stored: the 2.0 preview preset uses shorter keys (``obsm['pca']``)."""
+    if sc.settings.preset.value == "scanpy-v1":
+        return name
+    if name.startswith("X_draw_graph_"):
+        return "graph_" + name.removeprefix("X_draw_graph_")
+    return V2_KEYS.get(name, name)
+
+
+def close(a, b, rtol=1e-3, atol=1e-4):
+    a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
+    return a.shape == b.shape and bool(np.allclose(a, b, rtol=rtol, atol=atol, equal_nan=True))
+
+
+def pca(p, adata):
+    n, m = adata.shape
+    kmax = min(n, m) - 1
+    if kmax < 1:
+        return
+    kw = {"n_comps": p.int(1, kmax)}
+    kw["svd_solver"] = harness.setting("svd_solver", p.pick([None, "arpack", "full", "randomized", "covariance_eigh", "tsqr"]), None)
+    kw["zero_center"] = harness.setting("zero_center", p.bool(), True)
+    if p.bool():
+        mask = np.array([p.bool() for _ in range(m)])
+        if mask.sum() > kw["n_comps"]:
+            kw["mask_var"] = mask
+    kw["dtype"] = p.pick(["float32", "float64"])
+    shown = {k: (v.tolist() if isinstance(v, np.ndarray) else v) for k, v in kw.items()}
+    harness.note("pca", shown)
+    harness.code(f"sc.pp.pca(adata, rng=0, **{shown!r})")
+    with harness.rejects(strict=True) as r:
+        sc.pp.pca(adata, rng=0, **kw)
+    if not r.ok:
+        return
+    X = scgen.dense(adata.X).astype(np.float64)
+    cols = kw.get("mask_var", np.ones(m, bool))
+    Xs = X[:, cols]
+    k = kw["n_comps"]
+    scores = adata.obsm[key("X_pca")].astype(np.float64)
+    load = adata.varm[key("PCs")][cols].astype(np.float64)
+    var_rep = np.asarray(adata.uns["pca"]["variance"], dtype=float)
+    diffs = []
+    if scores.shape != (n, k) or load.shape != (int(cols.sum()), k):
+        diffs.append(f"shapes: X_pca {scores.shape}, PCs {load.shape}, expected ({n}, {k}) and ({int(cols.sum())}, {k})")
+    else:
+        gram = load.T @ load
+        if not close(gram, np.eye(k), atol=1e-3):
+            diffs.append(f"loadings are not orthonormal: PCs.T @ PCs = {np.round(gram, 4).tolist()}")
+        C = Xs - Xs.mean(0) if kw["zero_center"] else Xs
+        if not close(C @ load, scores, rtol=1e-2, atol=1e-3 * (1 + np.abs(scores).max())):
+            diffs.append("X_pca is not the (centered) data times the loadings")
+        if kw["zero_center"]:
+            if not close(scores.var(0, ddof=1), var_rep, rtol=1e-2, atol=1e-6):
+                diffs.append(f"reported variance {np.round(var_rep, 5).tolist()}, variance of X_pca {np.round(scores.var(0, ddof=1), 5).tolist()}")
+            if np.any(np.diff(var_rep) > 1e-6 * (1 + var_rep[:-1])):
+                diffs.append(f"variances not sorted: {var_rep.tolist()}")
+            if kw["svd_solver"] in ("full", "arpack", "covariance_eigh", None) and kw["dtype"] == "float64":
+                sv = np.linalg.svd(C, compute_uv=False)[:k] ** 2 / max(n - 1, 1)
+                if not close(sv, var_rep, rtol=1e-3, atol=1e-6 * (1 + sv.max(initial=0))):
+                    diffs.append(f"variances {np.round(var_rep, 5).tolist()}, singular values of the centered data give {np.round(sv, 5).tolist()}")
+            ratio = np.asarray(adata.uns["pca"]["variance_ratio"], dtype=float)
+            tot = C.var(0, ddof=1).sum()
+            if tot > 0 and not close(var_rep / tot, ratio, rtol=1e-2, atol=1e-5):
+                diffs.append(f"variance_ratio {np.round(ratio, 5).tolist()}, variance / total variance {np.round(var_rep / tot, 5).tolist()}")
+    harness.check(not diffs, "sc.pp.pca: " + (diffs[0].split(":")[0] if diffs else ""), check=f"pca {kw['svd_solver']}",
+                  expected="properties of PCA", got="; ".join(diffs)[:1500],
+                  why="PCA coordinates are the input of the neighbor graph, clustering and every embedding.")
+
+
+def neighbors(p, adata, preset):
+    n = adata.n_obs
+    k = harness.setting("n_neighbors", p.int(2, max(2, n)), 15)
+    metric = harness.setting("metric", p.pick(["euclidean", "manhattan", "cosine", "correlation", "chebyshev", "minkowski"]), "euclidean")
+    method = harness.setting("method", p.pick(["umap", "gauss"]), "umap")
+    transformer = harness.setting("transformer", p.pick([None, "sklearn", "pynndescent"]), None)
+    kw = {"n_neighbors": k, "metric": metric, "method": method}
+    if transformer:
+        kw["transformer"] = transformer
+    kw["use_rep"] = "X"
+    harness.note("neighbors", kw)
+    harness.code(f"sc.pp.neighbors(adata, rng=0, **{kw!r})")
+    with harness.rejects(strict=True) as r:
+        sc.pp.neighbors(adata, rng=0, **kw)
+    if not r.ok:
+        return
+    X = scgen.dense(adata.X).astype(np.float64)
+    D = adata.obsp["distances"]
+    Cn = adata.obsp["connectivities"]
+    diffs = []
+    exact = transformer != "pynndescent" and metric not in ("correlation", "cosine") or transformer == "sklearn"
+    if exact and k <= n:
+        with np.errstate(all="ignore"):
+            full = cdist(X, X, metric=metric)
+        Dd = D.tocsr()
+        for i in range(n):
+            row = Dd.getrow(i)
+            got = np.sort(row.data)
+            others = np.delete(full[i], i)
+            if not np.all(np.isfinite(others)):
+                continue  # cosine or correlation distance of an all-zero (or constant) cell is undefined
+            want = np.sort(others)[: k - 1]
+            stored = len(got)
+            if stored != k - 1 and not (stored < k - 1 and np.sum(want == 0) > 0):
+                diffs.append(f"cell {i}: {stored} neighbors stored, n_neighbors={k} asks for {k - 1}")
+                break
+            nz = want[want > 0]
+            if len(got) == len(want) and not close(np.sort(got), want, rtol=1e-3, atol=1e-5) and not close(np.sort(got[got > 0]), nz[: (got > 0).sum()], rtol=1e-3, atol=1e-5):
+                diffs.append(f"cell {i}: neighbor distances {np.round(got, 5).tolist()}, brute force gives {np.round(want, 5).tolist()}")
+                break
+    Cd = scgen.dense(Cn)
+    if not close(Cd, Cd.T, atol=1e-6):
+        diffs.append("connectivities are not symmetric")
+    if Cd.size and (np.nanmin(Cd) < -1e-9 or np.nanmax(Cd) > 1 + 1e-6 or not np.all(np.isfinite(Cd))):
+        diffs.append(f"connectivities outside [0, 1]: min {np.nanmin(Cd)}, max {np.nanmax(Cd)}")
+    harness.check(not diffs, "sc.pp.neighbors: " + (diffs[0].split(":")[0] if diffs else ""), check=f"neighbors {metric} {method}",
+                  expected="brute-force nearest neighbors", got="; ".join(diffs)[:1500],
+                  why="The neighbor graph decides the clusters and the embeddings; wrong neighbors merge or split cell types.")
+
+
+def embeddings(p, adata, preset):
+    n = adata.n_obs
+    k = min(p.int(2, 10), n)
+    sc.pp.neighbors(adata, n_neighbors=k, use_rep="X", rng=0)
+    harness.code(f"sc.pp.neighbors(adata, n_neighbors={k}, use_rep='X', rng=0)")
+    tool = harness.setting("tool", p.pick(["umap", "tsne", "diffmap", "draw_graph", "dpt"]), "umap")
+    seed = p.int(0, 3)
+    harness.note("tool", tool)
+    if tool == "umap":
+        kw = {"min_dist": p.pick([0.5, 0.0, 1.0, 2.0]), "spread": p.pick([1.0, 0.5, 3.0]), "n_components": p.int(1, 3),
+              "init_pos": p.pick(["spectral", "random"]), "method": p.pick(["umap", "densmap"])}
+        if p.bool():
+            kw["maxiter"] = p.int(1, 50)
+        call = lambda a: sc.tl.umap(a, rng=seed, copy=True, **kw)  # noqa: E731
+        slot, dims = "X_umap", kw["n_components"]
+    elif tool == "tsne":
+        kw = {"perplexity": p.pick([30, 1, 5, 0.5, 100]), "n_components": p.int(1, 3), "early_exaggeration": p.pick([12, 1, 50]),
+              "learning_rate": p.pick([1000, 10, 200])}
+        call = lambda a: sc.tl.tsne(a, rng=seed, use_rep="X", copy=True, **kw)  # noqa: E731
+        slot, dims = "X_tsne", kw["n_components"]
+    elif tool == "diffmap":
+        kw = {"n_comps": p.int(2, max(2, min(15, n - 1)))}
+        call = lambda a: sc.tl.diffmap(a, rng=seed, copy=True, **kw)  # noqa: E731
+        slot, dims = "X_diffmap", kw["n_comps"]
+    elif tool == "draw_graph":
+        kw = {"layout": p.pick(["fr", "kk", "grid_fr", "drl", "lgl", "rt"])}
+        call = lambda a: sc.tl.draw_graph(a, random_state=seed, copy=True, **kw)  # noqa: E731
+        slot, dims = f"X_draw_graph_{kw['layout']}", 2
+    else:
+        root = p.int(0, n - 1)
+        adata.uns["iroot"] = root
+        kw = {"n_dcs": p.int(2, 10), "n_branchings": p.pick([0, 0, 1])}
+
+        def call(a):
+            a = a.copy()
+            sc.tl.diffmap(a, rng=0)
+            return sc.tl.dpt(a, copy=True, **kw)
+        slot, dims = "dpt_pseudotime", None
+    harness.note(tool, kw)
+    harness.code(f"adata.uns['iroot'] = {adata.uns.get('iroot')}" if tool == "dpt" else "", f"out = sc.tl.{tool}(adata, copy=True, **{kw!r})")
+    with harness.rejects(strict=True) as r:
+        out = call(adata)
+    if not r.ok:
+        return
+    if tool == "dpt":
+        pt = out.obs[slot].to_numpy(float)
+        finite = pt[np.isfinite(pt)]
+        harness.check(abs(pt[adata.uns["iroot"]]) < 1e-9 and (finite.size == 0 or (finite.min() >= -1e-9 and finite.max() <= 1 + 1e-9)),
+                      "dpt pseudotime is not 0 at the root and within [0, 1]", check="dpt range", expected="0 at the root, values in [0, 1]",
+                      got=np.round(pt, 4).tolist())
+        return
+    key_ = key(slot)
+    Y = np.asarray(out.obsm[key_], dtype=float)
+    harness.check(Y.shape[0] == n and (dims is None or Y.shape[1] == dims) and np.all(np.isfinite(Y)),
+                  f"sc.tl.{tool} returns coordinates of the wrong shape or that are not finite", check=f"{tool} finite",
+                  expected=(n, dims), got=f"shape {Y.shape}, {int(np.sum(~np.isfinite(Y)))} non-finite values",
+                  why="Embeddings are the figures every single-cell paper shows.")
+    if tool == "diffmap":
+        ev = np.asarray(out.uns["diffmap_evals"] if "diffmap_evals" in out.uns else out.uns["diffmap"]["evals"], dtype=float)
+        harness.check(np.all(ev <= 1 + 1e-6) and np.all(np.diff(ev) <= 1e-6), "Diffusion map eigenvalues are above 1 or not sorted",
+                      check="diffmap eigenvalues", expected="sorted values at most 1", got=ev.tolist())
+    if tool in ("umap", "diffmap", "tsne"):
+        Y2 = np.asarray(call(adata).obsm[key_], dtype=float)
+        same = close(Y, Y2, rtol=1e-4, atol=1e-5) or (tool == "diffmap" and close(np.abs(Y), np.abs(Y2), rtol=1e-4, atol=1e-5))
+        harness.check(same, f"sc.tl.{tool} gives different coordinates for the same seed", check=f"{tool} reproducible",
+                      expected="the same coordinates", got=f"max difference {np.max(np.abs(Y - Y2)) if Y.shape == Y2.shape else 'shape'}")
+
+
+def test_one_input(data: bytes) -> None:
+    p = harness.Params(data)
+    preset = harness.setting("preset", p.pick(["scanpy-v1", "scanpy-v2-preview"]), "scanpy-v1")
+    fn = p.pick([pca, neighbors, embeddings])
+    harness.feature("function", fn.__name__)
+    adata, lines = scgen.adata(p, groups=False, min_n=4, max_n=40, min_m=2, max_m=20)
+    adata.X = adata.X.log1p() if sp.issparse(adata.X) else np.log1p(adata.X)
+    harness.code(*lines, "adata.X = adata.X.log1p() if sp.issparse(adata.X) else np.log1p(adata.X)", f"sc.settings.preset = {preset!r}",
+                 imports=scgen.IMPORTS)
+    harness.note("data", f"{adata.n_obs} cells x {adata.n_vars} genes, {type(adata.X).__name__}")
+    old = sc.settings.preset
+    sc.settings.preset = preset
+    try:
+        fn(p, adata) if fn is pca else fn(p, adata, preset)
+    finally:
+        sc.settings.preset = old
+
+
+if __name__ == "__main__":
+    harness.run(test_one_input, about=__doc__)

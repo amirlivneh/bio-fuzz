@@ -1,0 +1,311 @@
+#!/usr/bin/env python3
+"""Fuzz scanpy's clustering, aggregation, gene scoring and spatial statistics.
+
+Each input draws expression data with a grouping, the settings preset, and one of:
+
+1. ``sc.get.aggregate`` (sum, mean, count_nonzero, var, median; ``dof``, ``layer``, ``mask``,
+   ``axis``, dense or sparse) vs ``pandas.DataFrame.groupby``.
+2. ``sc.tl.leiden`` (``flavor``, ``resolution``, ``n_iterations``, ``restrict_to``, weights):
+   every cell gets a label, clusters are connected in the graph, the same seed gives the same
+   clusters, and ``restrict_to`` leaves the other cells' clusters alone.
+3. ``sc.tl.paga``: group connectivities are symmetric, in [0, 1], groups x groups; the tree has no
+   more edges than groups minus one.
+4. ``sc.tl.dendrogram``: each category appears once in the order; correlations are symmetric
+   with a unit diagonal.
+5. ``sc.tl.score_genes``: adding the same number to every value leaves the scores unchanged.
+6. ``sc.metrics.morans_i`` and ``gearys_c`` vs their formulas on the neighbor graph;
+   ``sc.metrics.confusion_matrix`` vs ``pandas.crosstab``.
+7. ``sc.tl.marker_gene_overlap`` (overlap count, overlap coefficient, Jaccard; normalization) vs
+   set arithmetic.
+"""
+
+import warnings
+
+import numpy as np
+import pandas as pd
+import scipy.sparse as sp
+from scipy.sparse.csgraph import connected_components
+
+from biofuzz import harness
+
+harness.no_jit_when_fuzzing()
+with harness.instrumented_imports("scanpy"):
+    import scanpy as sc
+
+import scgen  # noqa: E402
+
+warnings.filterwarnings("ignore")
+sc.settings.verbosity = 0
+
+
+def close(a, b, rtol=1e-4, atol=1e-6):
+    a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
+    return a.shape == b.shape and bool(np.allclose(a, b, rtol=rtol, atol=atol, equal_nan=True))
+
+
+def v1():
+    return sc.settings.preset.value == "scanpy-v1"
+
+
+def aggregate(p, adata):
+    funcs = [f for f in ["sum", "mean", "count_nonzero", "var", "median"] if p.bool()] or ["sum"]
+    dof = harness.setting("dof", p.pick([1, 0, 2]), 1)
+    use_mask = p.bool()
+    mask = np.array([p.bool() for _ in range(adata.n_obs)]) if use_mask else None
+    kw = {"func": funcs, "dof": dof}
+    if mask is not None:
+        kw["mask"] = mask
+    harness.note("aggregate", {k: (v.tolist() if isinstance(v, np.ndarray) else v) for k, v in kw.items()})
+    harness.code(f"out = sc.get.aggregate(adata, by={'group'!r}, **{ {k: (v.tolist() if isinstance(v, np.ndarray) else v) for k, v in kw.items()}!r})")
+    with harness.rejects(strict=True) as r:
+        out = sc.get.aggregate(adata, by="group" if v1() else "obs.group", **kw)
+    if not r.ok:
+        return
+    X = scgen.dense(adata.X).astype(np.float64)
+    df = pd.DataFrame(X, columns=adata.var_names)
+    labels = adata.obs["group"]
+    keep = mask if mask is not None else np.ones(adata.n_obs, bool)
+    g = df[keep].groupby(labels[keep].to_numpy(), observed=True)
+    ref = {"sum": g.sum(), "mean": g.mean(), "count_nonzero": (df[keep] != 0).groupby(labels[keep].to_numpy(), observed=True).sum(),
+           "var": g.var(ddof=dof), "median": g.median()}
+    diffs = []
+    names = [str(x) for x in out.obs_names]
+    for f in funcs:
+        got = pd.DataFrame(scgen.dense(out.layers[f]), index=names, columns=out.var_names)
+        want = ref[f]
+        want.index = [str(x) for x in want.index]
+        for grp in want.index:
+            if grp not in got.index:
+                diffs.append(f"{f}: group {grp!r} missing from the result")
+                continue
+            if not close(want.loc[grp].to_numpy(), got.loc[grp].to_numpy(), rtol=1e-4, atol=1e-6):
+                diffs.append(f"{f} of group {grp!r}: {np.round(got.loc[grp].to_numpy(), 5).tolist()}, pandas gives {np.round(want.loc[grp].to_numpy(), 5).tolist()}")
+                break
+    harness.check(not diffs, "sc.get.aggregate differs from pandas groupby", check="aggregate vs pandas", expected="pandas groupby",
+                  got="; ".join(diffs)[:1500], why="Pseudobulk sums and means feed differential expression between conditions.")
+
+
+def graph(adata, k):
+    sc.pp.neighbors(adata, n_neighbors=k, use_rep="X", rng=0)
+    harness.code(f"sc.pp.neighbors(adata, n_neighbors={k}, use_rep='X', rng=0)")
+
+
+def leiden(p, adata):
+    graph(adata, min(p.int(2, 10), adata.n_obs))
+    kw = {"resolution": harness.setting("resolution", p.pick([1.0, 0.1, 0.5, 2.0, 5.0, 0.0]), 1.0)}
+    flavor = harness.setting("flavor", p.pick(["leidenalg", "igraph"]), "leidenalg")
+    kw["flavor"] = flavor
+    kw["n_iterations"] = harness.setting("n_iterations", p.pick([-1, 2, 1]), -1)
+    if flavor == "igraph":
+        kw["directed"] = False
+    kw["use_weights"] = harness.setting("use_weights", p.bool(), True)
+    restrict = p.bool() and len(adata.obs["group"].cat.categories) > 1
+    if restrict:
+        sub = [adata.obs["group"].cat.categories[0]]
+        kw["restrict_to"] = ("group" if v1() else "obs.group", sub)
+    seed = p.int(0, 5)
+    harness.note("leiden", kw)
+    harness.code(f"out = sc.tl.leiden(adata, rng={seed}, copy=True, **{kw!r})")
+    with harness.rejects(strict=True) as r:
+        out = sc.tl.leiden(adata, rng=seed, copy=True, **kw)
+    if not r.ok:
+        return
+    col = "leiden_R" if restrict else "leiden"  # restrict_to stores its result under leiden_R (documented)
+    lab = out.obs[col]
+    harness.check(lab.notna().all(), "leiden leaves cells without a cluster", check="leiden labels every cell", got=lab.tolist())
+    A = out.obsp["connectivities"]
+    if not restrict and kw["n_iterations"] == -1 and flavor == "leidenalg":
+        bad = []
+        for c in lab.unique():
+            idx = np.where(lab.to_numpy() == c)[0]
+            ncomp, _ = connected_components(A[idx][:, idx], directed=False)
+            if ncomp > 1:
+                bad.append(f"cluster {c!r} ({len(idx)} cells) falls apart into {ncomp} pieces")
+        harness.check(not bad, "leiden returns a cluster that is not connected in the neighbor graph", check="leiden clusters connected",
+                      expected="connected clusters (the Leiden algorithm guarantees it)", got="; ".join(bad),
+                      why="A disconnected cluster lumps unrelated cells into one cell type.")
+    out2 = sc.tl.leiden(adata, rng=seed, copy=True, **kw)
+    harness.check(list(out2.obs[col]) == list(lab), "leiden gives different clusters for the same seed", check="leiden reproducible",
+                  expected=list(lab), got=list(out2.obs[col]))
+    if restrict:
+        other = ~adata.obs["group"].isin(kw["restrict_to"][1]).to_numpy()
+        before = adata.obs["group"].astype(str).to_numpy()[other]
+        after = lab.astype(str).to_numpy()[other]
+        harness.check(list(before) == list(after), "leiden(restrict_to=...) changes the labels of cells outside the restricted groups",
+                      check="leiden restrict_to", expected=list(before), got=list(after))
+
+
+def paga(p, adata):
+    graph(adata, min(p.int(2, 10), adata.n_obs))
+    model = harness.setting("model", p.pick(["v1.2", "v1.0"]), "v1.2")
+    harness.code(f"sc.tl.paga(adata, groups={'group' if v1() else 'obs.group'!r}, model={model!r})")
+    with harness.rejects(strict=True) as r:
+        sc.tl.paga(adata, groups="group" if v1() else "obs.group", model=model)
+    if not r.ok:
+        return
+    C = scgen.dense(adata.uns["paga"]["connectivities"]).astype(float)
+    T = scgen.dense(adata.uns["paga"]["connectivities_tree"]).astype(float)
+    k = len(adata.obs["group"].cat.categories)
+    diffs = []
+    if C.shape != (k, k):
+        diffs.append(f"connectivities shape {C.shape}, {k} groups")
+    if not close(C, C.T, atol=1e-6):
+        diffs.append("connectivities are not symmetric")
+    if C.size and (np.nanmin(C) < -1e-9 or np.nanmax(C) > 1 + 1e-6 or not np.all(np.isfinite(C))):
+        diffs.append(f"connectivities outside [0, 1]: {np.round(C, 4).tolist()}")
+    if (T != 0).sum() > max(k - 1, 0):
+        diffs.append(f"the tree has {(T != 0).sum()} edges for {k} groups")
+    harness.check(not diffs, "sc.tl.paga: " + (diffs[0] if diffs else ""), check="paga graph", got="; ".join(diffs),
+                  why="PAGA graphs are read as lineage relationships between cell types.")
+
+
+def dendrogram(p, adata):
+    if len(adata.obs["group"].cat.categories) < 2:
+        return
+    cor = harness.setting("cor_method", p.pick(["pearson", "kendall", "spearman"]), "pearson")
+    link = harness.setting("linkage_method", p.pick(["complete", "average", "single", "ward", "weighted", "centroid", "median"]), "complete")
+    harness.code(f"d = sc.tl.dendrogram(adata, {'group' if v1() else 'obs.group'!r}, use_rep='X', cor_method={cor!r}, linkage_method={link!r}, inplace=False)")
+    with harness.rejects(strict=True) as r:
+        d = sc.tl.dendrogram(adata, "group" if v1() else "obs.group", use_rep="X", cor_method=cor, linkage_method=link, inplace=False)
+    if not r.ok:
+        return
+    cats = list(adata.obs["group"].cat.categories)
+    order = list(d["categories_ordered"])
+    M = np.asarray(d["correlation_matrix"], dtype=float)
+    diffs = []
+    if sorted(order) != sorted(cats):
+        diffs.append(f"categories_ordered {order}, categories {cats}")
+    if not close(M, M.T, atol=1e-9) or not close(np.diag(M)[np.isfinite(np.diag(M))], np.ones(np.isfinite(np.diag(M)).sum()), atol=1e-6):
+        diffs.append(f"correlation matrix is not symmetric with a unit diagonal: {np.round(M, 4).tolist()}")
+    harness.check(not diffs, "sc.tl.dendrogram: " + (diffs[0] if diffs else ""), check="dendrogram", got="; ".join(diffs))
+
+
+def score_genes(p, adata):
+    X = scgen.dense(adata.X).astype(np.float64)
+    adata.X = X
+    genes = [g for g in adata.var_names if p.bool()] or [adata.var_names[0]]
+    shift = p.pick([1.0, 5.0, 0.5])
+    kw = {"ctrl_size": p.int(1, 50), "n_bins": p.int(1, 30)}
+    seed = p.int(0, 5)
+    harness.note("score_genes", {"gene_list": genes, "shift": shift, **kw})
+    harness.code("adata.X = adata.X.toarray() if sp.issparse(adata.X) else adata.X", f"a = sc.tl.score_genes(adata, {genes!r}, rng={seed}, copy=True, **{kw!r})", "b = adata.copy()", f"b.X = b.X + {shift}",
+                 f"b = sc.tl.score_genes(b, {genes!r}, rng={seed}, copy=True, **{kw!r})")
+    with harness.rejects(strict=True) as r:
+        a = sc.tl.score_genes(adata, genes, rng=seed, copy=True, **kw)
+    if not r.ok:
+        return
+    b = adata.copy()
+    b.X = X + shift
+    with harness.rejects(strict=True) as r2:
+        b = sc.tl.score_genes(b, genes, rng=seed, copy=True, **kw)
+    if r2.ok:
+        s1, s2 = a.obs["score"].to_numpy(float), b.obs["score"].to_numpy(float)
+        harness.check(close(s1, s2, rtol=1e-6, atol=1e-6), "score_genes changes when the same number is added to every value",
+                      check="score_genes shift invariant", expected=np.round(s1, 5).tolist(), got=np.round(s2, 5).tolist(),
+                      why="A gene score is a difference of means; a shared offset cancels out, so the score must not move.")
+
+
+def metrics(p, adata):
+    which = p.pick(["morans_i", "gearys_c", "confusion_matrix"])
+    if which == "confusion_matrix":
+        a = [p.pick(["x", "y", "z"]) for _ in range(adata.n_obs)]
+        b = [p.pick(["u", "v"]) for _ in range(adata.n_obs)]
+        norm = p.bool()
+        harness.code(f"cm = sc.metrics.confusion_matrix({a!r}, {b!r}, normalize={norm})")
+        cm = sc.metrics.confusion_matrix(a, b, normalize=norm)
+        want = pd.crosstab(pd.Series(a, name="orig"), pd.Series(b, name="new"))
+        if norm:
+            want = want.div(want.sum(1), axis=0)
+        got = cm.reindex(index=want.index, columns=want.columns)
+        harness.check(close(want.to_numpy(), got.to_numpy()), "sc.metrics.confusion_matrix differs from pandas.crosstab", check="confusion_matrix",
+                      expected=want.round(4).to_dict(), got=cm.round(4).to_dict())
+        return
+    graph(adata, min(p.int(2, 10), adata.n_obs))
+    W = adata.obsp["connectivities"].astype(np.float64)
+    X = scgen.dense(adata.X).astype(np.float64).T  # genes x cells
+    harness.code(f"v = sc.metrics.{which}(adata.obsp['connectivities'], adata.X.T.toarray() if sp.issparse(adata.X) else adata.X.T)")
+    with harness.rejects(strict=True) as r:
+        got = np.atleast_1d(getattr(sc.metrics, which)(adata.obsp["connectivities"], X))
+    if not r.ok:
+        return
+    Wd = scgen.dense(W)
+    n, S0 = Wd.shape[0], Wd.sum()
+    want = []
+    for x in X:
+        z = x - x.mean()
+        den = (z ** 2).sum()
+        with np.errstate(all="ignore"):
+            if which == "morans_i":
+                want.append(n / S0 * (z @ Wd @ z) / den)
+            else:
+                diff = (x[:, None] - x[None, :]) ** 2
+                want.append((n - 1) * (Wd * diff).sum() / (2 * S0 * den))
+    want = np.array(want)
+    harness.check(close(want, got, rtol=1e-4, atol=1e-6), f"sc.metrics.{which} differs from its formula", check=f"{which} formula",
+                  expected=np.round(want, 6).tolist(), got=np.round(got, 6).tolist(),
+                  why="Spatial autocorrelation scores rank genes by how structured their expression is.")
+
+
+def overlap(p, adata):
+    with harness.rejects(strict=True) as r0:
+        sc.tl.rank_genes_groups(adata, "group" if v1() else "obs.group", method="t-test", n_genes=adata.n_vars)
+    if not r0.ok:
+        return
+    method = harness.setting("method", p.pick(["overlap_count", "overlap_coef", "jaccard"]), "overlap_count")
+    norm = p.pick([None, "reference", "data"]) if method == "overlap_count" else None
+    top = p.pick([None, 1, 3, 10])
+    genes = list(adata.var_names)
+    ref = {f"r{i}": {g for g in genes if p.bool()} for i in range(p.int(1, 3))}
+    ref = {k: v for k, v in ref.items() if v}
+    if not ref:
+        return
+    harness.code(f"sc.tl.rank_genes_groups(adata, 'group', method='t-test', n_genes={adata.n_vars})",
+                 f"df = sc.tl.marker_gene_overlap(adata, {ref!r}, method={method!r}, normalize={norm!r}, top_n_markers={top!r})")
+    with harness.rejects(strict=True) as r:
+        df = sc.tl.marker_gene_overlap(adata, ref, method=method, normalize=norm, top_n_markers=top)
+    if not r.ok:
+        return
+    res = adata.uns["rank_genes_groups"]["names"]
+    diffs = []
+    for grp in res.dtype.names:
+        data_set = set(list(res[grp])[: top if top is not None else 100])
+        for rk, rs in ref.items():
+            inter = len(data_set & rs)
+            if method == "overlap_count":
+                want = inter / (len(rs) if norm == "reference" else len(data_set) if norm == "data" else 1)
+            elif method == "overlap_coef":
+                want = inter / min(len(data_set), len(rs)) if min(len(data_set), len(rs)) else 0
+            else:
+                want = inter / len(data_set | rs) if data_set | rs else 0
+            got = float(df.loc[rk, grp])
+            if abs(got - want) > 1e-6:
+                diffs.append(f"{rk} vs group {grp}: {got}, set arithmetic gives {want}")
+    harness.check(not diffs, f"marker_gene_overlap ({method}) differs from set arithmetic", check=f"marker_gene_overlap {method}",
+                  got="; ".join(diffs)[:1500])
+
+
+FUNCTIONS = [aggregate, leiden, paga, dendrogram, score_genes, metrics, overlap]
+
+
+def test_one_input(data: bytes) -> None:
+    p = harness.Params(data)
+    preset = harness.setting("preset", p.pick(["scanpy-v1", "scanpy-v2-preview"]), "scanpy-v1")
+    fn = p.pick(FUNCTIONS)
+    harness.feature("function", fn.__name__)
+    adata, lines = scgen.adata(p, groups=True, min_n=4, max_n=40, max_m=20)
+    if fn is not aggregate:
+        adata.X = adata.X.log1p() if sp.issparse(adata.X) else np.log1p(adata.X)
+        adata.uns["log1p"] = {"base": None}
+        lines += ["adata.X = adata.X.log1p() if sp.issparse(adata.X) else np.log1p(adata.X)", "adata.uns['log1p'] = {'base': None}"]
+    harness.code(*lines, f"sc.settings.preset = {preset!r}", imports=scgen.IMPORTS)
+    harness.note("data", f"{adata.n_obs} cells x {adata.n_vars} genes, {type(adata.X).__name__}, groups {adata.obs['group'].value_counts().to_dict()}")
+    old = sc.settings.preset
+    sc.settings.preset = preset
+    try:
+        fn(p, adata)
+    finally:
+        sc.settings.preset = old
+
+
+if __name__ == "__main__":
+    harness.run(test_one_input, about=__doc__)
