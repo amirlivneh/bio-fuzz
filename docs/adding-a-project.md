@@ -9,6 +9,7 @@
    repo: https://github.com/org/mylib
    branch: main
    packages: [mylib]            # instrumented and measured for coverage
+   python: "3.12"               # optional: the Python version CI uses (default 3.12)
    install:
      - pip install "mylib @ git+https://github.com/org/mylib@{commit}"
    targets:                     # optional per-target settings

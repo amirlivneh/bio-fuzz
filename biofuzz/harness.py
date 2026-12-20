@@ -659,6 +659,18 @@ def finding_record(exc: BaseException, data: bytes, target: str = "") -> dict:
 # --------------------------------------------------------------------------- modes
 
 
+def no_jit_when_fuzzing() -> None:
+    """Run Numba-compiled functions as plain Python while fuzzing. Call before importing the project.
+
+    Atheris rewrites the bytecode of every function it instruments, and Numba cannot compile the
+    rewritten bytecode (it fails with a ``TypingError``). With the JIT off the same functions run as
+    Python, so they are fuzzed and measured too. Replays (``--reproduce``, ``--finding``) keep the
+    JIT, so a finding is confirmed, and reproduced in its issue, the way users run the project.
+    """
+    if not _OFFLINE:
+        os.environ.setdefault("NUMBA_DISABLE_JIT", "1")
+
+
 @contextlib.contextmanager
 def instrumented_imports(*packages: str):
     """Import the project under test inside this block so Atheris instruments it."""

@@ -49,7 +49,7 @@ def cmd_matrix(a) -> int:
         if a.project and p.name not in a.project:
             continue
         commit = _resolve(p.repo, p.branch) if a.resolve else ""
-        include += [{"project": p.name, "target": t, "commit": commit} for t in p.targets]
+        include += [{"project": p.name, "target": t, "commit": commit, "python": p.python} for t in p.targets]
     print(json.dumps({"include": include}))
     return 0
 
@@ -280,7 +280,7 @@ def cmd_prs(a) -> int:
                 continue
             if not any(f["filename"].endswith(".py") and f["filename"].split("/")[0] in p.packages for f in files):
                 continue
-            include.append({"project": p.name, "pr": pr["number"], "commit": pr["head"]["sha"], "url": pr["html_url"]})
+            include.append({"project": p.name, "pr": pr["number"], "commit": pr["head"]["sha"], "url": pr["html_url"], "python": p.python})
             picked += 1
     print(json.dumps({"include": include}))
     return 0

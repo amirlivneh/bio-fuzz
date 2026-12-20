@@ -33,12 +33,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        project: [chemprop, monai, biopython]
+        # python: the version a project's development branch needs (python: in its project.yaml).
+        include:
+          - {project: chemprop, python: "3.12"}
+          - {project: monai, python: "3.12"}
+          - {project: biopython, python: "3.12"}
+          - {project: anndata, python: "3.13"}
+          - {project: scanpy, python: "3.13"}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
       - name: Install PyTorch (CPU), bio-fuzz and ${{ matrix.project }}
         run: |
           python -m pip install --upgrade pip

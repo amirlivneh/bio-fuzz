@@ -38,6 +38,7 @@ class Project:
     description: str = ""
     packages: list[str] = field(default_factory=list)
     install: list[str] = field(default_factory=list)
+    python: str = "3.12"
     target_options: dict[str, dict] = field(default_factory=dict)
     known_issues: list[KnownIssue] = field(default_factory=list)
 
@@ -80,6 +81,7 @@ class Project:
             "repo": self.repo,
             "branch": self.branch,
             "packages": self.packages,
+            "python": self.python,
             "targets": self.targets,
             "install": [c.replace("{commit}", commit or self.branch) for c in self.install],
         }
@@ -97,6 +99,7 @@ def load_project(path: str | Path) -> Project:
         description=meta.get("description", ""),
         packages=list(meta.get("packages") or [path.name]),
         install=list(meta.get("install") or []),
+        python=str(meta.get("python") or "3.12"),
         target_options=dict(meta.get("targets") or {}),
         known_issues=[KnownIssue(**k) for k in meta.get("known_issues") or []],
     )
