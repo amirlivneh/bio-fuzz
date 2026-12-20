@@ -54,9 +54,19 @@ def cmd_matrix(a) -> int:
     return 0
 
 
+def shard(targets: list[str], spec: str) -> list[str]:
+    """Targets of shard "I/N": every Nth target, starting at the Ith (1-based)."""
+    if not spec:
+        return list(targets)
+    i, n = (int(x) for x in spec.split("/"))
+    if not 1 <= i <= n:
+        raise SystemExit(f"bad --shard {spec!r}: expected I/N with 1 <= I <= N")
+    return list(targets)[i - 1::n]
+
+
 def cmd_run(a) -> int:
     project = load_project(a.project)
-    targets = a.target or project.targets
+    targets = shard(a.target or project.targets, a.shard)
     seconds = a.seconds
     if a.total_seconds:
         seconds = max(30, a.total_seconds // len(targets))
@@ -310,6 +320,7 @@ def main(argv=None) -> int:
     s.add_argument("--target", action="append")
     s.add_argument("--seconds", type=int, default=60, help="per target")
     s.add_argument("--total-seconds", type=int, default=0, help="split over the targets (overrides --seconds)")
+    s.add_argument("--shard", default="", help="I/N: run only every Nth target, starting at the Ith")
     s.add_argument("--corpus", default="corpus")
     s.add_argument("--out", default="out")
     s.add_argument("--upstream-commit", default="")

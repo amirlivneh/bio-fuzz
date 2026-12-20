@@ -16,4 +16,5 @@ Source: GitHub Actions). The dashboard's state is kept in the Actions cache, nev
 the `dashboard` workflow by hand to republish without fuzzing.
 
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs the unit tests and a 30-second smoke
-fuzz of every target on each pull request.
+fuzz of every target on each pull request. A project with many targets is split over several smoke jobs
+(`shard: I/N` in the matrix), so that each job ends within its 60-minute limit.

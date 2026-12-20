@@ -50,3 +50,10 @@ def test_bounded_run_kills_a_deadlocked_child_and_stops_at_its_limit():
     busy = [sys.executable, "-c", "while True: pass"]
     res = campaign._run_bounded(busy, {}, seconds=8, idle_seconds=300)
     assert res.returncode == -9 and time.time() - t0 < 30
+
+
+def test_shard_splits_targets_without_overlap():
+    from biofuzz.cli import shard
+    targets = ["a", "b", "c", "d", "e"]
+    assert shard(targets, "") == targets
+    assert shard(targets, "1/2") + shard(targets, "2/2") == ["a", "c", "e", "b", "d"]

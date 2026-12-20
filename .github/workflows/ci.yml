@@ -27,16 +27,19 @@ jobs:
       - run: pytest -q
 
   smoke:
-    name: smoke ${{ matrix.project }}
+    name: smoke ${{ matrix.project }}${{ matrix.shard && format(' {0}', matrix.shard) || '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         # python: the version a project's development branch needs (python: in its project.yaml).
+        # shard: I/N splits a project's targets over N jobs, so that each job ends within its time limit.
+        # MONAI's 24 targets take about 65 minutes in one job.
         include:
           - {project: chemprop, python: "3.12"}
-          - {project: monai, python: "3.12"}
+          - {project: monai, python: "3.12", shard: "1/2"}
+          - {project: monai, python: "3.12", shard: "2/2"}
           - {project: biopython, python: "3.12"}
           - {project: anndata, python: "3.13"}
           - {project: scanpy, python: "3.13"}
@@ -55,7 +58,7 @@ jobs:
           biofuzz show projects/${{ matrix.project }} --commit "$commit" \
             | jq -r '.install[]' | while read -r cmd; do echo "+ $cmd"; bash -ec "$cmd"; done
       - name: Fuzz every target for 30 s (fails only if a harness is broken)
-        run: biofuzz run projects/${{ matrix.project }} --seconds 30 --no-coverage
+        run: biofuzz run projects/${{ matrix.project }} --seconds 30 --no-coverage --shard "${{ matrix.shard }}"
       - name: Summary
         if: always()
         run: biofuzz summary out/${{ matrix.project }}/*/report.json >> "$GITHUB_STEP_SUMMARY" || true

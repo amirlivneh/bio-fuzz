@@ -60,7 +60,8 @@ so that the next check skips the run.
 | MONAI fails on import | PyTorch 2.16 removed `torch.jit.interface` | Pin `torch<2.16`; build MONAI without build isolation (8508f2e, 3c57dea) |
 | Fuzz job runs until GitHub cancels it after 6 hours | Heap corruption deadlocks libFuzzer during the end-of-run merge | Kill idle leaf processes; cap merge and coverage time (5c194c7) |
 | "The runner has received a shutdown signal" | A saved input uses all memory when replayed | Memory watchdog in replays; out of memory is counted, not filed (b686907) |
-| "did not start" (harness error) after "seed corpus:" and a deadlock kill | A native crash while libFuzzer loads the corpus leaves no artifact | Restart the worker instead of failing the job |
+| "did not start" (harness error) after "seed corpus:" and a deadlock kill | A native crash while libFuzzer loads the corpus leaves no artifact | Restart the worker instead of failing the job (4fbd73d) |
+| A `ci` smoke job "exceeded the maximum execution time of 1h0m0s" | New targets made one project's smoke fuzz longer than the job limit | Split the project's targets over two jobs with `--shard` |
 
 Add a row for each new cause.
 
