@@ -20,4 +20,5 @@ targets:
   motifs: {max_len: 16384}
   records: {max_len: 16384}
   pdb_files: {max_len: 16384}
+  codon: {timeout: 60}  # the maximum-likelihood dN/dS method runs an optimizer
 known_issues: []
