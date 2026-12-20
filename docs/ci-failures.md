@@ -1,0 +1,73 @@
+# Failed workflow runs
+
+A scheduled Claude session checks the GitHub Actions runs of bio-fuzz every few hours. When a run
+failed, it finds the cause and fixes bio-fuzz on `main`, so that the next run passes. This page is
+its playbook, and it is also useful by hand. Reopened issues have their own playbook:
+[flaky-issues.md](flaky-issues.md).
+
+## What counts as a failure
+
+Look at runs from the last 4 days on `main`
+(`gh api "repos/amirlivneh/bio-fuzz/actions/runs?branch=main&per_page=100"`).
+
+* **Failure:** a run with conclusion `failure` or `timed_out`, and each of its jobs with that conclusion.
+* **Also a failure:** a job with conclusion `cancelled` whose annotations say it exceeded the
+  maximum execution time (`gh api repos/amirlivneh/bio-fuzz/check-runs/<job id>/annotations`).
+* **Not a failure:** a `continuous-fuzzing` run that is `cancelled` with no jobs. A newer scheduled
+  or manual run replaced it while it waited in the concurrency group.
+* **Not a failure:** a `ci` run that is `cancelled` because a newer push started (`cancel-in-progress`).
+
+A failure needs no work when one of these is true:
+
+* A later run of the same workflow, on a newer commit, passed the same job.
+* The project memory file `biofuzz-ci-notes.md` already names the run id.
+* The run used a commit older than a fix for the same cause (compare `head_sha` with `git log`).
+  Note it in memory and wait for a run on the fixed commit.
+
+## How to investigate
+
+* Read the failed job log: `gh api repos/amirlivneh/bio-fuzz/actions/runs/<id>/jobs`,
+  then `gh api repos/amirlivneh/bio-fuzz/actions/jobs/<job id>/logs`.
+* Find the first real error, not the last line. Fuzz job logs are long; search for `Traceback`,
+  `##[error]`, `exit code` and `shutdown signal`.
+* Reproduce locally with the commit the run used: `pip install -e .`, then
+  `biofuzz show projects/<project> --commit <sha>` and the failing command from the log.
+  Cap memory (for example `ulimit -v`), because some saved inputs use more than 8 GB.
+* Check whether an upstream project or a dependency released something new since the last green run.
+  `pip index versions <package>` and the upstream commit printed in the log help here.
+
+## What to do
+
+* **bio-fuzz bug:** fix it, run `python -m pytest tests`, and commit directly to `main`.
+* **Upstream or dependency breakage** (for example, a new PyTorch release breaks a project's import):
+  pin or adjust the install in `projects/<project>/project.yaml`. Note in memory when to remove the pin.
+  Never open an issue or a pull request upstream.
+* **Transient infrastructure error** (network timeout during install, runner lost once, GitHub API 5xx):
+  re-run the failed jobs once for `ci` and `upstream-pull-requests`
+  (`gh api -X POST repos/amirlivneh/bio-fuzz/actions/runs/<id>/rerun-failed-jobs`).
+  Do not re-run `continuous-fuzzing`; the next scheduled run is the retry.
+  If the same error comes back, treat it as a bio-fuzz bug and make the step robust.
+* **Not sure:** change nothing, and describe what was checked.
+
+In every case, add a line to `biofuzz-ci-notes.md` with the run id, the cause and the commit,
+so that the next check skips the run.
+
+## Causes found so far
+
+| Symptom | Cause | Fix (commit) |
+| --- | --- | --- |
+| HTTP 403 when the upstream pass creates labels | GitHub secondary rate limit; every report created all labels | Create only missing labels (82c9177) |
+| MONAI fails on import | PyTorch 2.16 removed `torch.jit.interface` | Pin `torch<2.16`; build MONAI without build isolation (8508f2e, 3c57dea) |
+| Fuzz job runs until GitHub cancels it after 6 hours | Heap corruption deadlocks libFuzzer during the end-of-run merge | Kill idle leaf processes; cap merge and coverage time (5c194c7) |
+| "The runner has received a shutdown signal" | A saved input uses all memory when replayed | Memory watchdog in replays; out of memory is counted, not filed (b686907) |
+
+Add a row for each new cause.
+
+## Rules for fixes
+
+* Fix the cause. Never skip, disable or weaken a test or a check to get a green run, and never hide
+  a real upstream bug.
+* Keep existing saved inputs replaying the same way: add new harness draws at the end ("tail draws").
+* Never rewrite the history of `main`.
+* Commit messages state the user-visible impact first, in plain English, with sentences of 25 words
+  or fewer.

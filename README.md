@@ -62,6 +62,7 @@ python dashboard/build.py --artifacts out/monai --site site            # build t
 * [How it works](docs/how-it-works.md): signatures, priorities, issue upkeep, the upstream-status pass
 * [Continuous fuzzing](docs/continuous-fuzzing.md): the workflows, corpus and dashboard
 * [Reopened issues and flakiness](docs/flaky-issues.md): how reopened issues are investigated and fixed
+* [Failed workflow runs](docs/ci-failures.md): how failed CI and fuzzing runs are investigated and fixed
 * [Adding a project](docs/adding-a-project.md)
 
 ## License
