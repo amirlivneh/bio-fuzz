@@ -6,7 +6,7 @@ OSS-Fuzz.
 **[Coverage dashboard](https://amirlivneh.github.io/bio-fuzz/)**: line coverage, corpus growth
 and open issues for every project, updated after each fuzzing run.
 
-bio-fuzz continuously fuzzes life-science libraries, such as chemprop, MONAI and Biopython, to find
+bio-fuzz continuously fuzzes life-science libraries, such as chemprop, MONAI, Biopython, anndata and Scanpy, to find
 wrong results as well as crashes and hangs. Each harness checks its output against an independent
 calculation or a known property, such as a rotated input giving a matching output. It fuzzes each
 API's settings and parameters together with its input data, and it files a GitHub issue for each
@@ -19,6 +19,8 @@ finding.
 | [`chemprop`](projects/chemprop) | [chemprop/chemprop](https://github.com/chemprop/chemprop) `main` | `molgraph`, `featurizer_settings`, `reaction`, `mol_featurizers`, `data_pipeline`, `metrics`, `model`, `train_config`, `uncertainty`, `mol_atom_bond`, `mab_cli` |
 | [`monai`](projects/monai) | [Project-MONAI/MONAI](https://github.com/Project-MONAI/MONAI) `dev` | `spatial`, `spacing`, `compose`, `patches`, `intensity`, `metrics`, `losses`, `sliding_window`, `networks`, `datasets`, `postprocessing`, `boxes`, `io`, `network_zoo`, `transform_zoo`, `inferers`, `score_zoo`, `detection`, `interactive`, `pathology`, `detection_pipeline`, `engines`, `readers`, `auto3dseg` |
 | [`biopython`](projects/biopython) | [biopython/biopython](https://github.com/biopython/biopython) `master` | `seq`, `seqio`, `align`, `features`, `seqio_files`, `align_files`, `searchio`, `phylo`, `motifs`, `pdb_files`, `records`, `sequtils`, `restriction`, `pairwise2`, `cluster`, `tree_build`, `codon` |
+| [`anndata`](projects/anndata) | [scverse/anndata](https://github.com/scverse/anndata) `main` | `io`, `subset`, `concat`, `backed`, `text` |
+| [`scanpy`](projects/scanpy) | [scverse/scanpy](https://github.com/scverse/scanpy) `main` | `preprocessing`, `rank_genes`, `hvg`, `neighbors`, `tools`, `readers` |
 
 What each target checks: [docs/targets.md](docs/targets.md).
 
