@@ -317,6 +317,8 @@ def _fuzz_once(project, target, corpus, seeds, findings, seconds, log, workers=1
         "edges": int(progress[-1][1]) if progress else 0,
         "features": int(progress[-1][2]) if progress else 0,
         "started": "INITED" in text or bool(progress),
+        # libFuzzer read the corpus and began to run its inputs: the harness itself works
+        "loading": "seed corpus:" in text,
         "tail": text[-3000:],
     }
 
@@ -653,6 +655,13 @@ def run_target(project: Project, target: str, seconds: int, corpus_root: Path, o
                 artifacts = [p for p in mine.iterdir()
                              if p.name.startswith(tuple(ARTIFACT_KINDS)) and p.name not in handled]
                 if not artifacts:
+                    if not r["started"] and r["loading"]:
+                        # A native crash while libFuzzer runs the corpus at startup, and a deadlock in
+                        # its crash handler that leaves no artifact (biopython motifs, December 2026):
+                        # the harness works, so this is a restart, not a broken harness.
+                        print(f"libFuzzer exited with {r['exit_code']} while it loaded the corpus, "
+                              "without an artifact; restarting", flush=True)
+                        continue
                     if not r["started"] or r["execs"] == 0:
                         raise HarnessError(f"{project.name}/{target} did not start:\n{r['tail']}")
                     print(f"libFuzzer exited with {r['exit_code']} without an artifact; restarting", flush=True)
