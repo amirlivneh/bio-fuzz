@@ -1,0 +1,15 @@
+name: anndata
+display_name: anndata
+description: Annotated data matrices, the standard in-memory and on-disk container for single-cell data.
+repo: https://github.com/scverse/anndata
+branch: main
+packages: [anndata]
+# anndata's development branch needs Python 3.13 or newer.
+python: "3.13"
+install:
+  # xarray and dask: lazy reading (read_lazy, read_elem_lazy).
+  - pip install "anndata @ git+https://github.com/scverse/anndata@{commit}" h5py zarr xarray dask
+# Per-target settings: see projects/chemprop/project.yaml for the list.
+targets:
+  text: {max_len: 8192}
+known_issues: []
