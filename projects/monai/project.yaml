@@ -14,6 +14,8 @@ install:
   - pip install --no-build-isolation "monai @ git+https://github.com/Project-MONAI/MONAI@{commit}" nibabel scipy scikit-learn scikit-image einops torchvision
   # pytorch-ignite: the engines target (trainers, evaluators, handlers).
   - pip install pytorch-ignite
+  # Image file libraries: the readers target (DICOM, NRRD, MetaImage, TIFF, whole slides).
+  - pip install itk pydicom pynrrd tifffile pillow
 # Per-target settings: see projects/chemprop/project.yaml for the list.
 targets:
   network_zoo: {timeout: 90}  # builds and runs whole networks; a HoVerNet input takes about 30 s
