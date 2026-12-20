@@ -17,8 +17,8 @@ finding.
 | Project | Upstream | Targets |
 |---|---|---|
 | [`chemprop`](projects/chemprop) | [chemprop/chemprop](https://github.com/chemprop/chemprop) `main` | `molgraph`, `featurizer_settings`, `reaction`, `mol_featurizers`, `data_pipeline`, `metrics`, `model`, `train_config`, `uncertainty`, `mol_atom_bond`, `mab_cli` |
-| [`monai`](projects/monai) | [Project-MONAI/MONAI](https://github.com/Project-MONAI/MONAI) `dev` | `spatial`, `spacing`, `compose`, `patches`, `intensity`, `metrics`, `losses`, `sliding_window`, `networks`, `datasets`, `postprocessing`, `boxes`, `io`, `network_zoo`, `transform_zoo`, `inferers`, `score_zoo`, `detection` |
-| [`biopython`](projects/biopython) | [biopython/biopython](https://github.com/biopython/biopython) `master` | `seq`, `seqio`, `align`, `features`, `seqio_files`, `align_files`, `searchio`, `phylo`, `motifs`, `pdb_files`, `records`, `sequtils`, `restriction`, `pairwise2`, `cluster` |
+| [`monai`](projects/monai) | [Project-MONAI/MONAI](https://github.com/Project-MONAI/MONAI) `dev` | `spatial`, `spacing`, `compose`, `patches`, `intensity`, `metrics`, `losses`, `sliding_window`, `networks`, `datasets`, `postprocessing`, `boxes`, `io`, `network_zoo`, `transform_zoo`, `inferers`, `score_zoo`, `detection`, `interactive`, `pathology`, `detection_pipeline`, `engines`, `readers`, `auto3dseg` |
+| [`biopython`](projects/biopython) | [biopython/biopython](https://github.com/biopython/biopython) `master` | `seq`, `seqio`, `align`, `features`, `seqio_files`, `align_files`, `searchio`, `phylo`, `motifs`, `pdb_files`, `records`, `sequtils`, `restriction`, `pairwise2`, `cluster`, `tree_build`, `codon` |
 
 What each target checks: [docs/targets.md](docs/targets.md).
 

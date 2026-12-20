@@ -38,6 +38,12 @@
 | `inferers` | `PatchInferer`, `SliceInferer` and `SlidingWindowInfererAdapt` give back the image with an identity network; diffusion, latent diffusion and ControlNet inferers with DDPM, DDIM, PNDM and rectified-flow schedulers sample reproducibly; saliency maps |
 | `score_zoo` | about 30 losses and 25 metrics over their settings: finite loss and gradient, same call gives the same result, batch order does not matter, a metric fed in two calls equals one call |
 | `detection` | `monai.apps.detection`: box coding round trip, flips, rotations and zooms undo themselves, mask round trip, clipping, anchors per cell, ATSS matching, non-maximum suppression, COCO score of a perfect prediction |
+| `interactive` | `monai.apps` DeepGrow, DeepEdit and NuClick click transforms: a click stays on its object through crops, resizes and restores; guidance signals are non-zero where the clicks are; label splitting and merging round trip |
+| `pathology` | `monai.apps.pathology`: HoVerNet instance maps, boundaries, centroids and types vs the drawn nuclei, array vs dictionary transforms; stain extraction and normalisation; `HoVerNetLoss`; the HoVerNet sliding-window inferer; probability-map NMS |
+| `detection_pipeline` | detection dictionary transforms (affine, zoom, flip, rotate, crop, mask conversion) on images with boxes drawn into them: each box still frames its object, and inverses restore it; `RetinaNetDetector` training losses and inference over backbones and samplers |
+| `engines` | `SupervisedTrainer`, `SupervisedEvaluator`, `EnsembleEvaluator`, `GanTrainer` and `AdversarialTrainer` with their handlers: iteration counts, checkpoints that reload, metric handlers vs the metric classes, batch-size invariance; learning-rate schedulers vs their formulas; `Novograd`, `LearningRateFinder`, `generate_param_groups` |
+| `readers` | files written with nibabel, pydicom, pynrrd, ITK, Pillow, NumPy and tifffile, read with every MONAI reader that accepts them: each voxel comes back with its value at its world position; two readers of one file agree; whole-slide regions and levels; the ITK bridge round trip |
+| `auto3dseg` | the Auto3DSeg dataset report vs NumPy and SciPy: image, foreground and per-label statistics, connected components, histograms, the dataset summary, `DataAnalyzer` report files, and the helper functions |
 
 **Biopython**:
 
@@ -58,3 +64,5 @@
 | `pairwise2` | `Bio.pairwise2` global and local alignment: compiled vs pure-Python implementation, vs `PairwiseAligner`, and vs the score recomputed from each returned alignment |
 | `cluster` | `Bio.Cluster` (C extension) vs NumPy: distance matrices, PCA reconstruction, k-means centroids, tree cuts and monotone linkage distances, k-medoids, SOM grids |
 | `features` | feature locations (joins, strands, fuzzy ends): `extract` vs direct slicing; GenBank location text round trip; record slicing, `reverse_complement` and addition keep each feature on the same letters |
+| `tree_build` | `Bio.Phylo.TreeConstruction`: identity distances vs their definition; neighbour joining and UPGMA give back the distances of tree-like and clock-like matrices; the parsimony score vs independent Fitch and Sankoff counts; the NNI search never returns a worse tree; `DistanceMatrix` edits and PHYLIP text |
+| `codon` | codon alignments and selection statistics: dN/dS (NG86, LWL85, YN00, ML), dN/dS matrices and the McDonald-Kreitman test agree between `Bio.codonalign` and `Bio.Align.analysis`, are symmetric and give 0 for identical sequences; `codonalign.build` and `codon_align` put each codon under its amino acid; `CodonSeq` and `CodonAligner` |
