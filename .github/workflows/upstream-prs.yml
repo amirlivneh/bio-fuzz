@@ -1,7 +1,7 @@
 # Fuzz open upstream pull requests, once a day: a bug found before a pull request is merged costs
 # its author the least. For each project, the most recently updated open pull requests that change
-# the package's Python files are installed at their head commit and every target is fuzzed for a
-# few minutes, starting from the latest corpora. A finding that bio-fuzz has no issue for yet is
+# the package's Python files and merge cleanly are installed as merged into the development branch,
+# and every target is fuzzed for a few minutes, starting from the latest corpora. A finding that bio-fuzz has no issue for yet is
 # filed here (never upstream, and no comment is posted there), labelled `upstream-pr`.
 #
 # Pull-request code is untrusted. It runs in a job that has read-only access and no token in its

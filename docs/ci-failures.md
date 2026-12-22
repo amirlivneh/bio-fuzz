@@ -62,6 +62,7 @@ so that the next check skips the run.
 | "The runner has received a shutdown signal" | A saved input uses all memory when replayed | Memory watchdog in replays; out of memory is counted, not filed (b686907) |
 | "did not start" (harness error) after "seed corpus:" and a deadlock kill | A native crash while libFuzzer loads the corpus leaves no artifact | Restart the worker instead of failing the job (4fbd73d) |
 | A `ci` smoke job "exceeded the maximum execution time of 1h0m0s" | New targets made one project's smoke fuzz longer than the job limit | Split the project's targets over two jobs with `--shard` |
+| `upstream-pull-requests`: "did not start" or "--prepare failed" with an `ImportError` | The pull request's branch is old and lacks the API that the harnesses import | Fuzz the pull request as merged into the development branch; skip it if it conflicts (`pick_pulls`) |
 
 Add a row for each new cause.
 

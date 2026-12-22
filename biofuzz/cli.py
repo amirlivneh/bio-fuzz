@@ -11,6 +11,7 @@ import platform
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from . import campaign, issues, readiness
@@ -263,9 +264,52 @@ def cmd_readiness(a) -> int:
     return 0
 
 
+def _merge_commit(api, number: int, tries: int = 5, wait: float = 3.0) -> str | None:
+    """GitHub's test merge of a pull request into its base branch, or None if there is none.
+
+    GitHub computes the merge in the background after the first request; until then ``mergeable``
+    is null."""
+    for attempt in range(tries):
+        if attempt:
+            time.sleep(wait)
+        pr = api("GET", f"pulls/{number}", None) or {}
+        if pr.get("mergeable") is not None:
+            return pr.get("merge_commit_sha") if pr["mergeable"] else None
+    return None
+
+
+def pick_pulls(project, api, count: int, wait: float = 3.0) -> list[dict]:
+    """Open upstream pull requests worth fuzzing: recently updated, not drafts, changing Python files
+    of the packages under test, and merging cleanly into the development branch.
+
+    The merged code is fuzzed, not the head of the pull request. The harnesses use the API of the
+    development branch, which a branch that started years ago does not have."""
+    pulls = api("GET", f"pulls?state=open&base={project.branch}&sort=updated&direction=desc&per_page=30", None) or []
+    picked = []
+    for pr in pulls:
+        if len(picked) >= count:
+            break
+        if pr.get("draft"):
+            continue
+        try:
+            files = api("GET", f"pulls/{pr['number']}/files?per_page=100", None) or []
+            if not any(f["filename"].endswith(".py") and f["filename"].split("/")[0] in project.packages for f in files):
+                continue
+            commit = _merge_commit(api, pr["number"], wait=wait)
+        except Exception as e:  # noqa: BLE001
+            print(f"{project.name}: skipped pull request {pr['number']}: {e}", file=sys.stderr)
+            continue
+        if not commit:
+            print(f"{project.name}: skipped pull request {pr['number']}: GitHub has no clean merge into "
+                  f"{project.branch}", file=sys.stderr)
+            continue
+        picked.append({"project": project.name, "pr": pr["number"], "commit": commit, "url": pr["html_url"],
+                       "python": project.python})
+    return picked
+
+
 def cmd_prs(a) -> int:
-    """GitHub Actions matrix of open upstream pull requests worth fuzzing: recently updated, not
-    drafts, and changing Python files of the packages under test."""
+    """GitHub Actions matrix of open upstream pull requests worth fuzzing (see ``pick_pulls``)."""
     include = []
     token = issues.token_from_env()
     for p in all_projects(a.root):
@@ -276,22 +320,9 @@ def cmd_prs(a) -> int:
             continue
         api = issues.github_api(m.group(1), token, os.environ.get("GITHUB_API_URL", "https://api.github.com"))
         try:
-            pulls = api("GET", "pulls?state=open&sort=updated&direction=desc&per_page=30", None) or []
+            include += pick_pulls(p, api, a.max)
         except Exception as e:  # noqa: BLE001
             print(f"{p.name}: could not list pull requests: {e}", file=sys.stderr)
-            continue
-        picked = 0
-        for pr in pulls:
-            if picked >= a.max or pr.get("draft"):
-                continue
-            try:
-                files = api("GET", f"pulls/{pr['number']}/files?per_page=100", None) or []
-            except Exception:  # noqa: BLE001
-                continue
-            if not any(f["filename"].endswith(".py") and f["filename"].split("/")[0] in p.packages for f in files):
-                continue
-            include.append({"project": p.name, "pr": pr["number"], "commit": pr["head"]["sha"], "url": pr["html_url"], "python": p.python})
-            picked += 1
     print(json.dumps({"include": include}))
     return 0
 

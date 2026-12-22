@@ -118,4 +118,5 @@ New issues start as `triage: needs-triage`; move them by hand to `triage: confir
 [`upstream-prs.yml`](../.github/workflows/upstream-prs.yml) fuzzes open upstream pull requests that
 touch the package once a day, with the saved corpora, and files only findings that are new compared
 with the tracker (label `upstream-pr`), so a bug can be reported while the pull request is still
-open. The pull request's code runs in a job without write access.
+open. It fuzzes the code as merged into the development branch, and skips pull requests that conflict
+with it or target another branch. The pull request's code runs in a job without write access.
