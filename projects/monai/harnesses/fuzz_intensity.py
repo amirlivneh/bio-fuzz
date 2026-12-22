@@ -252,10 +252,16 @@ def test_one_input(data: bytes) -> None:
     if kind in ("ScaleIntensityRange", "ScaleIntensityRangePercentiles") and a_max > a_min:
         # x - a_min is rounded to float32 at the magnitude of x and a_min, then divided by a tiny range
         tol *= max(1.0, 10 * max(float(np.abs(xd).max()), abs(a_min), abs(a_max)) / (a_max - a_min))
+    # With a_max == a_min the result is x - a_min + b_min, with no division to amplify the rounding. The
+    # float32 a_min (a percentile can fall between two float32 values) still moves it by about one unit
+    # in the last place of a_min, which is large next to a small result (issue 83: 0.03 at 900,000).
+    rounding = 0.0
+    if kind in ("ScaleIntensityRange", "ScaleIntensityRangePercentiles") and a_max == a_min:
+        rounding = 2 * float(np.finfo(np.float32).eps) * max(float(np.abs(xd).max()), abs(a_min))
     check_mask = finite & ~const if kind == "NormalizeIntensity" else finite  # constant groups: check above
     scale = max(1.0, float(np.abs(want[check_mask]).max()) if check_mask.any() else 1.0)
     err = float(np.abs(got[check_mask].astype(np.float64) - want[check_mask]).max()) if check_mask.any() else 0.0
-    harness.check(err <= tol * scale, f"{call} disagrees with its documented formula",
+    harness.check(err <= tol * scale + rounding, f"{call} disagrees with its documented formula",
                   check=f"{kind} matches formula", expected=want, got=got,
                   why="Intensity normalization feeds every model; a wrong formula shifts all inputs away from what "
                       "the model was trained on.")

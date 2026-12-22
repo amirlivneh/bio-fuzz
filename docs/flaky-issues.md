@@ -45,6 +45,7 @@ for a flaky finding, fixes bio-fuzz on `main`. This page is its playbook, and it
 | "Native crash (did not reproduce alone)" reopens | The plateau stop interrupts libFuzzer, and the target turns that into an exit, which writes a crash artifact | Artifacts written after the stop are deleted; unreproduced native crashes are counted, not filed (d484b8f) |
 | Wrong-result issue reopens with different output | State leaks between inputs in one process (a shared class-level list) | Clear the state per input; confirm findings alone before filing (7e04618) |
 | Batch-invariance check fails only sometimes | float32 rounding that depends on CPU and thread count | Repeat a failed check in float64 and file only if float64 also differs (1dcd5bb) |
+| "Matches formula" issue reopens with a tiny difference on large values | float32 rounding of a percentile when `a_min == a_max`; the tolerance only covered `a_max > a_min` | Allow the rounding of `a_min` in that case too (this row's commit) |
 | Job ends with "runner has received a shutdown signal" | Replay uses all memory | Memory watchdog in replays; out of memory is counted, not filed (b686907) |
 
 Add a row for each new cause.
