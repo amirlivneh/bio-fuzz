@@ -63,6 +63,7 @@ so that the next check skips the run.
 | "did not start" (harness error) after "seed corpus:" and a deadlock kill | A native crash while libFuzzer loads the corpus leaves no artifact | Restart the worker instead of failing the job (4fbd73d) |
 | A `ci` smoke job "exceeded the maximum execution time of 1h0m0s" | New targets made one project's smoke fuzz longer than the job limit | Split the project's targets over two jobs with `--shard` |
 | `upstream-pull-requests`: "did not start" or "--prepare failed" with an `ImportError` | The pull request's branch is old and lacks the API that the harnesses import | Fuzz the pull request as merged into the development branch; skip it if it conflicts (`pick_pulls`) |
+| "The runner has received a shutdown signal" in `readiness`, again | One C call allocates all memory and holds the interpreter lock, so the watchdog thread cannot run | A second process also watches the memory of a replay (`_MEMORY_GUARD`) |
 
 Add a row for each new cause.
 

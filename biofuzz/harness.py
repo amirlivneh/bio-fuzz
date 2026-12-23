@@ -49,6 +49,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import sys
 import time
 import traceback
@@ -694,8 +695,6 @@ def _wrap(test_one_input: Callable[[bytes], None], time_limit: float = 0) -> Cal
 
         return wrapped
 
-    import signal
-
     armed = [False]
     samples: list = []
 
@@ -826,6 +825,29 @@ def _sample_hang(seconds: float) -> None:
 
 
 OOM_EXIT = 3  # exit code of a replay stopped by the memory watchdog
+OOM_EXITS = (OOM_EXIT, -signal.SIGUSR1)  # subprocess return codes that mean out of memory, see _watch_memory
+
+# Runs as its own process: argv is the replay's process id and the limit in MB.
+_MEMORY_GUARD = """
+import os, signal, sys, time
+pid, limit = int(sys.argv[1]), float(sys.argv[2])
+page = os.sysconf("SC_PAGE_SIZE") / (1024 * 1024)
+while os.getppid() == pid:
+    try:
+        with open(f"/proc/{pid}/statm") as fh:
+            used = int(fh.read().split()[1]) * page
+    except OSError:  # the replay just ended
+        break
+    if used > limit and os.getppid() == pid:
+        sys.stderr.write(f"Out of memory: more than {limit:g} MB inside one call:\\n")
+        sys.stderr.flush()
+        os.kill(pid, signal.SIGUSR1)
+        time.sleep(2)
+        if os.getppid() == pid:
+            os.kill(pid, signal.SIGKILL)
+        break
+    time.sleep(0.05)
+"""
 
 
 def _rss_mb() -> float:
@@ -840,7 +862,12 @@ def _watch_memory(limit_mb: float) -> None:
     one input could take all of a runner's memory, and GitHub then loses the runner and fails the
     job. The stack is printed in faulthandler's layout, without the word "Traceback", so callers
     read the exit as a native failure and can pick the frame from it.
+
+    A thread cannot run while one C call holds the interpreter lock, for example ``b"-" * 10**10``.
+    A second process therefore watches too, with a limit 10% higher. It sends SIGUSR1, for which
+    faulthandler prints the stack without the lock, and the signal then ends the replay.
     """
+    import subprocess
     import threading
 
     if not os.path.exists("/proc/self/statm"):
@@ -859,6 +886,9 @@ def _watch_memory(limit_mb: float) -> None:
         os._exit(OOM_EXIT)
 
     threading.Thread(target=watch, daemon=True).start()
+    faulthandler.register(signal.SIGUSR1, all_threads=False, chain=True)
+    subprocess.Popen([sys.executable, "-I", "-S", "-c", _MEMORY_GUARD, str(os.getpid()), str(limit_mb * 1.1)],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
 
 
 def _reproduce(test_one_input: Callable[[bytes], None], path: str, as_json: bool) -> None:

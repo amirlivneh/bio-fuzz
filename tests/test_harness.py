@@ -152,3 +152,23 @@ def test_replay_stops_at_the_memory_limit(tmp_path):
                          capture_output=True, text=True, timeout=120)
     assert res.returncode == harness.OOM_EXIT
     assert "Out of memory" in res.stderr and "in test_one_input" in res.stderr
+
+
+def test_replay_stops_at_the_memory_limit_inside_one_c_call(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    script = tmp_path / "grow.py"
+    # one repeat holds the interpreter lock until all 3 GB are written, so no Python thread can run
+    script.write_text("from biofuzz import harness\n"
+                      "def test_one_input(data):\n"
+                      "    len(b'ab' * (3 << 29))\n"
+                      "harness.run(test_one_input)\n")
+    src = tmp_path / "in.bin"
+    src.write_bytes(b"x")
+    env = dict(os.environ, BIOFUZZ_RSS_LIMIT_MB="200")
+    res = subprocess.run([sys.executable, str(script), "--finding", str(src)], env=env,
+                         capture_output=True, text=True, timeout=120)
+    assert res.returncode in harness.OOM_EXITS
+    assert "Out of memory" in res.stderr and "in test_one_input" in res.stderr and "Traceback" not in res.stderr

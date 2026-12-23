@@ -559,7 +559,7 @@ def confirm_findings(project: Project, target: str, findings: Path, run: dict) -
                 again = None
         if kind == "hang":
             pick = hang_pick(project, err) if rc == 1 and not again else None
-            if again and again.get("kind") == "hang" or pick or rc == harness.OOM_EXIT:
+            if again and again.get("kind") == "hang" or pick or rc in harness.OOM_EXITS:
                 continue
         elif again and again.get("signature") == rec["signature"]:
             continue
