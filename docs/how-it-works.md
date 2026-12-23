@@ -109,7 +109,8 @@ answers into an **Upstream status** block at the top of each open issue:
   failing function or message are linked.
 * **Did behavior change silently?** The whole corpus is run on the latest release and on the
   development branch, and every checked output is compared; a difference opens a `behavior-change`
-  issue (set `regression: false` on a target to skip it).
+  issue (set `regression: false` on a target to skip it). Such an issue closes once its saved input
+  gives the same value on both versions.
 
 New issues start as `triage: needs-triage`; move them by hand to `triage: confirmed`,
 `upstream-candidate`, `reported-upstream` or `fixed-upstream`. Other labels: `default-settings`,

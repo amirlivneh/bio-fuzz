@@ -169,13 +169,26 @@ def status_lines(signature: str, dev: str, results: list[tuple[str, dict]], rela
 
 
 def check_issues(project: Project, api, envs: dict[str, Path], dev_commit: str, tags: list[str],
-                 dry_run: bool = False, log=print) -> int:
+                 dry_run: bool = False, log=print, run_url: str = "") -> int:
     """Replay every open issue of the project on each release and update its Upstream status."""
+    where = f"{project.name} commit {dev_commit[:10]}" + (f" ([run]({run_url}))" if run_url else "")
     done = 0
     for issue, data in issues.open_issue_inputs(api, project.name):
         marker = issues._MARKER_RE.search(issue["body"]).group(1).split("|", 2)
         target, signature = marker[1], marker[2]
         if target not in project.targets:
+            continue
+        if signature.startswith(issues.BEHAVIOR_CHANGE):
+            # Such an input passes on every version: the finding is the difference between two of them.
+            differs = still_differs(project, envs, target, signature, data, tags[-1] if tags else "", dev_commit)
+            if differs is None:
+                log(f"#{issue['number']}: the saved input could not be compared with the latest release")
+                continue
+            line = (f"- {tags[-1]} and the development branch (`{dev_commit[:10]}`) give "
+                    f"{'different values' if differs else 'the same value'} for the saved input.")
+            issues.update_readiness(api, issue, issues.readiness_block([line]), [], [], False, dry_run=dry_run, log=log)
+            issues.mark_reproduction(api, issue, differs, where, dry_run=dry_run, log=log)
+            done += 1
             continue
         results = [(tag, replay(envs[tag], project, target, data)) for tag in tags if tag in envs]
         finding = {"signature": signature, "message": issue.get("title", "").split("] ", 1)[-1],
@@ -262,7 +275,7 @@ def behavior_changes(base: dict, base_again: dict, head: dict, target: str, base
         if diff is None:
             continue
         check, old, new = diff
-        sig = f"behavior change: {check}"
+        sig = f"{issues.BEHAVIOR_CHANGE}{check}"
         rec = found.get(sig)
         size = len(base64.b64decode(b["input_b64"]))
         if rec is not None:
@@ -279,6 +292,27 @@ def behavior_changes(base: dict, base_again: dict, head: dict, target: str, base
             "why": issues.WHY["behavior-change"],
         }
     return list(found.values())
+
+
+def still_differs(project: Project, envs: dict[str, Path], target: str, signature: str, data: bytes,
+                  base_tag: str, dev: str) -> bool | None:
+    """Whether a behavior-change issue's saved input still gives different values on the two versions.
+
+    None when that cannot be told: a version is missing, the harness does not run on it, or the
+    release does not give the same answer twice.
+    """
+    if base_tag not in envs or dev not in envs:
+        return None
+    seconds = int(project.option(target, "timeout", 25)) * 3 + 120
+    with tempfile.TemporaryDirectory() as tmp:
+        Path(tmp, "input.bin").write_bytes(data)
+        runs = [digest(envs[ref], project, target, Path(tmp), seconds) for ref in (base_tag, base_tag, dev)]
+    if not all(runs):
+        return None
+    base, again, head = runs
+    if any(sha not in again or _first_difference(rec, again[sha]) is not None for sha, rec in base.items()):
+        return None
+    return any(f["signature"] == signature for f in behavior_changes(base, again, head, target, base_tag, dev))
 
 
 def issues_short(value: object) -> str:

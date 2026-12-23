@@ -148,6 +148,10 @@ def cmd_verify_issues(a) -> int:
         target = issues._MARKER_RE.search(issue["body"]).group(1).split("|")[1]
         if target not in project.targets:
             continue
+        if issues.issue_signature(issue).split("|", 2)[-1].startswith(issues.BEHAVIOR_CHANGE):
+            # One version alone cannot show a difference between two: readiness.check_issues compares them.
+            print(f"#{issue['number']} {issue['title']}: left to the readiness job")
+            continue
         unit = int(project.option(target, "timeout", 25))
         with tempfile.NamedTemporaryFile(suffix=".bin", delete=False) as fh:
             fh.write(data)
@@ -250,7 +254,8 @@ def cmd_readiness(a) -> int:
     tags = [t for t in tags if t in envs]
     if not a.no_issues:
         api = _api(a)
-        n = readiness.check_issues(project, api, envs, dev, tags, dry_run=a.dry_run)
+        n = readiness.check_issues(project, api, envs, dev, tags, dry_run=a.dry_run,
+                                   run_url=os.environ.get("RUN_URL", ""))
         print(f"{n} open issues checked against {len(tags)} releases")
     corpora = Path(a.corpora)
     if a.artifacts:

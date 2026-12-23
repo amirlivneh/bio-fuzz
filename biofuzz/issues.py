@@ -53,6 +53,7 @@ EVIDENCE_LABELS = {
 _PRIO_RE = re.compile(r"<!-- biofuzz-priority: (\w+) -->")
 _READY_RE = re.compile(r"<!-- biofuzz-readiness:start -->.*?<!-- biofuzz-readiness:end -->", re.DOTALL)
 _ORDER = ["low", "mid", "high"]
+BEHAVIOR_CHANGE = "behavior change: "  # how the signature of such a finding starts
 CLOSE_AFTER_PASSES = 3  # passing runs in a row before an issue is closed as fixed
 _PASSES_RE = re.compile(r"<!-- biofuzz-passes: (\d+) -->")
 MARKER = "biofuzz-signature"

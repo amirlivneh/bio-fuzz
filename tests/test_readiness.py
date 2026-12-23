@@ -44,3 +44,48 @@ def test_behavior_changes_reports_only_stable_real_differences():
 def test_input_that_passes_on_the_development_branch_is_not_called_a_regression():
     lines, labels, regression = readiness.status_lines(SIG, "abcdef123456", [("1.4.0", PASS), ("1.5.1", PASS)], [], PASS)
     assert not regression and labels == [] and "Does not reproduce on the development branch" in lines[0]
+
+
+def _behavior_issue(monkeypatch, head_values, again_values=(1.0,)):
+    """Run the open-issue check on one behavior-change issue; returns (the issue, the API calls)."""
+    from biofuzz import issues
+
+    body = ("<!-- biofuzz-signature: demo|metrics|behavior change: dice -->\n<!-- biofuzz-input: AAE= -->\n"
+            "### What goes wrong\n\n### Reproduce\n")
+    issue = {"number": 7, "title": "[demo/metrics] x", "body": body, "state": "open",
+             "labels": [{"name": issues.STALE_LABEL}]}
+    calls = []
+
+    def api(method, path, payload=None):
+        calls.append((method, path, payload))
+        return [issue] if method == "GET" and "page=1" in path else []
+
+    class Demo:
+        name, repo, targets = "demo", "", ["metrics"]
+
+        def option(self, target, key, default=None):
+            return default
+
+    runs = {"new": [list(head_values)], "1.0.0": [[1.0], list(again_values)]}
+    monkeypatch.setattr(readiness, "digest", lambda python, *a: {"s": _rec("s", runs[python].pop(0))})
+    monkeypatch.setattr(readiness, "replay", lambda *a: PASS)
+    readiness.check_issues(Demo(), api, {"1.0.0": "1.0.0", "new": "new"}, "new", ["1.0.0"], log=lambda *a: None)
+    return issue, calls
+
+
+def test_behavior_change_issue_stays_open_while_the_versions_differ(monkeypatch):
+    from biofuzz import issues
+
+    issue, calls = _behavior_issue(monkeypatch, [2.0])
+    assert "give different values" in issue["body"] and "biofuzz-passes" not in issue["body"]
+    assert ("DELETE", f"issues/7/labels/{issues.STALE_LABEL}", None) in calls
+
+
+def test_behavior_change_issue_counts_as_passing_once_the_versions_agree(monkeypatch):
+    issue, _ = _behavior_issue(monkeypatch, [1.0])
+    assert "give the same value" in issue["body"] and "<!-- biofuzz-passes: 1 -->" in issue["body"]
+
+
+def test_behavior_change_issue_is_left_alone_when_the_release_is_not_deterministic(monkeypatch):
+    _, calls = _behavior_issue(monkeypatch, [2.0], again_values=[5.0])
+    assert all(method == "GET" for method, _, _ in calls)
