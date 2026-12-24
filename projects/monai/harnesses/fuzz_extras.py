@@ -1,0 +1,422 @@
+#!/usr/bin/env python3
+"""Fuzz MONAI's remaining handlers, the learning rate finder and smaller network blocks.
+
+1. ``fft_conv``: ``DepthwiseFFTConv2d`` and ``DepthwiseFFTConv3d`` give the result of the plain depthwise
+   convolution with the same weights, with and without channel chunks, and refuse other settings.
+2. ``fcn``: ``GCN``, ``Refine``, ``FCN`` and ``MCFCN`` keep the image size, give the same output for the
+   same input, and treat each item of a batch alone.
+3. ``tensorboard``: ``TensorBoardStatsHandler`` writes each loss and metric at its step, and
+   ``TensorBoardImageHandler`` writes an image at each interval; the log is read back and compared.
+4. ``probmap``: ``ProbMapProducer`` saves, for each slide, a map with each probability at its location.
+5. ``config``: ``print_config``, ``print_debug_info`` and the system information helpers name the
+   installed versions.
+6. ``lrfinder``: ``LearningRateFinder`` tries learning rates inside the requested range in rising
+   order, restores the model and the optimizer afterwards, and reports the steepest point of its
+   own history.
+"""
+
+import contextlib
+import copy
+import io
+import logging
+import os
+import shutil
+import tempfile
+import types
+import warnings
+
+from biofuzz import harness
+import numpy as np
+
+with harness.instrumented_imports("monai"):
+    from ignite.engine import Engine
+    import torch
+    from torch import nn
+
+    import monai
+    from monai.config import deviceconfig
+    from monai.data import DataLoader, Dataset, MetaTensor
+    from monai.handlers import ProbMapProducer, TensorBoardImageHandler, TensorBoardStatsHandler
+    from monai.networks.blocks.fcn import FCN, GCN, MCFCN, Refine
+    from monai.networks.blocks.hyena import DepthwiseFFTConv2d, DepthwiseFFTConv3d
+    from monai.optimizers import LearningRateFinder
+
+warnings.filterwarnings("ignore")
+logging.disable(logging.CRITICAL)
+torch.set_num_threads(1)
+
+MODES = ["fft_conv", "fcn", "tensorboard", "probmap", "config", "lrfinder"]
+WORK = tempfile.mkdtemp(prefix="fuzz_extras_")
+WHY = "Training scripts rely on these parts without a second look. A wrong result here changes a log, a saved map or a model with no error."
+NETS = {}
+
+
+def check(cond, summary, name, expected=None, got=None, why=WHY):
+    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=why)
+
+
+def close(a, b, tol=1e-4):
+    a, b = torch.as_tensor(np.asarray(a)).double(), torch.as_tensor(np.asarray(b)).double()
+    return a.shape == b.shape and bool(torch.allclose(a, b, atol=tol, rtol=tol, equal_nan=True))
+
+
+def mode_fft_conv(p, seed, work):
+    nd = p.pick([2, 3])
+    ch = p.int(1, 4)
+    k = p.pick([1, 3, 5])
+    shape = [p.int(1, 7) for _ in range(nd)]
+    batch = p.int(1, 2)
+    chunk = p.pick([0, 0, 1, 2, 8])
+    bad = p.pick(["groups", "padding", "bias", "channels", "even kernel"]) if p.int(0, 7) == 0 else None
+    kw = dict(in_channels=ch, out_channels=ch, kernel_size=k, groups=ch, padding=k // 2, bias=False, fft_chunk_size=chunk)
+    if bad == "groups":
+        kw.update(in_channels=2, out_channels=2, groups=1)
+    elif bad == "padding":
+        kw.update(kernel_size=3, padding=0)
+    elif bad == "bias":
+        kw["bias"] = True
+    elif bad == "channels":
+        kw["out_channels"] = ch * 2
+    elif bad == "even kernel":
+        kw.update(kernel_size=4, padding=2)
+    harness.note("settings", dict(spatial_dims=nd, image=[batch, kw["in_channels"], *shape], **kw))
+    harness.feature("fft_conv", nd, k, chunk, bad)
+    torch.manual_seed(seed)
+    with harness.rejects(strict=True) as r:
+        conv = (DepthwiseFFTConv2d if nd == 2 else DepthwiseFFTConv3d)(**kw)
+        x = torch.as_tensor(p.floats(batch * kw["in_channels"] * int(np.prod(shape)), -3.0, 3.0).astype(np.float32).reshape(batch, kw["in_channels"], *shape))
+        with torch.no_grad():
+            got = conv(x)
+    if bad in ("groups", "padding", "bias", "channels"):
+        check(not r.ok, "The FFT convolution accepts settings that it documents as unsupported", "fft_conv: refused", "an error", bad)
+        return
+    if not r.ok:
+        return
+    fn = nn.functional.conv2d if nd == 2 else nn.functional.conv3d
+    with torch.no_grad():
+        want = fn(x, conv.weight, None, 1, kw["padding"], 1, kw["groups"])
+    check(close(got, want, 1e-3), "The FFT convolution differs from the plain depthwise convolution with the same weights", "fft_conv: plain convolution", want, got,
+          why="A network gives another prediction when it switches to the faster FFT layer.")
+
+
+def cached(name, build):
+    """Keep one network between inputs: each holds a ResNet-50, about 100 MB."""
+    if name not in NETS:
+        NETS.clear()
+        torch.manual_seed(7)
+        NETS[name] = build().eval()
+    return NETS[name]
+
+
+def mode_fcn(p, seed, work):
+    kind = p.pick(["gcn", "refine", "fcn", "mcfcn"])
+    harness.feature("fcn", kind)
+    batch = p.int(1, 2)
+    if kind == "gcn":
+        cin, planes, ks = p.int(1, 3), p.int(1, 3), p.pick([1, 3, 7])
+        side = p.int(2, 9)
+        x = torch.as_tensor(p.floats(batch * cin * side * side, -2.0, 2.0).astype(np.float32).reshape(batch, cin, side, side))
+        harness.note("settings", dict(inplanes=cin, planes=planes, ks=ks, image=list(x.shape)))
+        torch.manual_seed(seed)
+        with harness.rejects(strict=True) as r:
+            net = GCN(cin, planes, ks).eval()
+            with torch.no_grad():
+                out, again = net(x), net(x)
+                single = net(x[:1])
+        want = [batch, planes, side, side]
+    elif kind == "refine":
+        planes = p.int(1, 3)
+        side = p.int(2, 9)
+        x = torch.as_tensor(p.floats(batch * planes * side * side, -2.0, 2.0).astype(np.float32).reshape(batch, planes, side, side))
+        harness.note("settings", dict(planes=planes, image=list(x.shape)))
+        torch.manual_seed(seed)
+        with harness.rejects(strict=True) as r:
+            net = Refine(planes).eval()
+            with torch.no_grad():
+                out, again = net(x), net(x)
+                single = net(x[:1])
+        want = [batch, planes, side, side]
+    else:
+        out_ch = p.int(1, 2)
+        mode = p.pick(["bilinear", "transpose"])
+        cin = 3 if kind == "fcn" else p.pick([1, 2, 4])
+        side = 32
+        x = torch.as_tensor(p.floats(batch * cin * side * side, -2.0, 2.0).astype(np.float32).reshape(batch, cin, side, side))
+        harness.note("settings", dict(kind=kind, in_channels=cin, out_channels=out_ch, upsample_mode=mode, image=list(x.shape)))
+        with harness.rejects(strict=True) as r:
+            if kind == "fcn":
+                net = cached(("fcn", out_ch, mode), lambda: FCN(out_channels=out_ch, upsample_mode=mode, pretrained=False, progress=False))
+            else:
+                net = cached(("mcfcn", cin, out_ch, mode), lambda: MCFCN(in_channels=cin, out_channels=out_ch, upsample_mode=mode, pretrained=False, progress=False))
+            with torch.no_grad():
+                out, again = net(x), net(x)
+                single = net(x[:1])
+        want = [batch, out_ch, side, side]
+    if not r.ok:
+        return
+    check(list(out.shape) == want and bool(torch.isfinite(out).all()), "The block gives another output size than documented, or values that are not finite", "fcn: output",
+          want, list(out.shape))
+    check(torch.equal(out, again), "The block gives another output for the same input", "fcn: same input", out, again)
+    scale = float(out.abs().max()) + 1.0
+    check(close(out[:1] / scale, single / scale, 1e-3), "The output for an item changes with the other items of its batch in evaluation mode", "fcn: batch items", single, out[:1])
+
+
+def read_scalars(folder):
+    from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
+
+    acc = EventAccumulator(folder, size_guidance={"scalars": 0, "images": 0})
+    acc.Reload()
+    scalars = {tag: [(e.step, e.value) for e in acc.Scalars(tag)] for tag in acc.Tags().get("scalars", [])}
+    images = {tag: [e.step for e in acc.Images(tag)] for tag in acc.Tags().get("images", [])}
+    return scalars, images
+
+
+def mode_tensorboard(p, seed, work):
+    epochs, iters = p.int(1, 3), p.int(1, 4)
+    losses = np.round(p.floats(epochs * iters, 0.0, 5.0), 3).reshape(epochs, iters)
+    form = p.pick(["scalar", "tensor", "dict", "none", "vector"])
+    iteration_log = p.pick([True, False, 2])
+    epoch_log = p.pick([True, False, 2])
+    tag = p.pick(["Loss", "train_loss"])
+    with_state = p.bool()
+    images = p.bool()
+    interval = p.int(1, 2)
+    epoch_level = p.bool()
+    own_writer = p.bool()
+    harness.note("settings", dict(epochs=epochs, iterations=iters, losses=losses.tolist(), output=form, iteration_log=iteration_log, epoch_log=epoch_log, tag_name=tag,
+                                  state_attributes=with_state, images=images, interval=interval, epoch_level=epoch_level))
+    harness.feature("tensorboard", form, iteration_log, epoch_log, images)
+
+    def step(engine, batch):
+        value = float(losses[engine.state.epoch - 1, (engine.state.iteration - 1) % iters])
+        engine.state.metrics["accuracy"] = value / 10
+        engine.state.best = value + 1
+        out = {"scalar": value, "tensor": torch.tensor(value), "dict": {"a": value, "b": torch.tensor(value * 2), "skip": torch.zeros(2)}, "none": None,
+               "vector": torch.zeros(3)}[form]
+        return [torch.full((1, 1, 4, 5), value), None, out] if images else out
+
+    from torch.utils.tensorboard import SummaryWriter
+
+    writer = SummaryWriter(log_dir=work) if own_writer else None
+    stats = None
+    with harness.rejects(strict=True) as r:
+        engine = Engine(step)
+        kw = dict(summary_writer=writer) if own_writer else dict(log_dir=work)
+        stats = TensorBoardStatsHandler(iteration_log=iteration_log, epoch_log=epoch_log, tag_name=tag, state_attributes=["best"] if with_state else None,
+                                        output_transform=(lambda o: o[2]) if images else (lambda o: o), **kw)
+        stats.attach(engine)
+        if images:
+            shower = TensorBoardImageHandler(interval=interval, epoch_level=epoch_level, batch_transform=lambda b: (b, b), output_transform=lambda o: o[0],
+                                             summary_writer=stats._writer)
+            shower.attach(engine)
+        try:
+            engine.run([torch.zeros(1, 1, 4, 5)] * iters, max_epochs=epochs)
+        finally:
+            # Close the log before the work folder is removed, also after an error.
+            stats.close()
+            if writer is not None:
+                writer.close()
+    if not r.ok:
+        return
+    scalars, shown = read_scalars(work)
+    flat = losses.reshape(-1)
+    every = 1 if iteration_log is True else iteration_log
+    want = {}
+    if iteration_log is not False and form in ("scalar", "tensor"):
+        want[tag] = [(i + 1, float(v)) for i, v in enumerate(flat) if (i + 1) % every == 0]
+    elif iteration_log is not False and form == "dict":
+        want["a"] = [(i + 1, float(v)) for i, v in enumerate(flat) if (i + 1) % every == 0]
+        want["b"] = [(i + 1, float(v) * 2) for i, v in enumerate(flat) if (i + 1) % every == 0]
+    every_e = 1 if epoch_log is True else epoch_log
+    if epoch_log is not False:
+        ends = [(e + 1, float(losses[e, -1])) for e in range(epochs) if (e + 1) % every_e == 0]
+        if ends:
+            want["accuracy"] = [(e, v / 10) for e, v in ends]
+            if with_state:
+                want["best"] = [(e, v + 1) for e, v in ends]
+    want = {k: v for k, v in want.items() if v}
+    same = set(scalars) == set(want) and all(len(scalars[k]) == len(want[k]) and all(a[0] == b[0] and abs(a[1] - b[1]) < 1e-4 for a, b in zip(scalars[k], want[k]))
+                                             for k in want)
+    check(same, "The TensorBoard log does not hold each loss and metric at its step", "tensorboard: scalars", want, scalars,
+          why="The training curve that a researcher reads shows other values than the run produced.")
+    if images:
+        count = (epochs if epoch_level else epochs * iters) // interval
+        got = sum(len(v) for v in shown.values())
+        check(got >= count and (count == 0) == (got == 0), "The TensorBoard log does not hold an image for each interval", "tensorboard: images", count, shown)
+
+
+def mode_probmap(p, seed, work):
+    n_images = p.int(1, 3)
+    sizes = [(p.int(1, 4), p.int(1, 4)) for _ in range(n_images)]
+    postfix = p.pick(["", "_prob"])
+    dtype = p.pick([np.float64, np.float32])
+    records, samples = [], []
+    for i, size in enumerate(sizes):
+        locs = [(y, x) for y in range(size[0]) for x in range(size[1])]
+        records.append({"name": f"slide{i}", "num_patches": len(locs), "mask_size": size})
+        for k, loc in enumerate(locs):
+            samples.append((f"slide{i}", loc, round(0.01 * (k + 1) + 0.1 * i, 4)))
+    order = np.random.RandomState(seed).permutation(len(samples))
+    samples = [samples[j] for j in order]
+    batch_size = p.int(1, 3)
+    float_loc = p.bool()
+    harness.note("settings", dict(sizes=sizes, postfix=postfix, batch_size=batch_size, float_locations=float_loc))
+    harness.feature("probmap", n_images, batch_size, float_loc)
+    batches = []
+    for start in range(0, len(samples), batch_size):
+        part = samples[start : start + batch_size]
+        locs = torch.as_tensor([s[1] for s in part])
+        image = MetaTensor(torch.zeros(len(part), 1, 2, 2), meta={"name": [s[0] for s in part], "mask_location": locs.float() if float_loc else locs})
+        batches.append({"image": image, "pred": torch.as_tensor([s[2] for s in part])})
+
+    out_dir = os.path.join(work, "maps")
+    with harness.rejects(strict=True) as r:
+        engine = Engine(lambda eng, batch: {"pred": batch["pred"]})
+        engine.data_loader = types.SimpleNamespace(dataset=types.SimpleNamespace(image_data=records))
+        producer = ProbMapProducer(output_dir=out_dir, output_postfix=postfix, dtype=dtype)
+        producer.attach(engine)
+        engine.run(batches, max_epochs=1)
+    if not r.ok:
+        return
+    for i, size in enumerate(sizes):
+        path = os.path.join(out_dir, f"slide{i}{'_' + postfix.strip('_') if postfix else ''}.npy")
+        found = [f for f in os.listdir(out_dir)] if os.path.isdir(out_dir) else []
+        if not os.path.isfile(path):
+            match = [f for f in found if f.startswith(f"slide{i}")]
+            check(len(match) == 1, "ProbMapProducer does not save one map for each slide", "probmap: file", f"slide{i}*.npy", found)
+            if len(match) != 1:
+                return
+            path = os.path.join(out_dir, match[0])
+        got = np.load(path)
+        want = np.zeros(size)
+        for name, loc, prob in samples:
+            if name == f"slide{i}":
+                want[loc] = prob
+        check(got.shape == tuple(size) and np.allclose(got, want, atol=1e-6), "A saved probability map does not hold each probability at its location", "probmap: values",
+              want.tolist(), got.tolist(), why="A tumour heat map lights up at other places of the slide than the model predicted.")
+    check(producer.num_done_images == n_images, "ProbMapProducer reports another number of finished slides", "probmap: count", n_images, producer.num_done_images)
+    with harness.rejects(strict=True) as r:
+        bad = Engine(lambda eng, batch: batch)
+        bad.data_loader = types.SimpleNamespace(dataset=types.SimpleNamespace(image_data=[]))
+        ProbMapProducer(output_dir=out_dir).attach(bad)
+        bad.run([[1]], max_epochs=1)
+    check(not r.ok, "ProbMapProducer accepts a batch that is not a dictionary", "probmap: refuses list batch", "an error", "accepted")
+
+
+def mode_config(p, seed, work):
+    kind = p.pick(["config", "debug", "system", "values"])
+    harness.feature("config", kind)
+    buf = io.StringIO()
+    with harness.rejects(strict=True) as r:
+        if kind == "config":
+            deviceconfig.print_config(file=buf)
+        elif kind == "debug":
+            deviceconfig.print_debug_info(file=buf)
+        elif kind == "system":
+            deviceconfig.print_system_info(file=buf)
+            deviceconfig.print_gpu_info(file=buf)
+            info = deviceconfig.get_system_info()
+            gpu = deviceconfig.get_gpu_info()
+        else:
+            values = deviceconfig.get_config_values()
+            optional = deviceconfig.get_optional_config_values()
+    if not r.ok:
+        return
+    text = buf.getvalue()
+    if kind in ("config", "debug"):
+        check(monai.__version__ in text and torch.__version__ in text and "Numpy version" in text, "print_config does not name the installed MONAI, NumPy and PyTorch versions",
+              "config: versions", (monai.__version__, torch.__version__), text[:400], why="A bug report carries wrong version information.")
+    elif kind == "system":
+        check("System" in info and "Num GPUs" in gpu and len(text.splitlines()) >= 3, "The system information misses the operating system or the GPU count",
+              "config: system info", ("System", "Num GPUs"), (list(info)[:5], list(gpu)[:5]))
+    else:
+        check(values.get("MONAI") == monai.__version__ and values.get("Pytorch") == torch.__version__ and "Nibabel" in optional and "scikit-image" in optional,
+              "get_config_values reports other versions than the installed ones", "config: values", (monai.__version__, torch.__version__), dict(values))
+
+
+def mode_lrfinder(p, seed, work):
+    n, feats = p.int(2, 8), p.int(1, 3)
+    xs = torch.as_tensor(p.floats(n * feats, -2.0, 2.0).astype(np.float32).reshape(n, feats))
+    ys = torch.as_tensor(p.floats(n, -2.0, 2.0).astype(np.float32).reshape(n, 1))
+    data = [{"image": xs[i], "label": ys[i]} for i in range(n)]
+    start_lr = p.pick([None, 1e-4, 1e-3])
+    end_lr = p.pick([0.1, 1.0, 10.0])
+    num_iter = p.int(2, 12)
+    kw = dict(start_lr=start_lr, end_lr=end_lr, num_iter=num_iter, step_mode=p.pick(["exp", "linear"]), smooth_f=p.pick([0.0, 0.05, 0.5]), diverge_th=p.pick([5, 2, 1000]),
+              accumulation_steps=p.int(1, 2), auto_reset=p.bool())
+    with_val = p.bool()
+    memory_cache = p.bool()
+    batch = p.int(1, 3)
+    harness.note("settings", dict(samples=n, batch_size=batch, validation=with_val, memory_cache=memory_cache, **kw))
+    harness.feature("lrfinder", kw["step_mode"], with_val, memory_cache, kw["auto_reset"])
+    torch.manual_seed(seed)
+    model = nn.Linear(feats, 1)
+    opt = torch.optim.SGD(model.parameters(), lr=1e-2)
+    before = copy.deepcopy(model.state_dict())
+    with harness.rejects(strict=True) as r, contextlib.redirect_stdout(io.StringIO()):
+        finder = LearningRateFinder(model, opt, nn.MSELoss(), memory_cache=memory_cache, cache_dir=None if memory_cache else work, verbose=False)
+        finder.range_test(DataLoader(Dataset(data), batch_size=batch), DataLoader(Dataset(data), batch_size=batch) if with_val else None, **kw)
+        lrs, losses = list(finder.history["lr"]), list(finder.history["loss"])
+        part = finder.get_lrs_and_losses(skip_start=0, skip_end=0)
+        steep = finder.get_steepest_gradient(skip_start=0, skip_end=0)
+    if not r.ok:
+        return
+    first = 1e-2 if start_lr is None else start_lr
+    check(1 <= len(lrs) <= num_iter and len(lrs) == len(losses), "The learning rate finder runs more steps than num_iter, or none", "lrfinder: steps", f"1..{num_iter}", len(lrs))
+    check(all(b > a for a, b in zip(lrs, lrs[1:])) and lrs[0] >= first * (1 - 1e-6) and lrs[-1] <= end_lr * (1 + 1e-6),
+          "The tried learning rates do not rise from the start value to the end value", "lrfinder: range", (first, end_lr), lrs,
+          why="The suggested learning rate comes from a range that the user did not ask for.")
+    if len(lrs) == num_iter:
+        check(abs(lrs[-1] - end_lr) <= 1e-6 * end_lr, "The last tried learning rate is not end_lr", "lrfinder: last rate", end_lr, lrs[-1])
+    if kw["auto_reset"]:
+        after = model.state_dict()
+        check(all(torch.equal(before[k], after[k]) for k in before) and abs(opt.param_groups[0]["lr"] - 1e-2) < 1e-12,
+              "After the range test with auto_reset the model or the optimizer differs from its state before", "lrfinder: reset", "the state before the test",
+              dict(lr=opt.param_groups[0]["lr"]), why="Training continues from weights that the search damaged.")
+    if len(part[1]) >= 2 and all(np.isfinite(part[1])):
+        idx = int(np.gradient(np.asarray(part[1])).argmin())
+        check(steep == (part[0][idx], part[1][idx]), "get_steepest_gradient does not return the point of the steepest loss decrease", "lrfinder: steepest",
+              (part[0][idx], part[1][idx]), steep)
+    if p.bool():
+        import matplotlib
+
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+
+        with harness.rejects(strict=True) as r, contextlib.redirect_stdout(io.StringIO()):
+            ax = finder.plot(skip_start=0, skip_end=0, log_lr=p.bool(), steepest_lr=p.bool())
+        plt.close("all")
+        if r.ok:
+            check(ax is not None, "plot returns no axes", "lrfinder: plot", "axes", ax)
+    # Checked last, so that the checks above still run while this one fails.
+    check(len(part[0]) == len(lrs) and len(part[1]) == len(losses), "get_lrs_and_losses without skipping drops a part of the history", "lrfinder: history", len(lrs),
+          len(part[0]), why="The plot and the suggested learning rate ignore the last tried value.")
+
+
+RUN = {name: globals()["mode_" + name] for name in MODES}
+
+
+def test_one_input(data: bytes) -> None:
+    p = harness.Params(data)
+    mode = p.pick(MODES)
+    seed = p.int(0, 20)
+    harness.note("mode", mode)
+    harness.feature("mode", mode)
+    work = tempfile.mkdtemp(dir=WORK)
+    try:
+        RUN[mode](p, seed, work)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def seeds():
+    out = []
+    for i in range(len(MODES)):
+        out.append(bytes([i]) + bytes(64))
+        for k in range(14):
+            out.append(bytes([i]) + bytes([(5 * i + 19 * j + 41 * k + j * k) % 256 for j in range(200)]))
+    return out
+
+
+if __name__ == "__main__":
+    harness.run(test_one_input, seeds=seeds)

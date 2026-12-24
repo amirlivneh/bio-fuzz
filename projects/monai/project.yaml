@@ -18,10 +18,17 @@ install:
   - pip install itk pydicom pynrrd tifffile pillow
   # Libraries that compute the same things: the vs_simpleitk, vs_torchio and vs_torchmetrics targets.
   - pip install SimpleITK torchio torchmetrics "torch<2.16" "torchvision<0.29"
+  # jsonschema: the bundle target (verify_metadata checks metadata against a schema).
+  # pandas: the data_utils target (CSVDataset and CSVIterableDataset).
+  # matplotlib and tensorboard: the utilities and extras targets (figures and TensorBoard logs).
+  - pip install jsonschema pandas matplotlib tensorboard
 # Per-target settings: see projects/chemprop/project.yaml for the list.
 targets:
   network_zoo: {timeout: 90}  # builds and runs whole networks; a HoVerNet input takes about 30 s
   inferers: {timeout: 60}
   detection_pipeline: {timeout: 90}  # one mode trains a ResNet-50 RetinaNet
   engines: {timeout: 120}  # whole training runs with validation and checkpoints
+  net_utils: {timeout: 60}  # builds the MAISI networks and the DiNTS search space
+  generative: {timeout: 60}  # samples from small diffusion models and transformers
+  extras: {timeout: 60}  # the first FCN input builds a ResNet-50
 known_issues: []

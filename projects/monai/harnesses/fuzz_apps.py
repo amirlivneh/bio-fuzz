@@ -1,0 +1,577 @@
+#!/usr/bin/env python3
+"""Fuzz MONAI's download helpers, public dataset classes and ITK bridge with local files only.
+
+Every download reads a ``file://`` address inside the work folder. No request leaves the machine.
+
+1. ``download``: ``download_url`` copies exactly the source bytes, checks the hash before it keeps the
+   file, and refuses a wrong hash; ``check_hash`` against ``hashlib``.
+2. ``extract``: ``extractall`` and ``download_and_extract`` unpack zip, tar and tar.gz archives to the
+   same files, skip a folder that already holds files, and refuse a wrong hash or an unknown type.
+3. ``mednist``: ``MedNISTDataset`` on a local folder: the training, validation and test sections are
+   disjoint, cover every image, have the documented sizes and carry the label of the class folder.
+4. ``decathlon``: ``DecathlonDataset`` and ``CrossValidation`` on a local task folder: sections and
+   folds are disjoint and complete, loaded volumes equal the files, properties equal ``dataset.json``.
+5. ``deepgrow``: ``create_dataset`` writes one mask for each label region, with the voxels of that
+   label, in 2-D and 3-D.
+6. ``itk``: a ``MetaTensor`` survives the round trip through an ITK image with its values and affine;
+   ``monai_to_itk_affine`` and ``itk_to_monai_affine`` undo each other; ``monai_to_itk_ddf``.
+"""
+
+import hashlib
+import json
+import logging
+import os
+import shutil
+import tarfile
+import tempfile
+import warnings
+import zipfile
+
+from biofuzz import harness
+import nibabel as nib
+import numpy as np
+from PIL import Image
+
+with harness.instrumented_imports("monai"):
+    import torch
+
+    from monai.apps import CrossValidation, DecathlonDataset, MedNISTDataset, check_hash, download_and_extract, download_url, extractall
+    import monai.apps.utils as apps_utils
+    from monai.apps.deepgrow.dataset import create_dataset
+    from monai.apps.utils import create_temp_dir, get_filename_from_url
+    from monai.data import MetaTensor
+    from monai.data.itk_torch_bridge import (
+        get_itk_image_center,
+        itk_image_to_metatensor,
+        itk_to_monai_affine,
+        metatensor_to_itk_image,
+        monai_to_itk_affine,
+        monai_to_itk_ddf,
+    )
+    from monai.transforms import LoadImaged
+
+warnings.filterwarnings("ignore")
+logging.disable(logging.CRITICAL)
+torch.set_num_threads(1)
+
+MODES = ["download", "extract", "mednist", "decathlon", "deepgrow", "itk"]
+WORK = tempfile.mkdtemp(prefix="fuzz_apps_")
+WHY = "Tutorials and training scripts fetch their data through these helpers. A wrong result here trains or tests a model on other data than intended."
+HASHES = ["md5", "sha1", "sha256", "sha512"]
+
+
+def check(cond, summary, name, expected=None, got=None, why=WHY):
+    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=why)
+
+
+class FakeResponse:
+    def __init__(self, headers):
+        self.headers = headers
+        self.text = ""
+
+
+class FakeRequests:
+    """Stands in for the ``requests`` module, so that a file name lookup never opens a connection."""
+
+    def __init__(self, name=None):
+        self.name = name
+
+    def head(self, url, allow_redirects=True):
+        return FakeResponse({"Content-Disposition": f'attachment; filename="{self.name}"'} if self.name else {})
+
+    def get(self, url):
+        return FakeResponse({})
+
+
+def digest(path, kind):
+    h = hashlib.new(kind)
+    with open(path, "rb") as f:
+        h.update(f.read())
+    return h.hexdigest()
+
+
+def read(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def mode_download(p, seed, work):
+    payload = p.bytes(p.int(0, 60)) or b""
+    src = os.path.join(work, "source.bin")
+    with open(src, "wb") as f:
+        f.write(payload)
+    kind = p.pick(HASHES)
+    right = digest(src, kind)
+    case = p.pick(["right", "right", "wrong", "none", "upper", "unknown type", "missing source", "existing", "existing wrong"])
+    nested = p.bool()
+    dest = os.path.join(work, "a", "b", "copy.bin") if nested else os.path.join(work, "copy.bin")
+    harness.note("settings", dict(case=case, hash_type=kind, size=len(payload), nested_folder=nested))
+    harness.feature("download", case, kind)
+    url = "file://" + src
+    kw = dict(hash_val=right, hash_type=kind)
+    if case == "wrong":
+        kw["hash_val"] = right[:-1] + ("0" if right[-1] != "0" else "1")
+    elif case == "none":
+        kw = dict(hash_val=None, hash_type=None)
+    elif case == "upper":
+        kw["hash_type"] = kind.upper()
+    elif case == "unknown type":
+        kw["hash_type"] = "crc32"
+    elif case == "missing source":
+        url = "file://" + os.path.join(work, "absent.bin")
+    elif case.startswith("existing"):
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        with open(dest, "wb") as f:
+            f.write(payload if case == "existing" else payload + b"x")
+    with harness.rejects(strict=True) as r:
+        download_url(url, filepath=dest, progress=p.bool(), **kw)
+    if case in ("wrong", "unknown type", "missing source", "existing wrong"):
+        check(not r.ok, "download_url accepts a file with a wrong hash, an unknown hash type or a missing source", "download: refused", "an error", case,
+              why="A corrupted or replaced download is used as if it were the published file.")
+        if case in ("wrong", "missing source"):
+            check(not os.path.exists(dest), "download_url leaves a file behind after a failed check", "download: nothing kept", "no file", dest)
+        return
+    check(r.ok, "download_url refuses a file with the right hash", "download: accepted", "a file", str(r.error)[:300])
+    check(os.path.isfile(dest) and read(dest) == payload, "download_url writes other bytes than the source holds", "download: bytes", payload, read(dest) if os.path.isfile(dest) else None)
+    for k in HASHES:
+        want = digest(src, k)
+        check(check_hash(dest, want, k) is True and check_hash(dest, want[::-1] + "0", k) is False, "check_hash accepts a wrong value or refuses the right one",
+              "download: check_hash", dict(right=True, wrong=False), k)
+    check(check_hash(dest, None) is True and check_hash(os.path.join(work, "absent.bin"), right, kind) is False, "check_hash without a value is not True, or a "
+          "missing file passes", "download: check_hash edge cases", (True, False), None)
+    tmp = create_temp_dir(os.path.join(work, "made", "temp"))
+    check(os.path.isdir(tmp), "create_temp_dir does not create the folder", "download: temp dir", "a folder", tmp)
+
+
+def build_tree(p):
+    """A small file tree under one base folder: relative path -> bytes."""
+    tree = {}
+    for i in range(p.int(1, 4)):
+        sub = p.pick(["", "sub", "sub/deep"])
+        name = f"file{i}.{p.pick(['txt', 'bin', 'json'])}"
+        tree[os.path.join(sub, name) if sub else name] = bytes([65 + i]) * p.int(0, 20)
+    return tree
+
+
+def write_archive(path, kind, base, tree):
+    if kind == "zip":
+        with zipfile.ZipFile(path, "w") as z:
+            for rel, content in tree.items():
+                z.writestr(f"{base}/{rel}", content)
+    else:
+        staging = tempfile.mkdtemp(dir=os.path.dirname(path))
+        for rel, content in tree.items():
+            full = os.path.join(staging, base, rel)
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "wb") as f:
+                f.write(content)
+        with tarfile.open(path, "w:gz" if kind == "tar.gz" else "w") as t:
+            t.add(os.path.join(staging, base), arcname=base)
+        shutil.rmtree(staging)
+
+
+def tree_matches(root, base, tree):
+    return all(os.path.isfile(os.path.join(root, base, rel)) and read(os.path.join(root, base, rel)) == content for rel, content in tree.items())
+
+
+def mode_extract(p, seed, work):
+    kind = p.pick(["zip", "tar", "tar.gz"])
+    base = "archive"
+    tree = build_tree(p)
+    odd_name = p.int(0, 4) == 0
+    arch = os.path.join(work, "archive.data" if odd_name else f"archive.{kind}")
+    write_archive(arch, kind, base, tree)
+    hkind = p.pick(HASHES)
+    right = digest(arch, hkind)
+    case = p.pick(["plain", "plain", "hash", "wrong hash", "unknown type", "download", "download named", "download mismatch"])
+    out = os.path.join(work, "out")
+    file_type = kind if odd_name or p.bool() else ""
+    harness.note("settings", dict(archive=os.path.basename(arch), kind=kind, files=sorted(tree), case=case, file_type=file_type, hash_type=hkind))
+    harness.feature("extract", kind, case, odd_name)
+    if case in ("plain", "hash", "wrong hash", "unknown type"):
+        kw = {}
+        if case == "hash":
+            kw = dict(hash_val=right, hash_type=hkind)
+        elif case == "wrong hash":
+            kw = dict(hash_val=right[::-1] + "0", hash_type=hkind)
+        elif case == "unknown type":
+            other = os.path.join(work, "archive.rar")
+            shutil.copy(arch, other)
+            arch, file_type = other, ""
+        with harness.rejects(strict=True) as r:
+            extractall(arch, output_dir=out, file_type=file_type, **kw)
+        if case in ("wrong hash", "unknown type"):
+            check(not r.ok and not os.path.exists(os.path.join(out, base)), "extractall unpacks an archive with a wrong hash or an unknown type", "extract: refused",
+                  "an error", case)
+            return
+        check(r.ok, "extractall refuses a valid archive", "extract: accepted", sorted(tree), str(r.error)[:300])
+        check(tree_matches(out, base, tree), "extractall does not write the files of the archive with their content", "extract: files", sorted(tree),
+              sorted(os.path.relpath(os.path.join(d, f), out) for d, _, fs in os.walk(out) for f in fs))
+        first = os.path.join(out, base, sorted(tree)[0])
+        with open(first, "wb") as f:
+            f.write(b"edited")
+        with harness.rejects(strict=True) as r:
+            extractall(arch, output_dir=out, file_type=file_type)
+        check(r.ok and read(first) == b"edited", "extractall overwrites a folder that already holds files", "extract: existing folder kept", b"edited", read(first))
+        return
+    ext = "." + kind
+    served = f"archive{ext}"
+    if odd_name:
+        shutil.move(arch, os.path.join(work, served))
+        arch = os.path.join(work, served)
+    url = "file://" + arch
+    old = apps_utils.requests
+    apps_utils.requests = FakeRequests(served if p.bool() else None)
+    try:
+        if case == "download":
+            dest = p.pick(["", os.path.join(work, "cache", "saved" + ext), os.path.join(work, "cache", "saved")])
+        elif case == "download named":
+            dest = os.path.join(work, "cache", "named" + ext)
+        else:
+            dest = os.path.join(work, "cache", "saved" + (".zip" if kind != "zip" else ".tar"))
+        with harness.rejects(strict=True) as r:
+            name = get_filename_from_url(url)
+            download_and_extract(url, filepath=dest, output_dir=out, hash_val=right if p.bool() else None, hash_type=hkind, progress=False)
+    finally:
+        apps_utils.requests = old
+    if case == "download mismatch":
+        check(not r.ok, "download_and_extract accepts a file name whose extension differs from the address", "extract: extension mismatch", "an error", dest)
+        return
+    check(r.ok, "download_and_extract refuses a valid archive", "extract: download accepted", sorted(tree), str(r.error)[:300])
+    check(name == served, "get_filename_from_url returns another name than the address or the server gives", "extract: file name", served, name)
+    check(tree_matches(out, base, tree), "download_and_extract does not write the files of the archive with their content", "extract: download files", sorted(tree),
+          sorted(os.path.relpath(os.path.join(d, f), out) for d, _, fs in os.walk(out) for f in fs))
+
+
+def mode_mednist(p, seed, work):
+    root = os.path.join(work, "root")
+    classes = ["AbdomenCT", "BreastMRI", "CXR", "Hand"][: p.int(1, 4)]
+    files = {}
+    staging = os.path.join(work, "staging") if p.bool() else root
+    for ci, cls in enumerate(classes):
+        os.makedirs(os.path.join(staging, "MedNIST", cls))
+        for k in range(p.int(1, 6)):
+            arr = np.full((4, 4), (ci * 40 + k * 7) % 256, dtype=np.uint8)
+            arr[0, 0] = p.int(0, 255)
+            rel = os.path.join(cls, f"{k:03d}.png")
+            Image.fromarray(arr).save(os.path.join(staging, "MedNIST", rel))
+            files[rel] = (ci, arr)
+    os.makedirs(root, exist_ok=True)
+    download = staging != root
+    kw = dict(seed=seed, val_frac=p.pick([0.0, 0.1, 0.2, 0.34]), test_frac=p.pick([0.0, 0.1, 0.2, 0.34]), cache_rate=p.pick([0.0, 1.0]), progress=False, num_workers=1)
+    harness.note("settings", dict(classes=classes, images=len(files), download=download, **kw))
+    harness.feature("mednist", len(classes), download)
+
+    class Local(MedNISTDataset):
+        pass
+
+    old = apps_utils.requests
+    if download:
+        tar = os.path.join(work, "served", "MedNIST.tar.gz")
+        os.makedirs(os.path.dirname(tar))
+        with tarfile.open(tar, "w:gz") as t:
+            t.add(os.path.join(staging, "MedNIST"), arcname="MedNIST")
+        Local.resource = "file://" + tar
+        Local.md5 = digest(tar, "md5")
+        apps_utils.requests = FakeRequests(None)
+    try:
+        with harness.rejects(strict=True) as r:
+            parts = {}
+            for i, section in enumerate(["training", "validation", "test"]):
+                ds = Local(root_dir=root, section=section, download=download and i == 0, **kw)
+                parts[section] = (ds, [ds[j] for j in range(len(ds))])
+            num = parts["training"][0].get_num_classes()
+    finally:
+        apps_utils.requests = old
+    if not r.ok:
+        return
+    n = len(files)
+    want = {"test": int(n * kw["test_frac"]), "validation": int(n * kw["val_frac"])}
+    want["training"] = n - want["test"] - want["validation"]
+    got = {s: len(items) for s, (_, items) in parts.items()}
+    check(got == want, "The MedNIST sections do not have the sizes that val_frac and test_frac define", "mednist: section sizes", want, got)
+    seen = []
+    for section, (ds, items) in parts.items():
+        for rec, item in zip(ds.data, items):
+            rel = os.path.relpath(rec["image"], os.path.join(root, "MedNIST"))
+            seen.append(rel)
+            cls_index, arr = files[rel]
+            check(item["label"] == cls_index and item["class_name"] == classes[cls_index], "A MedNIST item carries the label of another class folder", "mednist: label",
+                  (cls_index, classes[cls_index]), (item["label"], item["class_name"]), why="The classifier trains on wrong labels.")
+            check(np.array_equal(np.asarray(item["image"]).T if np.asarray(item["image"]).shape == arr.T.shape else np.asarray(item["image"]), arr) or
+                  np.array_equal(np.asarray(item["image"]), arr.T), "A MedNIST item holds other pixels than its file", "mednist: pixels", arr.tolist(),
+                  np.asarray(item["image"]).tolist())
+    check(sorted(seen) == sorted(files), "The MedNIST sections overlap, or miss an image", "mednist: sections partition", sorted(files), sorted(seen),
+          why="Test images leak into training, so the reported accuracy is too high.")
+    check(num == len(classes), "get_num_classes differs from the number of class folders", "mednist: classes", len(classes), num)
+    with harness.rejects(strict=True) as r:
+        Local(root_dir=root, section="holdout", download=False, **kw)
+    check(not r.ok, "MedNISTDataset accepts an unknown section", "mednist: unknown section", "an error", "holdout")
+
+
+def write_task(folder, p, n_train, n_test):
+    os.makedirs(os.path.join(folder, "imagesTr"))
+    os.makedirs(os.path.join(folder, "labelsTr"))
+    os.makedirs(os.path.join(folder, "imagesTs"))
+    vols = {}
+    training, test = [], []
+    for i in range(n_train + n_test):
+        shape = (p.int(2, 4), p.int(2, 4), p.int(2, 4))
+        img = (np.arange(int(np.prod(shape))).reshape(shape) + 10 * i).astype(np.float32)
+        name = f"case_{i:03d}.nii.gz"
+        if i < n_train:
+            lab = (img % 3).astype(np.uint8)
+            nib.save(nib.Nifti1Image(img, np.eye(4)), os.path.join(folder, "imagesTr", name))
+            nib.save(nib.Nifti1Image(lab, np.eye(4)), os.path.join(folder, "labelsTr", name))
+            training.append({"image": f"./imagesTr/{name}", "label": f"./labelsTr/{name}"})
+            vols[name] = (img, lab)
+        else:
+            nib.save(nib.Nifti1Image(img, np.eye(4)), os.path.join(folder, "imagesTs", name))
+            test.append(f"./imagesTs/{name}")
+            vols[name] = (img, None)
+    props = {"name": "Hippocampus", "description": "fuzz", "reference": "none", "licence": "CC0", "tensorImageSize": "3D", "modality": {"0": "MRI"},
+             "labels": {"0": "background", "1": "Anterior", "2": "Posterior"}, "numTraining": n_train, "numTest": n_test, "training": training, "test": test}
+    with open(os.path.join(folder, "dataset.json"), "w") as f:
+        json.dump(props, f)
+    return vols, props
+
+
+def mode_decathlon(p, seed, work):
+    task = "Task04_Hippocampus"
+    root = os.path.join(work, "root")
+    download = p.bool()
+    staging = os.path.join(work, "staging") if download else root
+    # An empty test list is rare, because it stops the class before the other checks.
+    n_train, n_test = p.int(1, 7), p.int(1, 2) if p.int(0, 9) else 0
+    vols, props = write_task(os.path.join(staging, task), p, n_train, n_test)
+    os.makedirs(root, exist_ok=True)
+    val_frac = p.pick([0.0, 0.2, 0.34, 0.5])
+    kw = dict(seed=seed, val_frac=val_frac, cache_rate=p.pick([0.0, 1.0]), progress=False, num_workers=1)
+    harness.note("settings", dict(training=n_train, test=n_test, download=download, **kw))
+    harness.feature("decathlon", download, n_train)
+
+    class Local(DecathlonDataset):
+        pass
+
+    old = apps_utils.requests
+    if download:
+        tar = os.path.join(work, "served", task + ".tar")
+        os.makedirs(os.path.dirname(tar))
+        with tarfile.open(tar, "w") as t:
+            t.add(os.path.join(staging, task), arcname=task)
+        Local.resource = {task: "file://" + tar}
+        Local.md5 = {task: digest(tar, "md5")}
+        apps_utils.requests = FakeRequests(None)
+    try:
+        with harness.rejects(strict=True) as r:
+            parts = {}
+            for i, section in enumerate(["training", "validation", "test"]):
+                ds = Local(root_dir=root, task=task, section=section, download=download and i == 0, **kw)
+                parts[section] = (ds, [ds[j] for j in range(len(ds))])
+    finally:
+        apps_utils.requests = old
+    if not r.ok:
+        return
+    val_len = int(n_train * val_frac)
+    got = {s: len(items) for s, (_, items) in parts.items()}
+    want = {"training": n_train - val_len, "validation": val_len, "test": n_test}
+    check(got == want, "The Decathlon sections do not have the sizes that val_frac and dataset.json define", "decathlon: section sizes", want, got)
+    tr_idx, va_idx = parts["training"][0].get_indices().tolist(), parts["validation"][0].get_indices().tolist()
+    check(sorted(tr_idx + va_idx) == list(range(n_train)), "The training and validation sections overlap, or miss a case", "decathlon: sections partition",
+          list(range(n_train)), sorted(tr_idx + va_idx), why="Validation cases leak into training, so the reported Dice is too high.")
+    for section, (ds, items) in parts.items():
+        for rec, item in zip(ds.data, items):
+            name = os.path.basename(rec["image"])
+            img, lab = vols[name]
+            check(np.array_equal(np.asarray(item["image"]), img), "A Decathlon item holds another volume than its file", "decathlon: image", img.shape,
+                  np.asarray(item["image"]).shape)
+            if section != "test":
+                check(os.path.basename(rec["label"]) == name and np.array_equal(np.asarray(item["label"]), lab), "A Decathlon item holds the label of another case",
+                      "decathlon: label", name, os.path.basename(rec["label"]), why="The network trains on masks that belong to other scans.")
+    ds = parts["training"][0]
+    keys = ["name", "numTraining", "labels"]
+    check(ds.get_properties(keys) == {k: props[k] for k in keys} and ds.get_properties()["modality"] == props["modality"], "get_properties differs from dataset.json",
+          "decathlon: properties", {k: props[k] for k in keys}, ds.get_properties(keys))
+    nfolds = p.int(2, 4)
+    if n_train >= nfolds:
+        with harness.rejects(strict=True) as r:
+            cv = CrossValidation(dataset_cls=Local, nfolds=nfolds, seed=seed, root_dir=root, task=task, section="training", download=False, cache_rate=0.0, progress=False)
+            held = [[os.path.basename(d["image"]) for d in cv.get_dataset(folds=k).data] for k in range(nfolds)]
+            hold = p.int(0, nfolds - 1)
+            rest = [os.path.basename(d["image"]) for d in cv.get_dataset(folds=[k for k in range(nfolds) if k != hold]).data]
+        if r.ok:
+            flat = sorted(n for fold in held for n in fold)
+            names = sorted(k for k, v in vols.items() if v[1] is not None)
+            check(flat == names, "The cross validation folds overlap, or miss a case", "decathlon: folds partition", names, flat,
+                  why="A case is validated in two folds or in none, so the cross validation score is wrong.")
+            check(sorted(rest + held[hold]) == names and not set(rest) & set(held[hold]), "The training folds overlap with the held-out fold", "decathlon: folds disjoint",
+                  names, sorted(rest + held[hold]))
+    with harness.rejects(strict=True) as r:
+        Local(root_dir=root, task="Task99_Unknown", section="training", download=False)
+    check(not r.ok, "DecathlonDataset accepts an unknown task", "decathlon: unknown task", "an error", "Task99_Unknown")
+
+
+def mode_deepgrow(p, seed, work):
+    n = p.int(1, 3)
+    dimension = p.pick([2, 3])
+    with_label = p.int(0, 5) > 0
+    relative = p.bool()
+    use_base = p.bool()
+    limit = p.pick([0, 0, 1, 2])
+    src = os.path.join(work, "src")
+    os.makedirs(src)
+    datalist, vols = [], []
+    for i in range(n):
+        shape = (p.int(2, 4), p.int(2, 4), p.int(2, 4))
+        img = (np.arange(int(np.prod(shape))).reshape(shape) + 100 * i).astype(np.float32)
+        lab = np.asarray([p.pick([0, 0, 1, 2, 5]) for _ in range(int(np.prod(shape)))], dtype=np.uint8).reshape(shape)
+        nib.save(nib.Nifti1Image(img, np.eye(4)), os.path.join(src, f"img{i}.nii.gz"))
+        nib.save(nib.Nifti1Image(lab, np.eye(4)), os.path.join(src, f"lab{i}.nii.gz"))
+        item = {"image": f"img{i}.nii.gz" if use_base else os.path.join(src, f"img{i}.nii.gz")}
+        if with_label:
+            item["label"] = f"lab{i}.nii.gz" if use_base else os.path.join(src, f"lab{i}.nii.gz")
+        datalist.append(item)
+        vols.append((img, lab))
+    out = os.path.join(work, "out")
+    harness.note("settings", dict(volumes=[list(v[0].shape) for v in vols], labels=[v[1].tolist() for v in vols] if with_label else None, dimension=dimension,
+                                  relative_path=relative, limit=limit, base_dir=use_base))
+    harness.feature("deepgrow", dimension, with_label, relative)
+    with harness.rejects(strict=True) as r:
+        new = create_dataset(datalist, output_dir=out, dimension=dimension, pixdim=(1.0, 1.0, 1.0), base_dir=src if use_base else None, limit=limit, relative_path=relative)
+    if not r.ok:
+        return
+    used = vols[:limit] if limit else vols
+    want = []
+    for vi, (img, lab) in enumerate(used):
+        if dimension == 3:
+            want += [(vi, None, int(v)) for v in np.unique(lab) if v != 0] if with_label else [(vi, None, None)]
+        else:
+            for sid in range(img.shape[-1]):
+                if not with_label:
+                    want.append((vi, sid, None))
+                else:
+                    want += [(vi, sid, int(v)) for v in np.unique(lab[..., sid]) if v != 0]
+    check(len(new) == len(want), "create_dataset does not write one entry for each label region", "deepgrow: entries", len(want), len(new),
+          why="Interactive segmentation trains on a list that misses organs, or holds some twice.")
+    for entry, (vi, sid, region) in zip(new, want):
+        img, lab = used[vi]
+        path = entry["image"] if os.path.isabs(entry["image"]) else os.path.join(out, entry["image"])
+        if not os.path.isfile(path):
+            check(False, "create_dataset returns an image path that does not exist", "deepgrow: image path", "an existing file", entry["image"])
+            continue
+        saved = np.load(path)
+        ref = np.moveaxis(img, -1, 0)
+        ref = ref if sid is None else ref[sid]
+        check(np.allclose(saved, ref, atol=1e-4), "create_dataset saves other image values than the volume holds", "deepgrow: image", ref.shape, saved.shape)
+        if region is not None:
+            lpath = entry["label"] if os.path.isabs(entry["label"]) else os.path.join(out, entry["label"])
+            mask = np.load(lpath)
+            lref = np.moveaxis(lab, -1, 0)
+            lref = lref if sid is None else lref[sid]
+            check(entry["region"] == region and np.array_equal(mask, (lref == region).astype(np.float32)), "create_dataset saves a mask that is not the region of its label",
+                  "deepgrow: mask", (lref == region).astype(int).tolist(), mask.tolist())
+        if relative:
+            check(not os.path.isabs(entry["image"]), "With relative_path=True create_dataset returns absolute paths", "deepgrow: relative paths", "a path below the output folder",
+                  entry["image"], why="A dataset list that should move with its folder still points at the machine that made it.")
+
+
+def mode_itk(p, seed, work):
+    import itk
+
+    nd = p.pick([2, 3])
+    shape = [p.int(2, 5) for _ in range(nd)]
+    kind = p.pick(["tensor", "affine", "ddf"])
+    harness.feature("itk", kind, nd)
+    spacing = [p.pick([1.0, 0.5, 2.0, 1.5]) for _ in range(nd)]
+    origin = [float(p.int(-5, 5)) for _ in range(nd)]
+    flip = [p.pick([1.0, 1.0, -1.0]) for _ in range(nd)]
+    affine = np.eye(nd + 1)
+    affine[:nd, :nd] = np.diag(np.asarray(spacing) * np.asarray(flip))
+    affine[:nd, nd] = origin
+    data = p.floats(int(np.prod(shape)), -5.0, 5.0).astype(np.float32).reshape(1, *shape)
+    harness.note("settings", dict(shape=shape, spacing=spacing, origin=origin, direction=flip, kind=kind))
+    with harness.rejects(strict=True) as r:
+        mt = MetaTensor(torch.as_tensor(data), affine=torch.as_tensor(affine))
+        image = metatensor_to_itk_image(mt, channel_dim=0, dtype=np.float32)
+        back = itk_image_to_metatensor(image, dtype=torch.float32)
+    if not r.ok:
+        return
+    if kind == "tensor":
+        check(list(back.shape) == [1, *shape] and torch.equal(back.as_tensor(), torch.as_tensor(data)), "A MetaTensor changes its values on the round trip through an ITK image",
+              "itk: values", data.tolist(), back.tolist(), why="Registration with ITK runs on another image than MONAI loaded.")
+        # The MetaTensor is in RAS space, and the bridge returns the ITK (LPS) affine: the first two axes change sign.
+        lps = np.diag([-1.0, -1.0] + [1.0] * (nd - 1)) @ affine
+        check(np.allclose(np.asarray(back.affine), lps, atol=1e-5), "A MetaTensor changes its affine on the round trip through an ITK image", "itk: affine", lps.tolist(),
+              np.asarray(back.affine).tolist(), why="The image moves in world space, so it no longer lines up with its mask.")
+        check(np.allclose(np.asarray(image.GetSpacing()), spacing[::1], atol=1e-6) or np.allclose(sorted(np.asarray(image.GetSpacing())), sorted(spacing), atol=1e-6),
+              "The ITK image has another voxel spacing than the affine defines", "itk: spacing", spacing, list(image.GetSpacing()))
+    elif kind == "affine":
+        m = np.eye(nd + 1)
+        if p.bool():
+            ang = p.pick([0.0, 0.3, -0.7])
+            m[0, 0], m[0, 1], m[1, 0], m[1, 1] = np.cos(ang), -np.sin(ang), np.sin(ang), np.cos(ang)
+        m[:nd, :nd] *= p.pick([1.0, 1.2, 0.8])
+        m[:nd, nd] = [p.pick([0.0, 1.0, -2.5]) for _ in range(nd)]
+        center = [float(p.int(0, s - 1)) for s in shape] if p.bool() else None
+        harness.note("affine_matrix", m.tolist())
+        with harness.rejects(strict=True) as r:
+            if center is None and p.bool():
+                center = list(get_itk_image_center(image))
+            matrix, translation = monai_to_itk_affine(image, torch.as_tensor(m), center_of_rotation=center)
+            again = itk_to_monai_affine(image, matrix, translation, center_of_rotation=center)
+            ident_m, ident_t = monai_to_itk_affine(image, torch.eye(nd + 1, dtype=torch.float64))
+            ref = itk_to_monai_affine(image, matrix, translation, center_of_rotation=center, reference_image=image) if p.bool() else None
+        if not r.ok:
+            return
+        check(np.allclose(np.asarray(again), m, atol=1e-4), "monai_to_itk_affine followed by itk_to_monai_affine does not give back the matrix", "itk: affine round trip",
+              m.tolist(), np.asarray(again).tolist(), why="A transform found by ITK registration is applied wrongly by MONAI.")
+        check(np.allclose(np.asarray(ident_m), np.eye(nd), atol=1e-6) and np.allclose(np.asarray(ident_t), 0, atol=1e-6), "The identity matrix does not convert to the ITK "
+              "identity transform", "itk: identity", np.eye(nd).tolist(), (np.asarray(ident_m).tolist(), np.asarray(ident_t).tolist()))
+        if ref is not None:
+            check(np.allclose(np.asarray(ref), m, atol=1e-4), "With the image itself as reference image the converted matrix changes", "itk: same reference image", m.tolist(),
+                  np.asarray(ref).tolist())
+    else:
+        ddf = p.floats(nd * int(np.prod(shape)), -2.0, 2.0).astype(np.float32).reshape(nd, *shape)
+        with harness.rejects(strict=True) as r:
+            field = monai_to_itk_ddf(image, ddf.copy())
+            zero = monai_to_itk_ddf(image, np.zeros_like(ddf))
+        if not r.ok:
+            return
+        arr = itk.GetArrayFromImage(field)
+        check(list(arr.shape) == [*shape, nd] and not itk.GetArrayFromImage(zero).any(), "The ITK displacement field has another size than the image, or a zero field "
+              "is not zero", "itk: displacement size", [*shape, nd], list(arr.shape))
+        direction = np.asarray(image.GetDirection())
+        want = np.einsum("ij,...j->...i", direction, np.moveaxis(ddf, 0, -1)[..., ::-1] * np.asarray(image.GetSpacing()))
+        check(np.allclose(arr, want, atol=1e-4), "The ITK displacement field is not the MONAI field in world units and ITK axis order", "itk: displacement values",
+              want.tolist(), arr.tolist(), why="A deformation found in MONAI moves the image somewhere else in ITK.")
+        check(np.allclose(np.asarray(field.GetSpacing()), np.asarray(image.GetSpacing())) and np.allclose(np.asarray(field.GetOrigin()), np.asarray(image.GetOrigin())),
+              "The ITK displacement field does not carry the spacing and origin of the image", "itk: displacement geometry", list(image.GetSpacing()), list(field.GetSpacing()))
+
+
+RUN = {name: globals()["mode_" + name] for name in MODES}
+
+
+def test_one_input(data: bytes) -> None:
+    p = harness.Params(data)
+    mode = p.pick(MODES)
+    seed = p.int(0, 20)
+    harness.note("mode", mode)
+    harness.feature("mode", mode)
+    work = tempfile.mkdtemp(dir=WORK)
+    try:
+        RUN[mode](p, seed, work)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def seeds():
+    out = []
+    for i in range(len(MODES)):
+        out.append(bytes([i]) + bytes(64))
+        for k in range(14):
+            out.append(bytes([i]) + bytes([(5 * i + 19 * j + 41 * k + j * k) % 256 for j in range(200)]))
+    return out
+
+
+if __name__ == "__main__":
+    harness.run(test_one_input, seeds=seeds)
