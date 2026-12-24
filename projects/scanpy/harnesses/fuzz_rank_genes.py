@@ -176,7 +176,7 @@ def test_one_input(data: bytes) -> None:
         harness.check(not diffs, f"rank_genes_groups ({method}) differs from an independent calculation", check=f"rank_genes_groups {method}",
                       expected="SciPy/NumPy statistics", got="; ".join(diffs)[:1500],
                       why="Marker genes and their p-values are how clusters are named and how findings are reported.")
-        action = p.pick(["storage", "df", "filter"])
+        action = p.pick(["storage", "df", "filter", "illico", "mask"])
         harness.feature("then", action)
         if action == "storage" and method != "logreg":
             other = adata.copy()
@@ -193,6 +193,47 @@ def test_one_input(data: bytes) -> None:
                 harness.check(same,
                               "rank_genes_groups gives different scores for dense and sparse input", check="rank_genes_groups storage agree",
                               expected={k: float(v) for k, v in a.items()}, got={k: float(v) for k, v in b.items()})
+        elif action == "illico" and method == "wilcoxon":
+            kw2 = {**kw, "method": "wilcoxon_illico"}
+            other = adata.copy()
+            harness.code(f"other = adata.copy()", f"sc.tl.rank_genes_groups(other, {groupby!r}, **{kw2!r})")
+            with harness.rejects(strict=True) as r4:
+                sc.tl.rank_genes_groups(other, groupby, **kw2)
+            if r4.ok:
+                r2 = other.uns["rank_genes_groups"]
+                bad = []
+                for g in tested:
+                    for field in ("scores", "pvals", "pvals_adj", "logfoldchanges"):
+                        a = np.sort(np.asarray(res[field][g], dtype=float))
+                        b = np.sort(np.asarray(r2[field][g], dtype=float))
+                        if a.shape != b.shape or not close(a, b, rtol=2e-3, atol=2e-3):
+                            bad.append(f"group {g} {field}: wilcoxon {a.tolist()}, wilcoxon_illico {b.tolist()}")
+                harness.check(not bad, "rank_genes_groups gives different results for method='wilcoxon' and method='wilcoxon_illico'",
+                              check="rank_genes_groups illico agrees", expected="the same statistics", got="; ".join(bad)[:1500],
+                              why="The documentation presents wilcoxon_illico as a faster implementation of the same test.")
+        elif action == "mask" and method != "logreg":
+            mask = np.array([p.bool() for _ in range(adata.n_vars)])
+            if not mask.any():
+                mask[0] = True
+            kw2 = {**kw, "mask_var": mask}
+            kw2.pop("n_genes", None)
+            other = adata.copy()
+            harness.code(f"other = adata.copy()", f"sc.tl.rank_genes_groups(other, {groupby!r}, **{ {**kw2, 'mask_var': mask.tolist()}!r})")
+            with harness.rejects(strict=True) as r5:
+                sc.tl.rank_genes_groups(other, groupby, **kw2)
+            if r5.ok and "n_genes" not in kw:
+                r2 = other.uns["rank_genes_groups"]
+                kept = set(adata.var_names[mask])
+                bad = []
+                for g in tested:
+                    full = dict(zip(names[g], np.asarray(res["scores"][g], dtype=float)))
+                    part = dict(zip(r2["names"][g], np.asarray(r2["scores"][g], dtype=float)))
+                    if set(part) != kept:
+                        bad.append(f"group {g}: genes {sorted(part)}, mask keeps {sorted(kept)}")
+                    elif not all(close([full[k]], [part[k]], rtol=1e-3, atol=1e-3) for k in part):
+                        bad.append(f"group {g}: scores {part}, without the mask {{k: full[k] for k in part}}")
+                harness.check(not bad, "rank_genes_groups with mask_var tests other genes or gives other scores than without the mask",
+                              check="rank_genes_groups mask_var", expected="the masked genes with unchanged scores", got="; ".join(bad)[:1500])
         elif action == "df" and tested:
             g = p.pick(tested)
             harness.code(f"df = sc.get.rank_genes_groups_df(adata, group={g!r})")

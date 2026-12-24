@@ -13,10 +13,16 @@ and writes them the way Cell Ranger does, with h5py, SciPy and gzip only:
 The object read back must hold each count at its barcode and gene; ``gex_only`` keeps exactly the
 gene expression features; ``var_names`` are the symbols (made unique by suffixes) or the ids;
 ``gene_ids`` and ``feature_types`` match the file.
+
+3. Space Ranger (Visium) folders around a v3 HDF5 file, read with ``sc.read_visium``: every spot
+   gets its own ``in_tissue``, array position and pixel position from ``tissue_positions.csv`` (or the
+   older ``tissue_positions_list.csv``), ``obsm['spatial']`` is (x, y), and the scale factors,
+   images and metadata are those of the folder.
 """
 
 import gzip
 import io
+import json
 import os
 import shutil
 import tempfile
@@ -95,6 +101,78 @@ def write_h5(path, X, barcodes, ids, symbols, types, legacy):
             ft["_all_tag_keys"] = np.array([b"genome"])
 
 
+def visium(p, X, barcodes, ids, symbols, types):
+    """A Space Ranger folder around the same counts: spot positions, scale factors and two images."""
+    import h5py
+    from matplotlib.image import imsave
+
+    root = os.path.join(TMP, "visium")
+    os.makedirs(os.path.join(root, "spatial"))
+    count_file = p.pick(["filtered_feature_bc_matrix.h5", "raw_feature_bc_matrix.h5"])
+    write_h5(os.path.join(root, count_file), X, barcodes, ids, symbols, types, False)
+    with h5py.File(os.path.join(root, count_file), "a") as f:
+        f.attrs["library_ids"] = np.array([b"lib1"])
+        f.attrs["chemistry_description"] = b"Spatial 3' v1"
+        f.attrs["software_version"] = b"spaceranger-2.0.0"
+    rng = np.random.default_rng(p.int(0, 999))
+    spots = list(dict.fromkeys(barcodes))
+    extra = ["TTTTTT-9"] if p.bool() else []  # a spot of the slide that holds no cell of the matrix
+    table = {b: (int(rng.integers(0, 2)), int(rng.integers(0, 78)), int(rng.integers(0, 128)), int(rng.integers(0, 2000)), int(rng.integers(2000, 4000)))
+             for b in spots + extra}
+    order = list(table)
+    rng.shuffle(order)
+    new_name = p.bool()  # Space Ranger 2 writes tissue_positions.csv with a header line
+    with open(os.path.join(root, "spatial", "tissue_positions.csv" if new_name else "tissue_positions_list.csv"), "w") as f:
+        if new_name:
+            f.write("barcode,in_tissue,array_row,array_col,pxl_row_in_fullres,pxl_col_in_fullres\n")
+        f.writelines(f"{b},{','.join(map(str, table[b]))}\n" for b in order)
+    scale = {"spot_diameter_fullres": 89.4, "tissue_hires_scalef": 0.17, "fiducial_diameter_fullres": 144.4, "tissue_lowres_scalef": 0.051}
+    with open(os.path.join(root, "spatial", "scalefactors_json.json"), "w") as f:
+        json.dump(scale, f)
+    sizes = {"hires": (p.int(2, 9), p.int(2, 9)), "lowres": (p.int(2, 5), p.int(2, 5))}
+    for res, shape in sizes.items():
+        imsave(os.path.join(root, "spatial", f"tissue_{res}_image.png"), rng.random((*shape, 3)))
+    kw = {"count_file": count_file}
+    if p.bool():
+        kw["library_id"] = "my_slide"
+    if p.bool():
+        kw["source_image_path"] = os.path.join(root, "spatial", "tissue_hires_image.png")
+    harness.note("visium", {"positions": "tissue_positions.csv" if new_name else "tissue_positions_list.csv", "extra spot": bool(extra), **kw})
+    harness.code("# a Space Ranger folder: the same HDF5 file, spatial/tissue_positions(_list).csv (barcode, in_tissue, array_row, array_col,",
+                 "# pxl_row_in_fullres, pxl_col_in_fullres), spatial/scalefactors_json.json and two PNG images",
+                 f"v = sc.read_visium('visium', **{kw!r})")
+    with harness.rejects(strict=True) as r:
+        v = sc.read_visium(root, **kw)
+    if not r.ok or len(set(barcodes)) != len(barcodes):  # a repeated barcode makes the join with the positions ambiguous
+        return
+    lib = kw.get("library_id", "lib1")
+    diffs = []
+    if list(v.uns.get("spatial", {})) != [lib]:
+        diffs.append(f"uns['spatial'] keys {list(v.uns.get('spatial', {}))}, library {lib!r}")
+    else:
+        entry = v.uns["spatial"][lib]
+        if entry.get("scalefactors") != scale:
+            diffs.append(f"scalefactors {entry.get('scalefactors')}, file {scale}")
+        for res, shape in sizes.items():
+            if entry["images"][res].shape[:2] != shape:
+                diffs.append(f"{res} image {entry['images'][res].shape}, file {shape}")
+        if entry.get("metadata", {}).get("software_version") != "spaceranger-2.0.0":
+            diffs.append(f"metadata {entry.get('metadata')}")
+    if list(v.obs_names) != barcodes:
+        diffs.append(f"obs_names {list(v.obs_names)}, barcodes {barcodes}")
+    else:
+        want = np.array([table[b] for b in barcodes])
+        got = np.column_stack([v.obs["in_tissue"], v.obs["array_row"], v.obs["array_col"]]).astype(int)
+        if not np.array_equal(got, want[:, :3]):
+            diffs.append(f"in_tissue/array_row/array_col {got.tolist()}, file {want[:, :3].tolist()}")
+        xy = np.asarray(v.obsm["spatial"]).astype(int)
+        if not np.array_equal(xy, want[:, [4, 3]]):  # obsm['spatial'] is (x, y): the column pixel first
+            diffs.append(f"obsm['spatial'] {xy.tolist()}, (pxl_col, pxl_row) in the file {want[:, [4, 3]].tolist()}")
+    harness.check(not diffs, "sc.read_visium returns spot data that differ from the Space Ranger folder", check="read_visium",
+                  expected="the positions, scale factors and images in the folder", got="; ".join(diffs)[:1500],
+                  why="A spot paired with another spot's position puts its expression at the wrong place of the tissue image.")
+
+
 def test_one_input(data: bytes) -> None:
     p = harness.Params(data)
     X, barcodes, ids, symbols, types, src, args = make(p)
@@ -130,6 +208,8 @@ def test_one_input(data: bytes) -> None:
                      f"adata = sc.read_10x_h5('out.h5', gex_only={gex_only})")
         with harness.rejects(strict=True) as r:
             a = sc.read_10x_h5(path, gex_only=gex_only)
+        if r.ok and not legacy and gex_only and p.int(0, 3) == 3:  # drawn last, so older inputs read as before
+            visium(p, X, barcodes, ids, symbols, types)
     if not r.ok:
         return
     keep = np.array([t == "Gene Expression" for t in types]) if gex_only else np.ones(len(ids), bool)
