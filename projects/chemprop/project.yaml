@@ -11,7 +11,8 @@ install:
   - git clone --filter=blob:none --quiet https://github.com/chemprop/chemprop upstream/chemprop
   - git -C upstream/chemprop fetch --quiet origin {commit}
   - git -C upstream/chemprop checkout --quiet FETCH_HEAD
-  - pip install -e upstream/chemprop scikit-learn
+  # The hpopt extra (ray[tune], hyperopt, optuna) is for the hpopt target: it imports Ray Tune but starts no Ray cluster.
+  - pip install -e "upstream/chemprop[hpopt]" scikit-learn
 # Per-target settings: libFuzzer timeout (s, default 25), rss_limit_mb (4096), max_len (4096),
 # max_seconds (cap on fuzzing time per run), plateau_seconds (stop after this long without new
 # coverage; default 1800, 0 = never), workers (libFuzzer processes; default one per CPU), dict (a
@@ -32,6 +33,16 @@ targets:
     regression: false
   mab_cli:
     timeout: 120  # every input trains and predicts with real models
+    plateau_seconds: 3600
+    minimize_seconds: 120
+    regression: false
+  hpopt:
+    timeout: 180  # every input trains up to three trials and sometimes a final model
+    plateau_seconds: 3600
+    minimize_seconds: 120
+    regression: false
+  cli_flows:
+    timeout: 120  # most inputs train or predict with real models
     plateau_seconds: 3600
     minimize_seconds: 120
     regression: false
