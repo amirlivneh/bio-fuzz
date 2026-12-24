@@ -257,6 +257,8 @@ def build(p, max_obs: int = 9, max_vars: int = 7, allow_raw: bool = True):
 def _dense(x):
     if x is None:
         return None
+    if type(x).__module__.split(".")[0] == "dask":
+        return _dense(x.compute())
     if sp.issparse(x):
         return x.toarray()
     if hasattr(x, "to_memory"):
@@ -266,7 +268,21 @@ def _dense(x):
     return np.asarray(x)
 
 
+def _is_awkward(x) -> bool:
+    return any(c.__module__.split(".")[0] == "awkward" for c in type(x).__mro__)  # anndata's views of them too
+
+
+def _show(x):
+    """A matrix as nested lists, for messages."""
+    if _is_awkward(x):
+        return x.to_list()
+    d = _dense(x)
+    return None if d is None else d.tolist()
+
+
 def same_array(a, b) -> bool:
+    if _is_awkward(a) or _is_awkward(b):
+        return _is_awkward(a) and _is_awkward(b) and a.to_list() == b.to_list()
     a, b = _dense(a), _dense(b)
     if a is None or b is None:
         return a is None and b is None
@@ -313,6 +329,12 @@ def frame_differences(a: pd.DataFrame, b: pd.DataFrame, where: str, strict_dtype
 
 
 def _uns_differences(a, b, where: str) -> list[str]:
+    if hasattr(a, "obs_names") and hasattr(a, "uns"):  # an AnnData stored in uns
+        if not (hasattr(b, "obs_names") and hasattr(b, "uns")):
+            return [f"{where}: an AnnData became {type(b).__name__}"]
+        return [f"{where}: {d}" for d in differences(a, b, strict_dtypes=False)]
+    if type(a).__module__.startswith("anndata.acc"):  # a reference stored in uns
+        return [] if type(b).__module__.startswith("anndata.acc") and a == b else [f"{where}: {a!r} became {b!r}"]
     if isinstance(a, dict):
         if not isinstance(b, dict):
             return [f"{where}: a dict became {type(b).__name__}"]
@@ -323,6 +345,8 @@ def _uns_differences(a, b, where: str) -> list[str]:
         if not isinstance(b, pd.DataFrame):
             return [f"{where}: a DataFrame became {type(b).__name__}"]
         return frame_differences(a, b, where, strict_dtypes=False)
+    if _is_awkward(a):
+        return [] if same_array(a, b) else [f"{where}: {_show(a)!r} became {b!r}"]
     if isinstance(a, np.ndarray) and a.dtype == object:
         if list(np.asarray(b).tolist()) != a.tolist():
             return [f"{where}: {a.tolist()!r} became {b!r}"]
@@ -369,7 +393,7 @@ def differences(a, b, check_uns: bool = True, check_raw: bool = True, strict_dty
                 else:
                     out += frame_differences(va, vb, f"{slot}[{k!r}]", strict_dtypes)
             elif not same_array(va, vb):
-                out.append(f"{slot}[{k!r}]: {_dense(va).tolist()!r} became {_dense(vb).tolist()!r}")
+                out.append(f"{slot}[{k!r}]: {_show(va)!r} became {_show(vb)!r}")
     if check_uns:
         out += _uns_differences(dict(a.uns), dict(b.uns), "uns")
     if check_raw:
@@ -384,3 +408,27 @@ def differences(a, b, check_uns: bool = True, check_raw: bool = True, strict_dty
                 out.append(f"raw.X {_dense(a.raw.X).tolist()!r} became {_dense(b.raw.X).tolist()!r}")
             out += frame_differences(a.raw.var, b.raw.var, "raw.var", strict_dtypes)
     return out
+
+
+def misaligned(adata) -> list[str]:
+    """The parts of an AnnData whose shape or names do not match the object (empty when all match)."""
+    n, m = adata.shape
+    bad = []
+    if list(adata.obs.index) != list(adata.obs_names) or len(adata.obs) != n:
+        bad.append("obs")
+    if list(adata.var.index) != list(adata.var_names) or len(adata.var) != m:
+        bad.append("var")
+    if adata.X is not None and tuple(adata.X.shape) != (n, m):
+        bad.append(f"X {adata.X.shape}")
+    for slot, shape in (("layers", (n, m)), ("obsp", (n, n)), ("varp", (m, m))):
+        bad += [f"{slot}[{k!r}] {v.shape}" for k, v in getattr(adata, slot).items() if v is not None and tuple(v.shape) != shape]
+    for slot, size, names in (("obsm", n, adata.obs_names), ("varm", m, adata.var_names)):
+        for k, v in getattr(adata, slot).items():
+            rows = v.shape[0] if hasattr(v, "shape") else len(v)  # Awkward arrays have no shape
+            if rows != size:
+                bad.append(f"{slot}[{k!r}] {getattr(v, 'shape', rows)}")
+            elif isinstance(v, pd.DataFrame) and list(v.index) != list(names):
+                bad.append(f"{slot}[{k!r}] index {list(v.index)!r}")
+    if adata.raw is not None and adata.raw.X is not None and (adata.raw.X.shape[0] != n or adata.raw.X.shape[1] != len(adata.raw.var_names)):
+        bad.append(f"raw.X {adata.raw.X.shape}")
+    return bad

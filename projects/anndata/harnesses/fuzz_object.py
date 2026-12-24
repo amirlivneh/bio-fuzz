@@ -1,0 +1,667 @@
+#!/usr/bin/env python3
+"""Fuzz the AnnData object itself: how it is built, changed and inspected.
+
+Each input builds a random AnnData and applies one operation, with the expected outcome computed
+by NumPy and pandas from a copy taken before the operation:
+
+1. Constructors: from a DataFrame, from a dict, from another AnnData, from a shape or from
+   annotations alone, with ``raw``, ``obsm``, ``varm``, ``obsp``, ``varp``, ``layers`` and
+   ``uns`` given: the object holds what was passed in.
+2. Assignments: ``X`` (matrix, ``None``, wrong shape), ``obs`` / ``var`` frames, ``obs_names``
+   / ``var_names``, ``uns``, ``raw``, whole ``obsm`` / ``layers`` mappings and single keys, and
+   their deletion: only the assigned part changes, wrong shapes are refused, and every part
+   stays aligned with the cell and gene names.
+3. Views: assigning to any part of a view (``X``, a layer, ``obs``, ``obsm``, ``uns``, a single
+   element) turns it into a copy and never changes the object it came from; arithmetic on a
+   view's X equals NumPy's.
+4. ``raw``: indexing, ``to_adata``, ``obs_vector`` and ``var_vector`` of ``adata.raw``, also
+   after the object was subset, hold the stored values.
+5. Categories: ``strings_to_categoricals`` and ``rename_categories`` keep every value;
+   a subset keeps only the colors in ``uns`` of the categories it still has.
+6. ``unwriteable()`` agrees with whether ``write_h5ad`` / ``write_zarr`` accept the object.
+7. ``chunk_X`` and ``chunked_X`` return the selected rows; the ``*_keys`` methods, ``in``,
+   ``len`` and ``__sizeof__`` agree with the contents.
+"""
+
+import os
+import shutil
+import tempfile
+import warnings
+
+import numpy as np
+import pandas as pd
+import scipy.sparse as sp
+
+from biofuzz import harness
+
+harness.no_jit_when_fuzzing()
+with harness.instrumented_imports("anndata"):
+    import anndata as ad
+    from anndata.acc import A
+
+import adgen  # noqa: E402
+
+warnings.filterwarnings("ignore")
+TMP = tempfile.mkdtemp(prefix="anndata-object-")
+WHY = "Analysis code changes AnnData objects in place all the time; a wrong result here silently corrupts the data set."
+
+
+def unchanged(before, after, what: str, **kw):
+    diffs = adgen.differences(before, after, strict_dtypes=kw.pop("strict_dtypes", False), **kw)
+    harness.check(not diffs, f"{what} changes data it should not touch", check=f"{what} keeps the rest",
+                  expected="everything else unchanged", got="; ".join(diffs)[:1500], why=WHY)
+
+
+def aligned(adata, what: str):
+    """Every part of the object has the object's shape and names."""
+    bad = adgen.misaligned(adata)
+    harness.check(not bad, f"{what} leaves parts of the object that do not match its shape and names", check=f"{what} keeps alignment",
+                  expected=f"every part aligned with {adata.n_obs} cells and {adata.n_vars} genes", got=", ".join(bad), why=WHY)
+
+
+def constructors(p, adata):
+    kind = p.pick(["frame", "dict", "copy", "shape", "annotations", "slots", "bad"])
+    harness.feature("ctor", kind)
+    n, m = adata.shape
+    if kind == "frame":
+        vals = adgen.values(p, (n, m), p.pick(["float64", "int64", "float32"]))
+        named = p.bool()
+        idx = list(adata.obs_names) if named else None
+        cols = list(adata.var_names) if named else None
+        df = pd.DataFrame(vals, index=idx, columns=cols)
+        give_obs = p.bool()
+        harness.code(f"df = pd.DataFrame({adgen._lit(vals)}, index={idx!r}, columns={cols!r})",
+                     f"out = ad.AnnData(df{', obs=adata.obs' if give_obs else ''})")
+        with harness.rejects(strict=True) as r:
+            out = ad.AnnData(df, obs=adata.obs.copy()) if give_obs else ad.AnnData(df)
+        if not r.ok:
+            return
+        harness.check(adgen.same_array(vals, out.X), "AnnData(DataFrame) does not hold the DataFrame's values", check="ctor frame X", why=WHY)
+        want_obs = list(adata.obs_names) if named or give_obs else [str(i) for i in range(n)]
+        want_var = list(adata.var_names) if named else [str(i) for i in range(m)]
+        harness.check(list(out.obs_names) == want_obs and list(out.var_names) == want_var, "AnnData(DataFrame) has the wrong names",
+                      check="ctor frame names", expected=f"{want_obs} x {want_var}", got=f"{list(out.obs_names)} x {list(out.var_names)}", why=WHY)
+    elif kind == "dict":
+        parts = {"X": adata.X, "obs": adata.obs.copy(), "var": adata.var.copy(), "uns": dict(adata.uns)}
+        for slot in ("layers", "obsm", "varm", "obsp", "varp"):
+            if p.bool():
+                parts[slot] = {k: v for k, v in getattr(adata, slot).items() if k is not None}
+        harness.code(f"parts = dict(X=adata.X, obs=adata.obs, var=adata.var, uns=dict(adata.uns), "
+                     + ", ".join(f"{s}=dict(adata.{s})" for s in parts if s not in ("X", "obs", "var", "uns")) + ")",
+                     "out = ad.AnnData(**parts)")
+        with harness.rejects(strict=True) as r:
+            out = ad.AnnData(**parts)
+        if not r.ok:
+            return
+        want = adata.copy()
+        for slot in ("layers", "obsm", "varm", "obsp", "varp"):
+            if slot not in parts:
+                for k in [k for k in getattr(want, slot).keys() if k is not None]:
+                    del getattr(want, slot)[k]
+        unchanged(want, out, "AnnData(X=..., obs=..., ...)", check_raw=False)
+    elif kind == "copy":
+        harness.code("out = ad.AnnData(adata)")
+        out = ad.AnnData(adata)
+        unchanged(adata, out, "AnnData(adata)")
+        harness.check(not out.is_view, "AnnData(adata) is a view", check="ctor copy is actual")
+    elif kind == "shape":
+        harness.code(f"out = ad.AnnData(shape={(n, m)!r})")
+        out = ad.AnnData(shape=(n, m))
+        harness.check(out.shape == (n, m) and out.X is None and len(out.obs_names) == n and len(out.var_names) == m,
+                      "AnnData(shape=...) does not have that shape", check="ctor shape", expected=(n, m), got=out.shape)
+    elif kind == "annotations":
+        which = p.pick(["obs", "var", "both"])
+        kw = {k: getattr(adata, k).copy() for k in (("obs", "var") if which == "both" else (which,))}
+        harness.code(f"out = ad.AnnData({', '.join(f'{k}=adata.{k}' for k in kw)})")
+        out = ad.AnnData(**kw)
+        want = (n if "obs" in kw else 0, m if "var" in kw else 0)
+        harness.check(out.shape == want, "AnnData built from annotations alone has the wrong shape", check="ctor annotations",
+                      expected=want, got=out.shape, why=WHY)
+        for k in kw:
+            diffs = adgen.frame_differences(getattr(adata, k), getattr(out, k), k, strict_dtypes=False)
+            harness.check(not diffs, "AnnData built from annotations changes them", check="ctor annotations values", got="; ".join(diffs)[:1000])
+    elif kind == "slots":
+        rawX, rs = adgen.matrix(p, (n, m), kinds=["dense", "csr"])
+        harness.code(f"out = ad.AnnData(X=adata.X, obs=adata.obs, var=adata.var, raw=dict(X={rs}, var=adata.var))")
+        if adata.X is None:
+            return
+        with harness.rejects(strict=True) as r:
+            out = ad.AnnData(X=adata.X, obs=adata.obs.copy(), var=adata.var.copy(), raw=dict(X=rawX, var=adata.var.copy()))
+        if r.ok:
+            harness.check(out.raw is not None and adgen.same_array(rawX, out.raw.X) and list(out.raw.var_names) == list(adata.var_names),
+                          "AnnData(raw=dict(...)) does not hold the raw matrix", check="ctor raw", why=WHY)
+    else:
+        wrong = p.pick(["X_shape", "obsm_shape", "layer_shape", "obs_len", "shape_and_X"])
+        harness.note("wrong argument", wrong)
+        with harness.rejects() as r:
+            if wrong == "X_shape":
+                ad.AnnData(X=np.zeros((n + 1, m)), obs=adata.obs.copy(), var=adata.var.copy())
+            elif wrong == "obsm_shape":
+                ad.AnnData(X=np.zeros((n, m)), obsm={"a": np.zeros((n + 1, 2))})
+            elif wrong == "layer_shape":
+                ad.AnnData(X=np.zeros((n, m)), layers={"a": np.zeros((n, m + 1))})
+            elif wrong == "obs_len":
+                ad.AnnData(X=np.zeros((n + 2, m)), obs=adata.obs.copy())
+            else:
+                ad.AnnData(X=np.zeros((n, m)), shape=(n, m))
+        harness.check(not r.ok, f"AnnData accepts parts whose shapes do not fit ({wrong})", check=f"ctor refuses {wrong}",
+                      expected="an error", got="an object", why=WHY)
+
+
+def assignments(p, adata):
+    """One assignment or deletion on the object or on a view of it."""
+    n, m = adata.shape
+    on_view = p.int(0, 2) == 0 and n > 0 and m > 0
+    parent_before = adata.copy()
+    if on_view:
+        keep = sorted({p.int(0, n - 1) for _ in range(p.int(1, n))})
+        target = adata[keep]
+        harness.code(f"target = adata[{keep!r}]")
+    else:
+        target = adata
+        harness.code("target = adata")
+    before = target.copy()
+    tn, tm = target.shape
+    op = p.pick(["X", "X_none", "X_wrong", "del_X", "obs", "del_obs", "var", "names", "names_wrong", "uns", "del_uns", "uns_wrong",
+                 "raw", "del_raw", "mapping", "del_mapping", "key", "key_wrong", "del_key", "element", "frame_column", "uns_key"])
+    harness.feature("assign", op, "view" if on_view else "object")
+    harness.note("operation", f"{op} on {'a view' if on_view else 'the object'}")
+    want = before.copy()
+    refused = False
+    with harness.rejects(strict=not op.endswith("_wrong")) as r:
+        if op == "X":
+            new, s = adgen.matrix(p, (tn, tm), kinds=["dense", "csr", "csc"])
+            harness.code(f"target.X = {s}")
+            target.X = new
+            want.X = new
+        elif op == "X_none":
+            harness.code("target.X = None")
+            target.X = None
+            want.X = None
+        elif op == "X_wrong":
+            if not tm:
+                return  # an empty matrix of any height can be reshaped to the object's shape
+            harness.code(f"target.X = np.zeros({(tn + 1, tm)!r})")
+            refused = True
+            target.X = np.zeros((tn + 1, tm))
+        elif op == "del_X":
+            harness.code("del target.X")
+            del target.X
+            want.X = None
+        elif op in ("obs", "var"):
+            size = tn if op == "obs" else tm
+            names = list(getattr(target, f"{op}_names"))
+            keep_index = p.bool()
+            df, s = adgen.frame(p, names if keep_index else [f"new{i}" for i in range(size)])
+            harness.code(f"target.{op} = {s}")
+            setattr(target, op, df)
+            setattr(want, op, df.copy())
+        elif op == "del_obs":
+            harness.code("del target.obs")
+            del target.obs
+            want.obs = pd.DataFrame(index=before.obs_names)
+        elif op == "names":
+            dim = p.pick(["obs", "var"])
+            size = tn if dim == "obs" else tm
+            new = [f"n{i}" for i in range(size)] if p.bool() else pd.Index([f"n{i}" for i in range(size)], name=p.pick([None, "cells"]))
+            harness.code(f"target.{dim}_names = {list(new)!r}")
+            setattr(target, f"{dim}_names", new)
+            setattr(want, f"{dim}_names", list(new))
+        elif op == "names_wrong":
+            dim = p.pick(["obs", "var"])
+            size = tn if dim == "obs" else tm
+            harness.code(f"target.{dim}_names = {[f'n{i}' for i in range(size + 1)]!r}")
+            refused = True
+            setattr(target, f"{dim}_names", [f"n{i}" for i in range(size + 1)])
+        elif op == "uns":
+            v, s = adgen.uns_value(p, depth=2)
+            harness.code(f"target.uns = {{'k': {s}}}")
+            target.uns = {"k": v}
+            want.uns = {"k": v}
+        elif op == "del_uns":
+            harness.code("del target.uns")
+            del target.uns
+            want.uns = {}
+        elif op == "uns_wrong":
+            harness.code("target.uns = [1, 2]")
+            refused = True
+            target.uns = [1, 2]
+        elif op == "raw":
+            if target.X is None:
+                return
+            harness.code("target.raw = target.copy()")
+            target.raw = target.copy()
+            harness.check(target.raw is not None and adgen.same_array(before.X, target.raw.X), "adata.raw = adata does not store X as raw.X",
+                          check="set raw", why=WHY)
+            want.raw = before.copy()
+        elif op == "del_raw":
+            how = p.pick(["del", "none"])
+            harness.code("del target.raw" if how == "del" else "target.raw = None")
+            if how == "del":
+                del target.raw
+            else:
+                target.raw = None
+            harness.check(target.raw is None, "Removing raw leaves raw set", check="del raw")
+            if want.raw is not None:
+                del want.raw
+        elif op in ("mapping", "del_mapping"):
+            slot = p.pick(["layers", "obsm", "varm", "obsp", "varp"])
+            shape = {"layers": (tn, tm), "obsm": (tn, 2), "varm": (tm, 2), "obsp": (tn, tn), "varp": (tm, tm)}[slot]
+            if op == "mapping":
+                new, s = adgen.matrix(p, shape, kinds=["dense", "csr"])
+                harness.code(f"target.{slot} = {{'only': {s}}}")
+                setattr(target, slot, {"only": new})
+                setattr(want, slot, {"only": new})
+            else:
+                harness.code(f"del target.{slot}")
+                delattr(target, slot)
+                setattr(want, slot, {})
+        elif op in ("key", "key_wrong"):
+            slot = p.pick(["layers", "obsm", "varm", "obsp", "varp"])
+            shape = {"layers": (tn, tm), "obsm": (tn, 2), "varm": (tm, 2), "obsp": (tn, tn), "varp": (tm, tm)}[slot]
+            key = p.pick(["counts", "new", "a"])
+            if op == "key_wrong":
+                shape = (shape[0] + 1, shape[1])
+                refused = True
+            new, s = adgen.matrix(p, shape, kinds=["dense", "csr"])
+            harness.code(f"target.{slot}[{key!r}] = {s}")
+            getattr(target, slot)[key] = new
+            getattr(want, slot)[key] = new
+        elif op == "del_key":
+            choices = [(slot, k) for slot in ("layers", "obsm", "varm", "obsp", "varp", "uns") for k in getattr(target, slot).keys() if k is not None]
+            if not choices:
+                return
+            slot, key = p.pick(choices)
+            how = p.pick(["del", "pop"])
+            harness.code(f"del target.{slot}[{key!r}]" if how == "del" else f"target.{slot}.pop({key!r})")
+            if how == "del":
+                del getattr(target, slot)[key]
+            else:
+                getattr(target, slot).pop(key)
+            del getattr(want, slot)[key]
+        elif op == "element":
+            choices = [("X", None)] if target.X is not None else []
+            choices += [(slot, k) for slot in ("layers", "obsm", "obsp") for k, v in getattr(target, slot).items()
+                        if k is not None and not isinstance(v, pd.DataFrame)]
+            choices = [(s, k) for s, k in choices if all((before.X if s == "X" else getattr(before, s)[k]).shape)]
+            if not choices:
+                return
+            slot, key = p.pick(choices)
+            old = before.X if slot == "X" else getattr(before, slot)[key]
+            value = p.int(0, 9)
+            dense = adgen._dense(old).copy()
+            dense[0, 0] = value
+            harness.code(f"target.{'X' if slot == 'X' else f'{slot}[{key!r}]'}[0, 0] = {value}")
+            if slot == "X":
+                target.X[0, 0] = value
+                want.X = dense
+            else:
+                getattr(target, slot)[key][0, 0] = value
+                getattr(want, slot)[key] = dense
+        elif op == "frame_column":
+            dim = p.pick(["obs", "var"])
+            size = tn if dim == "obs" else tm
+            col = p.pick(list(getattr(target, dim).columns) + ["new"])
+            value = [p.int(-3, 3) for _ in range(size)]
+            harness.code(f"target.{dim}[{col!r}] = {value!r}")
+            getattr(target, dim)[col] = value
+            getattr(want, dim)[col] = value
+        else:
+            value = p.int(-5, 5)
+            harness.code(f"target.uns['k'] = {value}")
+            target.uns["k"] = value
+            want.uns["k"] = value
+    if refused:
+        harness.check(not r.ok, f"An assignment with the wrong shape or type is accepted ({op})", check=f"{op} is refused",
+                      expected="an error", got="no error", why=WHY)
+    if not r.ok:
+        unchanged(before, target, f"A refused assignment ({op})")
+        if on_view:
+            unchanged(parent_before, adata, f"A refused assignment to a view ({op})")
+        return
+    unchanged(want, target, f"The assignment {op}")
+    aligned(target, f"The assignment {op}")
+    if on_view:
+        harness.check(not target.is_view, f"A view stays a view after an assignment ({op})", check="assignment makes a copy",
+                      expected="an independent object", got="a view")
+        unchanged(parent_before, adata, f"An assignment to a view ({op})", strict_dtypes=True)
+
+
+def raw_access(p, adata):
+    n, m = adata.shape
+    if adata.X is None or not n or not m:
+        return
+    rawX, rs = adgen.matrix(p, (n, m), kinds=["dense", "csr", "csc"], dtypes=["float32", "float64", "int64"])
+    harness.code(f"adata.raw = ad.AnnData(X={rs}, obs=pd.DataFrame(index=adata.obs_names), var=adata.var.copy())")
+    adata.raw = ad.AnnData(X=rawX, obs=pd.DataFrame(index=adata.obs_names), var=adata.var.copy())
+    full = adgen._dense(rawX)
+    raw_names = list(adata.var_names)
+    rows = np.arange(n)
+    obj = adata
+    if p.bool():
+        keep_vars = [j for j in range(m) if p.bool()] or [0]
+        keep_obs = sorted({p.int(0, n - 1) for _ in range(p.int(1, n))})
+        as_copy = p.bool()
+        harness.code(f"obj = adata[{keep_obs!r}, {keep_vars!r}]" + (".copy()" if as_copy else ""))
+        obj = adata[keep_obs, keep_vars]
+        if as_copy:
+            obj = obj.copy()
+        rows = np.array(keep_obs)
+    else:
+        harness.code("obj = adata")
+    raw = obj.raw
+    exp = full[rows]
+    str(raw)
+    harness.check(raw.shape == exp.shape and list(raw.var_names) == raw_names and list(raw.obs_names) == list(obj.obs_names),
+                  "raw has the wrong shape or names after the object was subset", check="raw shape", expected=f"{exp.shape}", got=f"{raw.shape}", why=WHY)
+    harness.check(adgen.same_array(exp, raw.X), "raw.X does not hold the stored values for the object's cells", check="raw X",
+                  expected=exp.tolist(), got=adgen._show(raw.X), why="Differential expression usually reads raw.X; it would use other cells' counts.")
+    action = p.pick(["index", "to_adata", "vectors", "names"])
+    harness.feature("raw", action)
+    if action == "index":
+        o = sorted({p.int(0, len(rows) - 1) for _ in range(p.int(1, len(rows)))}) if p.bool() else slice(None)
+        v = [raw_names[j] for j in dict.fromkeys(p.int(0, m - 1) for _ in range(p.int(1, m)))] if p.bool() else slice(None, None, p.pick([1, 2]))
+        harness.code(f"sub = obj.raw[{o!r}, {v!r}]")
+        with harness.rejects(strict=True) as r:
+            sub = raw[o, v]
+        if r.ok:
+            cols = [raw_names.index(g) for g in v] if isinstance(v, list) else np.arange(m)[v]
+            want = exp[o][:, cols]
+            harness.check(adgen.same_array(want, sub.X) and list(sub.var_names) == [raw_names[j] for j in cols],
+                          "raw[cells, genes] does not hold the rows and columns NumPy picks", check="raw index",
+                          expected=want.tolist(), got=adgen._show(sub.X), why=WHY)
+    elif action == "to_adata":
+        harness.code("back = obj.raw.to_adata()")
+        back = raw.to_adata()
+        harness.check(adgen.same_array(exp, back.X) and list(back.var_names) == raw_names and list(back.obs_names) == list(obj.obs_names),
+                      "raw.to_adata() does not hold raw.X with its names", check="raw to_adata", why=WHY)
+        diffs = adgen.frame_differences(obj.obs, back.obs, "obs", strict_dtypes=False)
+        harness.check(not diffs, "raw.to_adata() changes obs", check="raw to_adata obs", got="; ".join(diffs)[:1000])
+    elif action == "vectors":
+        j = p.int(0, m - 1)
+        harness.code(f"vec = obj.raw.obs_vector({raw_names[j]!r})")
+        vec = raw.obs_vector(raw_names[j])
+        harness.check(adgen.same_array(exp[:, j], vec), "raw.obs_vector of a gene is not its column of raw.X", check="raw obs_vector",
+                      expected=exp[:, j].tolist(), got=np.asarray(vec).tolist(), why=WHY)
+        i = p.int(0, len(rows) - 1)
+        name = obj.obs_names[i]
+        if name not in raw.var.columns:
+            harness.code(f"vec = obj.raw.var_vector({name!r})")
+            vec = raw.var_vector(name)
+            harness.check(adgen.same_array(exp[i, :], vec), "raw.var_vector of a cell is not its row of raw.X", check="raw var_vector",
+                          expected=exp[i, :].tolist(), got=np.asarray(vec).tolist(), why=WHY)
+    else:
+        new = [f"n{i}" for i in range(obj.n_obs)]
+        harness.code(f"obj.obs_names = {new!r}")
+        obj.obs_names = new
+        harness.check(list(obj.raw.obs_names) == new and adgen.same_array(exp, obj.raw.X), "Renaming the cells changes raw or leaves raw's names behind",
+                      check="raw follows names", expected=new, got=list(obj.raw.obs_names))
+
+
+def categories(p, adata):
+    n = adata.n_obs
+    action = p.pick(["strings", "rename", "colors"])
+    harness.feature("categories", action)
+    if action == "strings":
+        vals = [p.pick(["x", "y", "z", "10", "2"]) for _ in range(n)]
+        adata.obs["label"] = np.array(vals, dtype=object)
+        on_view = p.int(0, 4) == 0 and n > 0
+        obj = adata[: max(n - 1, 1)] if on_view else adata
+        harness.code(f"adata.obs['label'] = np.array({vals!r}, dtype=object)", f"obj = {'adata[:%d]' % max(n - 1, 1) if on_view else 'adata'}",
+                     "obj.strings_to_categoricals()")
+        before = obj.obs["label"].tolist()
+        with harness.rejects(strict=True) as r:
+            obj.strings_to_categoricals()
+        if not r.ok:
+            return
+        harness.check(obj.obs["label"].tolist() == before, "strings_to_categoricals changes values", check="strings_to_categoricals values",
+                      expected=before, got=obj.obs["label"].tolist(), why=WHY)
+        repeated = len(set(before)) < len(before)
+        is_cat = isinstance(obj.obs["label"].dtype, pd.CategoricalDtype)
+        harness.check(is_cat == repeated, "strings_to_categoricals converts the wrong columns", check="strings_to_categoricals kind",
+                      expected="categorical" if repeated else "strings (every value is unique)", got=str(obj.obs["label"].dtype), priority=harness.LOW)
+    elif action == "rename":
+        cats = ["a", "b", "c"][: p.int(1, 3)]
+        dim = p.pick(["obs", "var"])
+        size = adata.n_obs if dim == "obs" else adata.n_vars
+        vals = [p.pick(cats) for _ in range(size)]
+        getattr(adata, dim)["grp"] = pd.Categorical(vals, categories=cats)
+        new = [c.upper() + p.pick(["", "1"]) for c in cats]
+        rec = np.zeros(2, dtype=[(c, "f8") for c in cats])
+        adata.uns["rank"] = {"params": {"groupby": "grp"}, "scores": rec.copy(), "other": np.zeros(2)}
+        harness.code(f"adata.{dim}['grp'] = pd.Categorical({vals!r}, categories={cats!r})",
+                     f"adata.uns['rank'] = {{'params': {{'groupby': 'grp'}}, 'scores': np.zeros(2, dtype={[(c, 'f8') for c in cats]!r})}}",
+                     f"adata.rename_categories('grp', {new!r})")
+        with harness.rejects(strict=True) as r:
+            adata.rename_categories("grp", new)
+        if not r.ok:
+            return
+        want = [new[cats.index(v)] for v in vals]
+        got = getattr(adata, dim)["grp"].tolist()
+        harness.check(got == want, "rename_categories does not rename the values", check="rename_categories values", expected=want, got=got, why=WHY)
+        names = list(adata.uns["rank"]["scores"].dtype.names)
+        harness.check(names == new, "rename_categories does not rename the fields of result tables in uns", check="rename_categories uns",
+                      expected=new, got=names, why="Marker-gene tables would still carry the old group names.")
+    else:
+        if not n:
+            return
+        cats = ["a", "b", "c", "d"][: p.int(1, 4)]
+        vals = [p.pick(cats) for _ in range(n)]
+        colors = [f"#{i}{i}{i}{i}{i}{i}" for i in range(len(cats))]
+        style = p.pick(["array", "list", "short", "scalar"])
+        stored = np.array(colors) if style == "array" else list(colors) if style == "list" else colors[:-1] if style == "short" else colors[0]
+        adata.obs["grp"] = pd.Categorical(vals, categories=cats)
+        adata.uns["grp_colors"] = stored
+        keep = sorted({p.int(0, n - 1) for _ in range(p.int(1, n))})
+        as_copy = p.bool()
+        harness.code(f"adata.obs['grp'] = pd.Categorical({vals!r}, categories={cats!r})", f"adata.uns['grp_colors'] = {stored!r}",
+                     f"sub = adata[{keep!r}]" + (".copy()" if as_copy else ""))
+        sub = adata[keep].copy() if as_copy else adata[keep]
+        left = [c for c in cats if c in {vals[i] for i in keep}]
+        harness.check(list(sub.obs["grp"].cat.categories) == left, "A subset keeps categories that none of its cells has", check="subset categories",
+                      expected=left, got=list(sub.obs["grp"].cat.categories), priority=harness.LOW)
+        if style in ("array", "list") or (style == "short" and len(colors) - 1 == len(cats)):
+            want = [colors[cats.index(c)] for c in left]
+            got = list(np.asarray(sub.uns["grp_colors"]).tolist()) if "grp_colors" in sub.uns else None
+            harness.check(got == want, "A subset does not keep the colors of its remaining categories", check="subset colors",
+                          expected=want, got=got, why="Plots of the subset would draw groups in other groups' colors.")
+        parent = adata.uns["grp_colors"]
+        harness.check(np.asarray(parent).tolist() == np.asarray(stored).tolist(), "Taking a subset changes the colors stored in the parent",
+                      check="subset keeps parent colors", expected=stored, got=parent, why=WHY)
+
+
+ODD = [("a set", lambda: {1, 2}), ("an object", lambda: object()), ("bytes", lambda: b"ab"), ("None", lambda: None),
+       ("a complex number", lambda: 1 + 2j), ("a nested list", lambda: [[1, 2], [3]]), ("a tuple", lambda: (1, "a")),
+       ("a mixed list", lambda: [1, "a"]), ("a date", lambda: pd.Timestamp("2024-01-01")), ("a Series", lambda: pd.Series([1, 2])),
+       ("an integer key", lambda: {1: 2}), ("a 3-D array", lambda: np.zeros((2, 2, 2))), ("a masked array", lambda: np.ma.masked_array([1, 2], [0, 1])),
+       ("an AnnData", lambda: ad.AnnData(shape=(1, 1))), ("a reference", lambda: A.obs["x"])]
+
+
+def writeable(p, adata):
+    """unwriteable() says whether the write functions accept the object."""
+    if p.bool():
+        what, make = p.pick(ODD)
+        where = p.pick(["uns", "uns_nested", "obs", "obsm"])
+        harness.note("odd value", f"{what} in {where}")
+        value = make()
+        if where == "uns":
+            adata.uns["odd"] = value
+        elif where == "uns_nested":
+            adata.uns["odd"] = {"inner": value}
+        elif where == "obs":
+            try:
+                adata.obs["odd"] = [value] * adata.n_obs
+            except Exception:  # noqa: BLE001 - pandas refuses the value
+                return
+        else:
+            with harness.rejects() as r:
+                adata.obsm["odd"] = value
+            if not r.ok:
+                return
+        harness.code(f"# {what} stored in {where}")
+    fmt = p.pick(["h5ad", "zarr"])
+    compat = p.pick([None, ad.WriteCompat.V0_14, ad.WriteFeatures.ACCESSOR, ad.WriteFeatures.INDEXED_KEYS])
+    kw = {} if compat is None else {"compat": compat}
+    store = harness.setting("store_type", p.pick([{"h5ad": "h5", "zarr": "zarr"}[fmt], None]), None)
+    harness.code(f"print(adata.unwriteable(store_type={store!r}))", f"adata.write_{fmt}('out.{fmt}')")
+    verdict = adata.unwriteable(store_type=store, **kw)
+    path = os.path.join(TMP, f"out.{fmt}")
+    shutil.rmtree(path, ignore_errors=True) if os.path.isdir(path) else (os.path.exists(path) and os.remove(path))
+    with harness.rejects() as r:
+        adata.write_h5ad(path, **kw) if fmt == "h5ad" else adata.write_zarr(path, **kw)
+    harness.note("unwriteable()", verdict)
+    harness.note("write", "accepted" if r.ok else f"refused: {type(r.error).__name__}: {str(r.error)[:200]}")
+    if store is None and verdict and r.ok:
+        return  # not writeable to every store, but to this one
+    harness.check(bool(verdict) != r.ok, f"unwriteable() says {bool(verdict)} but write_{fmt} {'accepts' if r.ok else 'refuses'} the object",
+                  check=f"unwriteable agrees with write ({'accepted' if r.ok else 'refused'})", expected=f"unwriteable() == {not r.ok}", got=verdict,
+                  why="Code that checks before a long computation whether its result can be saved gets the wrong answer.", priority=harness.MID)
+
+
+def inspect(p, adata):
+    n, m = adata.shape
+    harness.check(adata.obs_keys() == list(adata.obs.columns) and adata.var_keys() == list(adata.var.columns)
+                  and adata.obsm_keys() == list(adata.obsm.keys()) and adata.varm_keys() == list(adata.varm.keys())
+                  and adata.uns_keys() == sorted(adata.uns.keys()), "A *_keys() method does not list the keys", check="keys", priority=harness.LOW)
+    harness.check(len(adata) == n and adata.n_obs == n and adata.n_vars == m, "len(adata) is not the number of cells", check="len")
+    size = adata.__sizeof__()
+    data_bytes = 0 if adata.X is None else (adata.X.data.nbytes if sp.issparse(adata.X) else adata.X.nbytes)
+    harness.check(size >= data_bytes, "__sizeof__ is smaller than the bytes of X", check="sizeof", expected=f">= {data_bytes}", got=size, priority=harness.LOW)
+    repr(adata)
+    for col in adata.obs.columns:
+        harness.check(A.obs[col] in adata, "A reference to an existing obs column is not `in` the object", check="contains")
+    harness.check(A.obs["not there"] not in adata and A.layers["not there"] not in adata, "A reference to a missing array is `in` the object", check="not contains")
+    if adata.X is None or not n:
+        with harness.rejects(strict=True):
+            list(adata.chunked_X(1))
+        return
+    X = adgen._dense(adata.X)
+    size = p.int(1, n + 1)
+    harness.code(f"chunks = list(adata.chunked_X({size}))")
+    chunks = list(adata.chunked_X(size))
+    got = np.vstack([adgen._dense(c) for c, _, _ in chunks]) if chunks else np.zeros((0, m))
+    spans = [(s, e) for _, s, e in chunks]
+    want_spans = [(s, min(s + size, n)) for s in range(0, n, size)]
+    harness.check(adgen.same_array(X, got) and spans == want_spans, "chunked_X does not yield every row once, in order", check="chunked_X",
+                  expected=want_spans, got=spans, why=WHY)
+    select = [p.int(0, n - 1) for _ in range(p.int(1, n + 1))]
+    harness.code(f"chunk = adata.chunk_X({select!r})")
+    with harness.rejects(strict=True) as r:
+        chunk = adata.chunk_X(select)
+    if r.ok:
+        harness.check(adgen.same_array(X[select], chunk), "chunk_X does not return the selected rows", check="chunk_X",
+                      expected=X[select].tolist(), got=adgen._show(chunk), why=WHY)
+    k = p.int(0, n + 2)
+    replace = p.bool()
+    with harness.rejects(strict=True) as r:
+        chunk = adata.chunk_X(k, replace=replace)
+    if r.ok:
+        rows = {tuple(np.nan_to_num(row, nan=-7.5).tolist()) for row in X.astype(np.float64)}
+        got_rows = [tuple(np.nan_to_num(row, nan=-7.5).tolist()) for row in adgen._dense(chunk).astype(np.float64)]
+        harness.check(len(got_rows) == min(k, n) and all(g in rows for g in got_rows), "chunk_X(k) does not return k rows of X", check="chunk_X random",
+                      expected=f"{min(k, n)} rows of X", got=f"{len(got_rows)} rows")
+    if n and m and adata.is_view is False:
+        keep = sorted({p.int(0, n - 1) for _ in range(p.int(1, n))})
+        view = adata[keep]
+        if adgen._dense(view.X).dtype.kind in "fiu" and not sp.issparse(view.X):
+            harness.code(f"view = adata[{keep!r}]", "total = (view.X + 1).sum()")
+            got = np.asarray(view.X + 1, dtype=np.float64)
+            want = (X[keep] + 1).astype(np.float64)
+            harness.check(np.array_equal(got, want, equal_nan=True), "Arithmetic on a view's X differs from NumPy", check="view arithmetic",
+                          expected=want.tolist(), got=got.tolist(), why=WHY)
+            harness.check(view.is_view, "Reading a view's X turns the view into a copy", check="read keeps view", priority=harness.LOW)
+
+
+def generated(p, adata):
+    """Objects from anndata's own generator (``anndata.tests.helpers.gen_adata``, which other
+    packages use in their tests) and its comparison function ``assert_equal``."""
+    from anndata.tests import helpers
+
+    seed, n, m = p.int(0, 255), p.int(0, 6), p.int(0, 5)
+    X_type = p.pick([sp.csr_matrix, sp.csc_matrix, np.asarray, sp.csr_array, sp.csc_array])
+    fmt = p.pick(["csr", "csc"])
+    harness.code("from anndata.tests.helpers import assert_equal, gen_adata",
+                 f"made = gen_adata(({n}, {m}), X_type={'np.asarray' if X_type is np.asarray else 'sp.' + X_type.__name__}, "
+                 f"sparse_fmt={fmt!r}, random_state=np.random.default_rng({seed}))")
+    with harness.rejects(strict=True) as r:
+        made = helpers.gen_adata((n, m), X_type=X_type, sparse_fmt=fmt, random_state=np.random.default_rng(seed))
+    if not r.ok:
+        return
+    aligned(made, "gen_adata")
+    harness.check(made.shape == (n, m), "gen_adata returns another shape than asked", check="gen_adata shape", expected=(n, m), got=made.shape,
+                  priority=harness.LOW)
+    action = p.pick(["copy", "subset", "h5ad", "zarr", "changed"])
+    harness.feature("generated", action)
+    exact = p.bool()
+    harness.code("from anndata.tests.helpers import assert_equal")
+    if action == "changed":
+        # assert_equal must see a single changed value in the fuzzed object.
+        other = adata.copy()
+        n0, m0 = adata.shape
+        spots = [k for k in ("X", "obs", "layers") if (k == "X" and adata.X is not None and n0 and m0 and not sp.issparse(adata.X)
+                 and adata.X.dtype.kind in "iuf") or (k == "obs" and n0) or (k == "layers" and n0 and m0)]
+        if not spots:
+            return
+        spot = p.pick(spots)
+        if spot == "X":
+            X = np.array(other.X)
+            X[p.int(0, n0 - 1), p.int(0, m0 - 1)] += 1
+            other.X = X
+        elif spot == "obs":
+            other.obs["fuzz_added"] = np.arange(n0)
+        else:
+            other.layers["fuzz_added"] = np.ones((n0, m0))
+        harness.code(f"other = adata.copy()  # then one change in {spot}", f"assert_equal(adata, other, exact={exact})")
+        with harness.rejects(strict=True) as r:
+            try:
+                helpers.assert_equal(adata, other, exact=exact)
+            except AssertionError:
+                return
+        if not r.ok:
+            return
+        harness.check(False, "assert_equal accepts two objects that differ", check="assert_equal sees a change", expected="AssertionError",
+                      got=f"no error after a change in {spot}",
+                      why="Packages that build on anndata use this function in their tests; a blind spot hides their bugs.", priority=harness.MID)
+        return
+    if action == "copy":
+        other = made.copy()
+        harness.code("other = made.copy()")
+    elif action == "subset":
+        other = made[:, :].copy()
+        harness.code("other = made[:, :].copy()")
+    else:
+        path = os.path.join(TMP, f"generated.{action}")
+        harness.code(f"made.write_{action}('generated.{action}')", f"other = ad.read_{action}('generated.{action}')")
+        with harness.rejects(strict=True) as r:
+            if action == "h5ad":
+                made.write_h5ad(path)
+                other = ad.read_h5ad(path)
+            else:
+                shutil.rmtree(path, ignore_errors=True)
+                made.write_zarr(path)
+                other = ad.read_zarr(path)
+        if not r.ok:
+            return
+    harness.code(f"assert_equal(made, other, exact={exact})")
+    try:
+        helpers.assert_equal(made, other, exact=exact)
+    except AssertionError as e:
+        harness.check(False, f"An object from gen_adata differs from itself after {action}", check=f"gen_adata {action} equal",
+                      expected="assert_equal passes", got=str(e)[:800], why="A copy or a file that differs from its source loses data.")
+
+
+MODES = [constructors, assignments, assignments, raw_access, categories, writeable, inspect, generated]
+
+
+def test_one_input(data: bytes) -> None:
+    p = harness.Params(data)
+    mode = p.pick(MODES)
+    harness.feature("mode", mode.__name__)
+    adata, lines = adgen.build(p, max_obs=6, max_vars=5, allow_raw=mode is not raw_access and p.bool())
+    harness.code(*lines, imports=adgen.IMPORTS + ["from anndata.acc import A"])
+    harness.note("object", repr(adata))
+    mode(p, adata)
+
+
+if __name__ == "__main__":
+    harness.run(test_one_input, about=__doc__)

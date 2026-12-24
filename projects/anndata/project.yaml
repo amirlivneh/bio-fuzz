@@ -7,8 +7,9 @@ packages: [anndata]
 # anndata's development branch needs Python 3.13 or newer.
 python: "3.13"
 install:
-  # xarray and dask: lazy reading (read_lazy, read_elem_lazy).
-  - pip install "anndata @ git+https://github.com/scverse/anndata@{commit}" h5py zarr xarray dask
+  # xarray and dask: lazy reading (read_lazy, read_elem_lazy). awkward: ragged arrays in obsm
+  # and varm (arrays target). openpyxl: read_excel (files target). pytest: anndata.tests.helpers imports it (object target).
+  - pip install "anndata @ git+https://github.com/scverse/anndata@{commit}" h5py zarr xarray dask awkward openpyxl pytest
 # Per-target settings: see projects/chemprop/project.yaml for the list.
 targets:
   text: {max_len: 8192}
