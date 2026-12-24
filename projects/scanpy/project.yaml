@@ -13,6 +13,8 @@ install:
   - pip install "scanpy[leiden,scanpy2,scrublet,dask] @ git+https://github.com/scverse/scanpy@{commit}" scikit-misc openpyxl
   # The libraries that the vs_scipy and vs_sklearn targets compare with. Scanpy needs them too.
   - pip install scikit-learn statsmodels networkx
+  # The plots target draws with HoloViews (part of scanpy2) on the Bokeh and Matplotlib backends.
+  - pip install bokeh matplotlib
 # Parameters that older versions know under another name, for `biofuzz bisect`.
 renamed_parameters: {rng: random_state}
 # Per-target settings: see projects/chemprop/project.yaml for the list.
@@ -22,4 +24,6 @@ targets:
   vs_sklearn: {timeout: 60}  # ingest builds a UMAP model
   recipes: {timeout: 60}  # label transfer runs UMAP on the reference and on the new cells
   integration: {timeout: 60}  # Harmony and scrublet on plain Python while fuzzing
+  plots: {timeout: 60}  # dendrograms, layouts and doublet scores behind the figures
+  trajectory: {timeout: 60}  # UMAP from PAGA positions
 known_issues: []
