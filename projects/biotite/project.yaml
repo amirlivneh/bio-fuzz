@@ -1,0 +1,26 @@
+name: biotite
+display_name: Biotite
+description: Sequence and structure analysis for molecular biology, with a compiled Rust core.
+repo: https://github.com/biotite-dev/biotite
+branch: main
+packages: [biotite]
+# Installed from a checkout: the file-parser targets cut their seeds from Biotite's own test files.
+install:
+  - git clone --filter=blob:none --quiet https://github.com/biotite-dev/biotite upstream/biotite
+  - git -C upstream/biotite fetch --quiet origin {commit}
+  - git -C upstream/biotite checkout --quiet FETCH_HEAD
+  - pip install ./upstream/biotite
+  - pip install biopython scipy rdkit  # the independent references that the checks compare with
+  # A build from source has no copy of the Chemical Component Dictionary, which only the released wheels
+  # hold. Every version of Biotite under test reads this one copy, see btgen.py.
+  - 'pip download --quiet --no-deps --only-binary=biotite --dest upstream/biotite-wheel biotite==2.0.0'
+  - python -m zipfile -e upstream/biotite-wheel/biotite-2.0.0-*.whl upstream/biotite-wheel/files
+  - python -c "import pathlib, shutil, sys; d = pathlib.Path(sys.prefix, 'share', 'biotite-ccd'); d.mkdir(parents=True, exist_ok=True); shutil.copy('upstream/biotite-wheel/files/biotite/structure/info/components.bcif', d)"
+# For `biofuzz bisect`: the Rust core is compiled once for each version of its source.
+build_native: python -m pip install --quiet setuptools setuptools-scm setuptools-rust numpy && SETUPTOOLS_SCM_PRETEND_VERSION=0.0.1 python setup.py --quiet build_rust --inplace --release
+native_sources: [src/rust, Cargo.toml, Cargo.lock]
+# Per-target settings: see projects/chemprop/project.yaml for the list.
+targets:
+  seq_files: {max_len: 16384}
+  struct_files: {max_len: 16384, timeout: 60}
+known_issues: []

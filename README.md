@@ -6,8 +6,8 @@ OSS-Fuzz.
 **[Coverage dashboard](https://amirlivneh.github.io/bio-fuzz/)**: line coverage, corpus growth
 and open issues for every project, updated after each fuzzing run.
 
-bio-fuzz continuously fuzzes life-science libraries, such as chemprop, MONAI, Biopython, anndata, Scanpy and ESM, to find
-wrong results as well as crashes and hangs. Each harness checks its output against an independent
+bio-fuzz continuously fuzzes life-science libraries, such as chemprop, MONAI, Biopython, anndata, Scanpy, ESM and Biotite,
+to find wrong results as well as crashes and hangs. Each harness checks its output against an independent
 calculation or a known property, such as a rotated input giving a matching output. It fuzzes each
 API's settings and parameters together with its input data, and it files a GitHub issue for each
 finding.
@@ -22,6 +22,7 @@ finding.
 | [`anndata`](projects/anndata) | [scverse/anndata](https://github.com/scverse/anndata) `main` | `io`, `subset`, `concat`, `backed`, `text`, `lifecycle`, `sparse_lifecycle` |
 | [`scanpy`](projects/scanpy) | [scverse/scanpy](https://github.com/scverse/scanpy) `main` | `preprocessing`, `rank_genes`, `hvg`, `neighbors`, `tools`, `readers`, `workflow` |
 | [`esm`](projects/esm) | [Biohub/esm](https://github.com/Biohub/esm) `main` | `structure`, `affine`, `metrics`, `msa`, `tokenizers`, `misc`, `sampling`, `complex`, `esmc`, `inputs`, `fold`, `esm3`, `molecular` |
+| [`biotite`](projects/biotite) | [biotite-dev/biotite](https://github.com/biotite-dev/biotite) `main` | `pairwise`, `align_tools`, `kmers`, `seq`, `seq_io`, `annotation`, `seq_files`, `phylo`, `geometry`, `celllist`, `bonds`, `atoms`, `pdb`, `pdbx`, `mol_files`, `struct_files`, `trajectories`, `rna`, `struct_tools` |
 
 What each target checks: [docs/targets.md](docs/targets.md).
 
