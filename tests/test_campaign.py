@@ -44,6 +44,23 @@ def test_coverage_survives_an_input_that_kills_the_replay(tmp_path):
     assert line("return 15") in executed  # the input after the abort
 
 
+def test_coverage_survives_repeated_stops_after_the_same_save(tmp_path):
+    """When the replay keeps stopping after one save, the inputs since that save are left out and the rest is measured."""
+    project = load_project(FIXTURES / "projects" / "toy")
+    corpus, seeds = tmp_path / "corpus", tmp_path / "seeds"
+    corpus.mkdir()
+    seeds.mkdir()
+    for name in ("a-abort", "b-abort", "c-abort", "d-abort"):
+        (corpus / name).write_bytes(b"ABORT" + name.encode())
+    (corpus / "e-seven").write_bytes(bytes([1, 1, 7]))  # double(7): reaches the wrong branch
+    stats = campaign.measure_coverage(project, "ratio", corpus, seeds, tmp_path)
+    assert stats["lines_fuzzed"] > 0
+    files = json.loads((tmp_path / "coverage.json").read_text())["files"]
+    executed = set(next(v for k, v in files.items() if k.endswith("toylib/__init__.py"))["executed"])
+    source = (FIXTURES / "projects" / "toy" / "harnesses" / "toylib" / "__init__.py").read_text().splitlines()
+    assert next(i for i, s in enumerate(source, 1) if "return 15" in s) in executed  # the input after the stops
+
+
 def test_every_harness_is_executable():
     """libFuzzer re-executes the harness file for -merge; without the x bit the corpus is never minimized."""
     import os

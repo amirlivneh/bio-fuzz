@@ -1178,9 +1178,12 @@ def _replay(test_one_input: Callable[[bytes], None], roots: list[str]) -> None:
     skip = {int(i) for i in os.environ.get("BIOFUZZ_REPLAY_SKIP", "").split(",") if i}
 
     def record(saved: int, current: int, done: bool = False) -> None:
+        # Written to a second file and renamed: memory that an earlier input corrupted can end the
+        # process right here, and a half-written file would lose the position of the replay.
         if state:
-            with open(state, "w") as fh:
+            with open(state + ".new", "w") as fh:
                 json.dump({"saved": saved, "current": current, "done": done, "files": len(files)}, fh)
+            os.replace(state + ".new", state)
 
     saved = start
     for i, path in enumerate(files):

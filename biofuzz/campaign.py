@@ -445,6 +445,7 @@ def minimize(project: Project, target: str, corpus: Path, seeds: Path) -> None:
 
 
 REPLAY_RESTARTS = 40  # inputs that may kill the coverage replay before it is given up
+REPLAY_STOPS_PER_SAVE = 3  # stops after the same save before every input since that save is left out
 
 
 def _coverage_run(project: Project, target: str, roots: list[Path], tmp: Path, name: str) -> tuple[Path, Path] | None:
@@ -462,7 +463,7 @@ def _coverage_run(project: Project, target: str, roots: list[Path], tmp: Path, n
     env["BIOFUZZ_REPLAY_STATE"] = str(state)
     deadline = time.time() + float(project.option(target, "coverage_seconds", COVERAGE_SECONDS))
     parts: list[Path] = []
-    start, skip = 0, []
+    start, skip, stops = 0, [], 0
     for attempt in range(REPLAY_RESTARTS + 1):
         part = tmp / f".coverage-{name}-part{attempt}"
         state.unlink(missing_ok=True)
@@ -483,7 +484,15 @@ def _coverage_run(project: Project, target: str, roots: list[Path], tmp: Path, n
               + "\n" + res.stdout[-1000:] + res.stderr[-2000:], flush=True)
         if progress is None or time.time() >= deadline:
             break
-        start, skip = int(progress["saved"]), skip + [int(progress["current"])]
+        saved, current = int(progress["saved"]), int(progress["current"])
+        stops = stops + 1 if saved == start else 1
+        if stops >= REPLAY_STOPS_PER_SAVE and current not in skip:
+            # Corrupted memory often ends the process a few inputs after the input that corrupted
+            # it, so leaving out the inputs that were running did not help: leave out every input
+            # since the save and go on after them.
+            skip, start, stops = skip + list(range(saved, current + 1)), current + 1, 0
+        else:
+            start, skip = saved, skip + [current]
     if not parts:
         return None
     if skip:
