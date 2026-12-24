@@ -12,6 +12,9 @@ install:
   - git -C upstream/biopython checkout --quiet FETCH_HEAD
   - pip install ./upstream/biopython
   - pip install reportlab  # the graphics target draws with it
+  # phylo_ops: tree drawing (matplotlib), to_networkx, the CDAO format (rdflib) and a SciPy reference for the PAML chi-square function.
+  # SciPy also enables the phenotype curve fitting that toolkit calls.
+  - pip install matplotlib networkx rdflib scipy
 # How `biofuzz bisect` compiles the C modules of an older commit, in a checkout of it.
 build_native: python -m pip install --quiet setuptools && python setup.py --quiet build_ext --inplace
 # The file-parser targets take whole files as input, so they need longer inputs than the default.
@@ -27,4 +30,7 @@ targets:
   blast: {max_len: 16384}
   internal_coords: {timeout: 60}  # rebuilding a peptide takes a second under instrumentation
   graphics: {timeout: 60}
+  web: {timeout: 60}  # every input talks to an in-process stand-in for the NCBI, UniProt, PDB and KEGG servers; no input opens a network connection
+  phylo_ops: {timeout: 60}  # tree drawing and consensus trees
+  toolkit: {timeout: 60, max_len: 8192}
 known_issues: []
