@@ -246,3 +246,26 @@ def test_the_introducing_commit_is_kept_by_later_hits_and_searched_again_after_a
     gh.issues[0].update(state="closed", state_reason="completed")
     file_issues(_report(), gh, log=quiet)
     assert gh.issues[0]["state"] == "open" and not bisect_fingerprint(gh.issues[0])
+
+
+def test_readiness_and_bisect_keep_each_others_labels():
+    from biofuzz.issues import bisect_block, readiness_block, sync_origin_labels, update_bisect, update_readiness
+
+    gh = FakeGitHub()
+    file_issues(_report(), gh, log=quiet)
+    issue = gh.issues[0]
+    calls = []
+
+    def api(method, path, body=None):
+        calls.append((method, path, body))
+        return gh(method, path, body) if method == "PATCH" else issue if method == "GET" else None
+
+    update_bisect(api, issue, bisect_block(["- **Introduced by** [`abc`](url)"], "k"), log=quiet)
+    assert calls[-1][0] == "POST" and calls[-1][2] == {"labels": ["culprit-found", "regression"]}
+    issue["labels"] = [*issue["labels"], "culprit-found", "regression"]
+    stale = {**issue, "labels": []}  # read before the search wrote its labels
+    update_readiness(api, stale, readiness_block(["- Not a recent regression."]), [], ["affects-release", "regression"], False, log=quiet)
+    assert {"culprit-found", "regression"} <= set(gh.issues[0]["labels"])
+    issue["body"] = issue["body"].replace("**Introduced by** [", "**First commit that can run this input:** [")
+    sync_origin_labels(api, issue, log=quiet)
+    assert [c[1].rsplit("/", 1)[-1] for c in calls[-2:]] == ["culprit-found", "regression"] and calls[-1][0] == "DELETE"

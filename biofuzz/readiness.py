@@ -154,12 +154,14 @@ def _same_bug(signature: str, result: dict) -> str:
 
 
 def status_lines(signature: str, dev: str, results: list[tuple[str, dict]], related: list[dict] | None,
-                 dev_result: dict | None = None) -> tuple[list[str], list[str], bool]:
+                 dev_result: dict | None = None, never_worked: bool = False) -> tuple[list[str], list[str], bool]:
     """Markdown for the Upstream status block, evidence labels, and whether it is a regression.
 
     ``results`` is [(release tag, replay result)], oldest release first. ``dev_result`` is the
     replay on the development branch: when the input does not fail there, nothing can be said
-    about releases (the bug is fixed, or it never reproduced from this input alone).
+    about releases (the bug is fixed, or it never reproduced from this input alone). With
+    ``never_worked`` the search for the commit found that older versions refuse the input, so one that
+    passes here is no proof of a regression.
     """
     if dev_result is not None and _same_bug(signature, dev_result) != "fails":
         return ([f"- Does not reproduce on the development branch (`{dev[:10]}`) from the saved input, so releases "
@@ -183,7 +185,9 @@ def status_lines(signature: str, dev: str, results: list[tuple[str, dict]], rela
         if last_pass is not None:
             after = states[[t for t, _ in states].index(last_pass) + 1:]
             first_bad = next((tag for tag, st in after if st == "fails"), None)
-            if all(st != "passes" for _, st in after):
+            if never_worked:
+                lines.append(f"- Not a regression: {last_pass} does not fail, but it cannot run this input (see *Introduced by*).")
+            elif all(st != "passes" for _, st in after):
                 regression = True
                 labels.append("regression")
                 lines.append(f"- **Regression:** {last_pass} passes; it fails "
@@ -223,7 +227,8 @@ def check_issues(project: Project, api, envs: dict[str, Path], dev_commit: str, 
                    "exception": (re.match(r"(\w+) in ", signature) or [None, ""])[1]}
         related = issues.related_upstream(api, project.repo, finding)
         dev_result = replay(envs[dev_commit], project, target, data, patient=patient) if dev_commit in envs else None
-        lines, labels, regression = status_lines(signature, dev_commit, results, related, dev_result)
+        lines, labels, regression = status_lines(signature, dev_commit, results, related, dev_result,
+                                                  issues.never_worked(issue["body"]))
         drop = [lbl for lbl in ("affects-release", "regression") if lbl not in labels]
         issues.update_readiness(api, issue, issues.readiness_block(lines), labels, drop, regression,
                                 dry_run=dry_run, log=log)

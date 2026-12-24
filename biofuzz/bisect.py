@@ -32,6 +32,7 @@ the issue is reopened.
 
 from __future__ import annotations
 
+import ast
 import datetime
 import hashlib
 import json
@@ -44,6 +45,7 @@ import tempfile
 import threading
 import time
 import urllib.request
+import warnings
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -128,6 +130,12 @@ class History:
         files = [f for f in self.git("ls-tree", "--name-only", commit, check=False).splitlines()
                  if re.fullmatch(r"setup\.(py|cfg)|pyproject\.toml|.*requirements.*\.txt", f)]
         return any(spelled.search(self.git("show", f"{commit}:{f}", check=False)) for f in files)
+
+    def python_files(self, commit: str) -> dict[str, str]:
+        """{path: text} of the package's Python files at a commit, without its tests."""
+        names = [f for f in self.git("ls-tree", "-r", "--name-only", commit, "--", *self.paths, check=False).splitlines()
+                 if f.endswith(".py") and "test" not in f.lower()]
+        return {f: self.git("show", f"{commit}:{f}", check=False) for f in names}
 
     def source(self, commit: str, python: Path | None = None) -> Path | None:
         """A directory to put on PYTHONPATH that holds the package at ``commit``; None if it cannot be built."""
@@ -411,6 +419,7 @@ class Result:
     bad_version: str = ""
     old_deps: str = ""  # also fails with the dependencies of this date
     setting: str = ""  # the environment the answer comes from, "" for today's
+    proven: bool = True  # for "absent": the commit really added the code with the bug
     replays: int = 0
 
 
@@ -946,6 +955,10 @@ def lines_for(project: Project, history: History, r: Result, dev: str) -> list[s
                     f"- The commit before it (`{r.before[:10]}`) lacks something that the input uses: "
                     f"`{r.why.replace('`', chr(39))}`. If that existed under another name, the bug can be older.{where}",
                     f"- {held}"]
+        elif r.kind == "absent" and not r.proven:
+            out += [f"- **First commit that can run this input:** {link(project, bad)}",
+                    f"- The commit before it (`{r.before[:10]}`) lacks something that the input uses: {r.why}. "
+                    f"The code at fault may be older than that.{where}", f"- {held}"]
         elif r.kind == "absent":
             out += [f"- **Present since the code was added,** in {link(project, bad)}",
                     f"- No commit broke it. The commit before (`{r.before[:10]}`) does not have the function "
@@ -992,6 +1005,44 @@ def fingerprint(issue: dict) -> str:
     return hashlib.sha1(f"{METHOD}|{issues.issue_signature(issue)}|{m.group(1) if m else ''}".encode()).hexdigest()[:12]
 
 
+def added_the_bug(history: History, r: Result, signature: str, title: str) -> bool:
+    """True when ``r.commit`` added the code at fault, not only a function that the input also needs.
+
+    The code at fault is the function in which a crash happens. It is old when most of its lines were there
+    before the commit, for example in a file that the commit moved. A wrong result names no function, so the
+    new function must be the one that the issue is about."""
+    new = re.search(r"`([\w.]+)` does not exist", r.why)
+    name = new.group(1).rsplit(".", 1)[-1] if new else ""
+    crash = re.search(r" in ([^\s:]+\.py):(\w+)", signature)
+    if not crash:
+        return bool(name) and re.search(rf"(?<!\w){re.escape(name)}(?!\w)", f"{signature} {title}") is not None
+    file, function = crash.groups()
+    sources = {f: s for f, s in history.python_files(r.commit).items() if re.search(rf"\b{re.escape(function)}\b", s)}
+    same_file = {f: s for f, s in sources.items() if f.removeprefix("src/") == file}
+    found = [d for s in (same_file or sources).values() for d in _definitions(s, function, name)]
+    inside = [text for text, in_new in found if in_new]
+    before = {ln for s in history.python_files(r.before).values() for ln in _code_lines(s)}
+    kept = [len(lines & before) / len(lines) for text in inside or [t for t, _ in found] if (lines := _code_lines(text))]
+    return bool(kept) and max(kept) < 0.5
+
+
+def _code_lines(text: str) -> set[str]:
+    return {" ".join(ln.split()) for ln in text.splitlines() if len(ln.strip()) > 12 and not ln.strip().startswith("#")}
+
+
+def _definitions(source: str, function: str, owner: str) -> list[tuple[str, bool]]:
+    """(text, whether it belongs to the class ``owner``) for every definition of ``function``."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            tree = ast.parse(source)
+    except SyntaxError:
+        return []
+    kinds = (ast.FunctionDef, ast.AsyncFunctionDef)
+    own = {id(n) for c in ast.walk(tree) if isinstance(c, ast.ClassDef) and c.name == owner for n in ast.walk(c)}
+    return [(ast.get_source_segment(source, n) or "", id(n) in own) for n in ast.walk(tree) if isinstance(n, kinds) and n.name == function]
+
+
 def bisect_issue(project: Project, history: History, deps: Dependencies | None, eras: Eras | None, issue: dict, data: bytes, dev: str,
                  upstream: str, release: str = "", deadline: float = float("inf")) -> Result:
     _, target, signature = issues.issue_signature(issue).split("|", 2)
@@ -1010,6 +1061,8 @@ def bisect_issue(project: Project, history: History, deps: Dependencies | None, 
             old_deps = blamed.why
     if eras is not None:
         result = search_back(history, eras, judge, result)
+    if result.status == "origin" and result.kind == "absent":
+        result.proven = added_the_bug(history, result, signature, issue.get("title") or "")
     result.old_deps = old_deps
     result.replays = judge.replays
     return result
@@ -1025,12 +1078,15 @@ def run(project: Project, api, dev: str, root: Path, python: Path, seconds: floa
         upstream.mkdir()
         history._export(dev, upstream, ["."])
     tags = readiness.release_tags(project.repo, 1)
+    if not dry_run:
+        issues.ensure_labels(api, project.name)
     todo = []
     for issue, data in issues.open_issue_inputs(api, project.name):
         _, target, signature = issues.issue_signature(issue).split("|", 2)
         if target not in project.targets or (only and issue["number"] not in only):
             continue
         if not again and issues.bisect_fingerprint(issue) == fingerprint(issue):
+            issues.sync_origin_labels(api, issue, dry_run=dry_run, log=log)
             continue
         todo.append((issue, data))
     todo.sort(key=lambda x: -x[0]["number"])

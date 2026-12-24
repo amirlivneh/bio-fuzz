@@ -125,7 +125,7 @@ answers into an **Upstream status** block at the top of each open issue:
 * **Does it affect a release?** The saved input is replayed on the last three release tags
   (label `affects-release`).
 * **Is it a regression?** If an older release passes, the issue names the range of releases in
-  which it broke (label `regression`).
+  which it broke (label `regression`, see below).
 * **Is it already known?** Open and closed upstream issues and pull requests that mention the
   failing function or message are linked.
 * **Did behavior change silently?** The whole corpus is run on the latest release and on the
@@ -145,7 +145,7 @@ The section says so when there is no single commit to blame:
 | The issue says | What it means |
 | --- | --- |
 | **Introduced by** a commit | It fails and the commit before it passes. A merge is followed into its branch. |
-| **Present since the code was added** | The commit before it does not have the function that the input uses. |
+| **Present since the code was added** | The commit adds the code at fault, with the bug in it. |
 | **As old as the parameter** | The input sets a parameter that the commit before it does not have. |
 | **First commit that can run this input** | The commit before it lacks some other API that the input uses. |
 | **First commit with this failure** | The commit before it stops earlier on this input, with another error. |
@@ -153,6 +153,17 @@ The section says so when there is no single commit to blame:
 | **Introduced by one of N commits** | The commits in between do not run, so bio-fuzz lists them and does not guess. |
 | **No introducing commit found** | Every commit that runs fails. The oldest one is named. |
 | **No commit named** | The input does not fail every time. |
+
+Two labels follow from the section:
+
+* `culprit-found`: one commit is named as the origin. It broke working code (**Introduced by** a commit), or it
+  added the code with the bug in it (**Present since the code was added**).
+* `regression`: it used to work, however long ago it broke. An older commit gives the right answer, or the
+  readiness job finds a release that does.
+
+The other answers get no `culprit-found`. Their commit is only the first one on which the bug can be seen, so
+the bug can be older. The same is true when a commit moves or renames the code at fault. An issue with the label
+`behavior-change` is never a `regression`, because nobody knows yet which value is right.
 
 Harnesses are written for the development branch. On an older commit, `biofuzz/shim.py` finds functions that
 have moved, and a missing function stops the replay only if the input uses it. A version that rejects the input

@@ -44,7 +44,8 @@ TRIAGE_LABELS = {
 }
 EVIDENCE_LABELS = {
     "affects-release": ("0e8a16", "Reproduces on the latest release, not only the development branch"),
-    "regression": ("d93f0b", "An earlier release gives the right answer"),
+    "regression": ("d93f0b", "It used to work: an earlier version gives the right answer"),
+    "culprit-found": ("1d76db", "The one upstream commit that the bug comes from is named"),
     "default-settings": ("5319e7", "Fails with every setting at its default"),
     "validation-error": ("bfdadc", "The project rejects the input on purpose; a defect only if the input is documented as valid"),
     "behavior-change": ("f9d0c4", "A result differs between the latest release and the development branch"),
@@ -631,10 +632,61 @@ def bisect_fingerprint(issue: dict) -> str:
     return m.group(1) if m else ""
 
 
+def origin_labels(text: str) -> set[str]:
+    """Which of ``culprit-found`` and ``regression`` an issue's text supports.
+
+    Both the readiness and the bisect job call this with the whole text, so neither undoes the other's
+    label. ``culprit-found``: one commit broke working code, or added the code with the bug in it.
+    ``regression``: an older commit or release gives the right answer. The search decides that when it
+    can, because a release that refuses the input looks like one that passes in *Upstream status*."""
+    found, ready, marker = _BISECT_RE.search(text), _READY_RE.search(text), _MARKER_RE.search(text)
+    section = found.group(0) if found else ""
+    out = set()
+    broke = "- **Introduced by** [" in section
+    if broke or "- **Present since the " in section:
+        out.add("culprit-found")
+    if marker and marker.group(1).split("|", 2)[-1].startswith(BEHAVIOR_CHANGE):
+        return out  # the value changed, but nobody knows which one is right
+    passed = broke or "The newest older commit that passes:" in section or re.search(r"^- `\w+` passes and ", section, re.MULTILINE)
+    if passed or not never_worked(text) and ready and "- **Regression:**" in ready.group(0):
+        out.add("regression")
+    return out
+
+
+def never_worked(text: str) -> bool:
+    """True when the search says that the version before the bug could not run the input at all."""
+    found = _BISECT_RE.search(text)
+    section = found.group(0) if found else ""
+    return any(s in section for s in ("- **Present since the ", "- **As old as the ", "- **First commit that can run this input:**",
+                                      "stops with an error on this input:"))
+
+
+ORIGIN_LABELS = {"culprit-found", "regression"}
+
+
+def _label_names(issue: dict) -> set[str]:
+    return {lbl["name"] if isinstance(lbl, dict) else lbl for lbl in issue.get("labels", [])}
+
+
+def sync_origin_labels(api: Api, issue: dict, dry_run: bool = False, log=print) -> None:
+    """Set ``culprit-found`` and ``regression`` as the issue's text says; other labels stay as they are."""
+    num, have, want = issue["number"], _label_names(issue) & ORIGIN_LABELS, origin_labels(issue.get("body") or "")
+    if have == want:
+        return
+    log(f"#{num}: labels {sorted(want - have)} added, {sorted(have - want)} removed")
+    if dry_run:
+        return
+    if want - have:
+        api("POST", f"issues/{num}/labels", {"labels": sorted(want - have)})
+    for name in sorted(have - want):
+        api("DELETE", f"issues/{num}/labels/{urllib.parse.quote(name)}", None)
+
+
 def update_bisect(api: Api, issue: dict, block: str, dry_run: bool = False, log=print) -> None:
-    """Write the *Introduced by* section. The issue is read again first, because a search takes long."""
+    """Write the *Introduced by* section and its labels. The issue is read again first, because a search takes long."""
     num = issue["number"]
-    old = (issue if dry_run else api("GET", f"issues/{num}", None) or issue).get("body") or ""
+    now = issue if dry_run else api("GET", f"issues/{num}", None) or issue
+    old = now.get("body") or ""
     if _BISECT_RE.search(old):
         new = _BISECT_RE.sub(lambda _: block, old, count=1)
     else:
@@ -644,6 +696,7 @@ def update_bisect(api: Api, issue: dict, block: str, dry_run: bool = False, log=
         if not dry_run:
             api("PATCH", f"issues/{num}", {"body": new})
     issue["body"] = new
+    sync_origin_labels(api, {**now, "number": num, "body": new}, dry_run=dry_run, log=log)
 
 
 def update_readiness(api: Api, issue: dict, block: str, add_labels: list[str], drop_labels: list[str],
@@ -655,11 +708,12 @@ def update_readiness(api: Api, issue: dict, block: str, add_labels: list[str], d
     """
     num = issue["number"]
     # The replays took a while: read the issue again, so that nothing written meanwhile is lost.
-    old = (issue if dry_run else api("GET", f"issues/{num}", None) or issue).get("body") or ""
+    now = issue if dry_run else api("GET", f"issues/{num}", None) or issue
+    old = now.get("body") or ""
     new = _READY_RE.sub(lambda _: block, old, count=1) if _READY_RE.search(old) else old.replace(
         "\n### Reproduce", "\n" + block + "\n\n### Reproduce", 1)
-    labels = {lbl["name"] if isinstance(lbl, dict) else lbl for lbl in issue.get("labels", [])}
-    wanted = (labels | set(add_labels)) - set(drop_labels)
+    labels = _label_names(now)
+    wanted = (labels | set(add_labels)) - set(drop_labels) - ORIGIN_LABELS | origin_labels(new)
     recorded = _PRIO_RE.search(new)
     current = next((lbl.split(": ", 1)[1] for lbl in labels if lbl.startswith("priority: ")), "")
     if raise_priority and recorded and current == recorded.group(1) and current in _ORDER[:-1] \

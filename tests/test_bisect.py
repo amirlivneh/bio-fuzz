@@ -181,6 +181,50 @@ def test_only_a_listed_requirement_is_installed():
     assert history.asks_for("c", "old_dep") and not history.asks_for("c", "old") and not history.asks_for("c", "evil")
 
 
+def test_labels_follow_from_the_answer(repo):
+    history, ids = repo
+    project = history.project
+
+    def labels(readiness="", signature="demo|t|x", **kw):
+        text = issues.bisect_block(bisect.lines_for(project, history, Result(**{"commit": ids["bad"], "before": ids["fine"], **kw}), ids["tip"]), "k")
+        return issues.origin_labels(f"<!-- biofuzz-signature: {signature} -->\n{text}\n" + issues.readiness_block([readiness]))
+
+    both, culprit, regression = {"culprit-found", "regression"}, {"culprit-found"}, {"regression"}
+    recent = "- **Regression:** 1.0 passes; it fails since 1.1."
+    new_parameter = "f() got an unexpected keyword argument 'mode'"
+    assert labels(status="found") == both
+    assert labels(status="found", signature="demo|t|behavior change: x") == culprit
+    assert labels(status="origin", kind="absent", why="`demo.f` does not exist") == culprit
+    assert labels(status="oldest", kind="root") == culprit
+    assert labels(status="masked", why="KeyError", candidates=[ids["first"]]) == regression
+    assert labels(status="range", kind=PASSES, candidates=[ids["bad"]]) == regression
+    for kw in ({"kind": "absent", "why": "`demo.f` does not exist", "proven": False}, {"kind": "parameter", "why": new_parameter},
+               {"kind": "call", "why": "no attribute 'g'"}, {"kind": "rejected", "why": "ValueError: no"}):
+        assert labels(status="origin", **kw) == set() == labels(recent, status="origin", **kw), kw
+    for kw in ({"status": "oldest", "why": "x"}, {"status": "dependency", "package": "p"}, {"status": "unstable"}, {"status": "masked", "why": "KeyError"},
+               {"status": "range", "kind": REFUSES, "candidates": [ids["bad"]]}):
+        assert labels(**kw) == set() and labels(recent, **kw) == regression, kw
+
+
+def test_a_new_function_is_at_fault_only_if_the_faulty_code_came_with_it():
+    body = "def solve(a):\n    total = compute(a)\n    return total / count(a)\n"
+    new_class = "class New:\n    def fit(self, x):\n        self.scale = x.std() + offset\n        return self.scale\n"
+    old_class = "class Old:\n    def fit(self, x):\n        self.center = x.mean()\n        return self.center\n"
+
+    class Versions:
+        def python_files(self, commit):
+            return {"old": {"demo/a.py": body + old_class}, "new": {"demo/b.py": body + "\ndef entry(a):\n    return solve(a) + 1000\n",
+                                                                    "demo/a.py": old_class + new_class}}[commit]
+
+    def proven(name, signature, title=""):
+        return bisect.added_the_bug(Versions(), Result("origin", "new", "old", why=f"`demo.{name}` does not exist"), signature, title)
+
+    assert not proven("entry", "ZeroDivisionError in demo/b.py:solve: division by zero")  # moved with the commit
+    assert proven("New", "ValueError in demo/a.py:fit: bad")
+    assert proven("New", "wrong result: scale", "New.fit returns another scale")
+    assert not proven("entry", "wrong result: solve", "solve is negative")
+
+
 def test_an_unstable_failure_names_no_commit(repo):
     history, ids = repo
 

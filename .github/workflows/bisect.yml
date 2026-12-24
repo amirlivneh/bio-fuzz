@@ -24,6 +24,9 @@ on:
       project:
         description: Only this project (empty = all)
         default: ""
+      issues:
+        description: Search these issue numbers again (separated by spaces; empty = all without an answer)
+        default: ""
 
 permissions:
   contents: read
@@ -83,6 +86,8 @@ jobs:
       - name: Find the commit that introduced each bug
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          ISSUES: ${{ inputs.issues }}
         run: |
           biofuzz bisect projects/${{ matrix.project }} --repo "${{ github.repository }}" \
-            --upstream-commit ${{ matrix.commit }} --shard ${{ matrix.shard }} --seconds 7200
+            --upstream-commit ${{ matrix.commit }} --shard ${{ matrix.shard }} --seconds 7200 \
+            ${ISSUES:+--again} $(printf -- "--issue %s " $ISSUES | grep -oE -- "--issue [0-9]+" | tr "\n" " ")
