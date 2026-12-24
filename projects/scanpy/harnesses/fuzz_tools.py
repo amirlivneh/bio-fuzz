@@ -15,8 +15,8 @@ Each input draws expression data with a grouping, the settings preset, and one o
 5. ``sc.tl.score_genes``: adding the same number to every value leaves the scores unchanged.
 6. ``sc.metrics.morans_i`` and ``gearys_c`` vs their formulas on the neighbor graph;
    ``sc.metrics.confusion_matrix`` vs ``pandas.crosstab``.
-7. ``sc.tl.marker_gene_overlap`` (overlap count, overlap coefficient, Jaccard; normalization) vs
-   set arithmetic.
+7. ``sc.tl.marker_gene_overlap`` (overlap count, overlap coefficient, Jaccard; normalization; markers
+   by number or by adjusted p-value) vs set arithmetic, and its documented refusals.
 """
 
 import warnings
@@ -260,20 +260,45 @@ def overlap(p, adata):
     ref = {k: v for k, v in ref.items() if v}
     if not ref:
         return
+    threshold = p.pick([None, None, 0.05, 0.5, 1.0, -1.0, 2.0])
+    top = 0 if top == 10 and p.bool() else top  # a number below 1 counts as 1
+    refused = p.pick([None] * 9 + ["enrich", "unknown method", "unknown normalize", "normalize with a coefficient", "no ranking", "not sets"])
+    if p.bool():
+        ref = {k: sorted(v) for k, v in ref.items()}  # lists are accepted like sets
+    if refused:
+        harness.feature("overlap refusal", refused)
+        kw = {"enrich": dict(method="enrich"), "unknown method": dict(method="dice"), "unknown normalize": dict(normalize="both"),
+              "normalize with a coefficient": dict(method="jaccard", normalize="data"), "no ranking": dict(key="missing"), "not sets": {}}[refused]
+        bad_ref = {"r0": 5} if refused == "not sets" else ref
+        harness.code(f"sc.tl.marker_gene_overlap(adata, {bad_ref!r}, **{kw!r})")
+        with harness.rejects(ValueError, NotImplementedError) as r:
+            sc.tl.marker_gene_overlap(adata, bad_ref, **kw)
+        harness.check(not r.ok, f"marker_gene_overlap accepts a call that its documentation rules out ({refused})", check="marker_gene_overlap refusals",
+                      expected="ValueError or NotImplementedError", got="a table")
+        return
     harness.code(f"sc.tl.rank_genes_groups(adata, 'group', method='t-test', n_genes={adata.n_vars})",
-                 f"df = sc.tl.marker_gene_overlap(adata, {ref!r}, method={method!r}, normalize={norm!r}, top_n_markers={top!r})")
+                 f"df = sc.tl.marker_gene_overlap(adata, {ref!r}, method={method!r}, normalize={norm!r}, top_n_markers={top!r}, adj_pval_threshold={threshold!r})")
     with harness.rejects(strict=True) as r:
-        df = sc.tl.marker_gene_overlap(adata, ref, method=method, normalize=norm, top_n_markers=top)
+        df = sc.tl.marker_gene_overlap(adata, ref, method=method, normalize=norm, top_n_markers=top, adj_pval_threshold=threshold)
     if not r.ok:
         return
+    ref = {k: set(v) for k, v in ref.items()}
     res = adata.uns["rank_genes_groups"]["names"]
+    adjusted = adata.uns["rank_genes_groups"]["pvals_adj"]
     diffs = []
     for grp in res.dtype.names:
-        data_set = set(list(res[grp])[: top if top is not None else 100])
+        if top is not None:
+            count = max(top, 1)
+        elif threshold is not None:
+            count = int((adjusted[grp] < min(max(threshold, 0), 1)).sum())
+        else:
+            count = 100
+        data_set = set(list(res[grp])[:count])
         for rk, rs in ref.items():
             inter = len(data_set & rs)
             if method == "overlap_count":
-                want = inter / (len(rs) if norm == "reference" else len(data_set) if norm == "data" else 1)
+                size = len(rs) if norm == "reference" else len(data_set) if norm == "data" else 1
+                want = inter / size if size else 0
             elif method == "overlap_coef":
                 want = inter / min(len(data_set), len(rs)) if min(len(data_set), len(rs)) else 0
             else:
