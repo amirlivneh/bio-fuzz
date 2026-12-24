@@ -6,7 +6,9 @@ file is offered to every format, and a file becomes a seed for each format that 
 """
 
 import io
+import re
 import signal
+import tempfile
 import time
 import warnings
 
@@ -64,7 +66,14 @@ def open_both(parse, body: bytes):
     try:
         return parse(io.StringIO(text(body)))
     except StreamModeError:
+        pass
+    try:
         return parse(io.BytesIO(body))
+    except io.UnsupportedOperation:  # the 2bit reader maps the file into memory, so it wants a real file
+        handle = tempfile.TemporaryFile()  # closed when the records that read from it are dropped
+        handle.write(body)
+        handle.seek(0)
+        return parse(handle)
 
 
 def test_files(*dirs: str, suffixes: tuple = ()):
@@ -86,12 +95,27 @@ def test_files(*dirs: str, suffixes: tuple = ()):
             if not p.name.endswith((".py", ".pyc"))]
 
 
-def seeds(formats, accepts, files, per_format: int = 24, seconds: float = 240.0):
+def _hinted(fmt, files):
+    """``files`` with those first whose path names the format (``Fasta/output003.m10`` for fasta-m10)."""
+    name = (fmt[-1] if isinstance(fmt, tuple) else str(fmt)).lower()
+    words = [w for w in re.split(r"[^a-z]+", name) if len(w) >= 3]
+    if not words:
+        return files
+    return sorted(files, key=lambda f: not any(w in f[0].lower() for w in words))  # stable: smallest first within each group
+
+
+def seeds(formats, accepts, files, per_format: int = 24, seconds: float = 240.0, slow: float = 0.5):
     """One seed per (format, test file the format reads): ``accepts(format, body)`` says if it reads.
 
-    Each format keeps at most ``per_format`` files (the smallest ones), and the search stops after
-    ``seconds``. Every format also gets option bytes spread over the seeds, so the operations after
-    parsing are all seeded.
+    Each format keeps at most ``per_format`` files (the smallest ones, those whose path names the
+    format first). Every format also gets option bytes spread over the seeds, so the operations
+    after parsing are all seeded.
+
+    The search takes at most ``seconds``, and every format gets its share of that time. Some
+    parsers loop forever on a file of another format (the FASTA ``-m 10`` parser does on 300 of
+    the 372 search-result test files). Without the shares, one such format used up all the time,
+    and the formats after it started fuzzing with no seed at all: 14 of the 20 ``searchio`` formats
+    did. A file that takes longer than ``slow`` seconds is not a seed.
     """
     class Slow(BaseException):
         pass
@@ -99,14 +123,16 @@ def seeds(formats, accepts, files, per_format: int = 24, seconds: float = 240.0)
     def alarm(*_):
         raise Slow()
 
-    out, deadline = [], time.time() + seconds
+    out, end = [], time.time() + seconds
     old = signal.signal(signal.SIGALRM, alarm)  # a parser that hangs on a file of another format is not a seed either
     for i, fmt in enumerate(formats):
         kept = 0
-        for _name, body in files:
+        deadline = time.time() + (end - time.time()) / (len(formats) - i)  # time a format leaves goes to the next ones
+        for n, (_name, body) in enumerate(_hinted(fmt, files)):
             if kept >= per_format or time.time() > deadline:
                 break
-            signal.setitimer(signal.ITIMER_REAL, 2.0)
+            # The first call imports the format's reader, which can take seconds under instrumentation.
+            signal.setitimer(signal.ITIMER_REAL, slow if n else 20.0)
             try:
                 ok = accepts(fmt, body)
             except BaseException:  # noqa: BLE001 - a file the format does not read is not a seed

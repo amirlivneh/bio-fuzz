@@ -115,8 +115,7 @@ def parse(name, body, limit=5):
                 fh.write(body)
             found = func(path)
             if name == "genepop-file":
-                found = [found, list(found.current_pop)] if hasattr(found, "current_pop") else [found]
-                return found
+                return [genepop_file(found, d)]
             return [found]
     if how in ("pm-json", "pm-csv"):
         found = func(io.StringIO(text), how)
@@ -134,6 +133,34 @@ def parse(name, body, limit=5):
                 break
         return out
     return [found]
+
+
+def genepop_file(record, folder):
+    """What ``FileParser.read`` gives for a file, as plain data: (loci, individuals per population, text form).
+
+    The record reads its file as it goes and keeps it open, so everything is read here, before the
+    file is removed.
+    """
+    try:
+        loci = list(record.loci_list)
+        pops, more = [[]], True
+        while more and sum(map(len, pops)) < 200:
+            got = record.get_individual()
+            if got is True:
+                pops.append([])
+            elif got is False:
+                more = False
+            else:
+                pops[-1].append(got)
+        text = str(record) if not more else None
+        for op in (lambda: record.remove_population(0, os.path.join(folder, "pop")),
+                   lambda: record.remove_locus_by_position(0, os.path.join(folder, "locus")),
+                   lambda: record.remove_loci_by_name(loci[:1], os.path.join(folder, "name"))):
+            with harness.rejects():
+                op()
+    finally:
+        record._handle.close()
+    return {"loci": loci, "populations": pops, "complete": not more, "text": text}
 
 
 def walk(obj, depth=0):
@@ -178,6 +205,23 @@ def use(name, rec, opt, body):
                 harness.check(have == wells, "A phenotype-microarray plate changes when written as JSON and read back",
                               check="phenotype JSON keeps signals", expected=sorted(wells.items())[:4], got=sorted(have.items())[:4],
                               why="Growth curves that change between files change which phenotypes are called.")
+    if name == "genepop-file" and isinstance(rec, dict) and rec["complete"]:
+        # Biopython has two readers for this format: one keeps the file in memory, one reads it step by step.
+        with harness.rejects() as r:
+            mod, _ = reader("genepop")
+            whole = mod(io.StringIO(filefuzz.text(body)))
+        if r.ok:
+            harness.check([len(p) for p in whole.populations] == [len(p) for p in rec["populations"]],
+                          "The two GenePop readers find different numbers of individuals in the same file",
+                          check="GenePop readers agree on individuals", expected=[len(p) for p in whole.populations],
+                          got=[len(p) for p in rec["populations"]],
+                          why="The step-by-step reader is the one for large files, so large studies get other allele counts than small ones.")
+            if [len(p) for p in whole.populations] == [len(p) for p in rec["populations"]]:
+                a = [[(n, [tuple(m) for m in ms]) for n, ms in p] for p in whole.populations]
+                b = [[(n, [tuple(m) for m in ms]) for n, ms in p] for p in rec["populations"]]
+                harness.check(a == b, "The two GenePop readers read different alleles from the same file",
+                              check="GenePop readers agree on alleles", expected=a[:1], got=b[:1],
+                              why="The step-by-step reader is the one for large files, so large studies get other allele counts than small ones.")
     if name == "genepop" and hasattr(rec, "populations"):
         for op in (lambda: rec.split_in_pops(["a"] * len(rec.populations)), lambda: rec.split_in_loci(),
                    lambda: rec.remove_population(0), lambda: rec.remove_locus_by_position(0)):
@@ -276,7 +320,59 @@ def seeds():
                                 "UniProt", "NMR", "Cluster", "SamBam", "GenBank/cor6_6.gb")
     out = filefuzz.seeds(NAMES, accepts, files, per_format=12, seconds=400)
     out += [bytes([NAMES.index("bgzf"), 1]) + b"hello bgzf " * n for n in (1, 40)]
-    return out
+    return out + built_seeds()
+
+
+def built_seeds():
+    """Seeds for the readers that no test file seeds as it is.
+
+    The SCOP hierarchy is built from three files at once. The RAF test file starts with comment
+    lines that the reader refuses. The KGML and plate files are too long to be a seed, so they are
+    cut down to a few entries and wells, and stay well-formed.
+    """
+    import json
+    import re
+
+    root = harness.upstream("Tests")
+    if root is None:
+        return []
+    out = []
+
+    def seed(name, body, count=3):
+        out.extend(bytes([NAMES.index(name), i * 53 % 256]) + body for i in range(count))
+
+    scop = [root / "SCOP" / f"dir.{part}.scop.txt_test" for part in ("cla", "des", "hie")]
+    if all(p.is_file() for p in scop):
+        seed("scop-scop", b"\n%%\n".join(p.read_bytes() for p in scop), 6)
+    raf = root / "SCOP" / "raftest.txt"
+    if raf.is_file():
+        lines = [ln for ln in raf.read_bytes().splitlines(keepends=True) if not ln.startswith(b"#")]
+        seed("scop-raf", b"".join(ln[:1500].rstrip(b"\n") + b"\n" for ln in lines[:4]))
+    for path in sorted((root / "KEGG").glob("*.xml"))[:3] if (root / "KEGG").is_dir() else []:
+        text = path.read_text()
+        head_, sep, _ = text.partition("<entry")
+        ident = lambda tag, key="id": re.search(rf'{key}="(\d+)"', tag).group(1)  # noqa: E731
+        reactions = re.findall(r"<reaction.*?</reaction>", text, re.S)[:3]
+        all_entries = re.findall(r"<entry.*?</entry>", text, re.S)
+        wanted = {ident(r) for r in reactions}
+        entries = all_entries[:4] + [e for e in all_entries[4:] if ident(e) in wanted]
+        ids = {ident(e) for e in entries}
+        reactions = [r for r in reactions if ident(r) in ids]
+        relations = [r for r in re.findall(r"<relation.*?</relation>", text, re.S)
+                     if ident(r, "entry1") in ids and ident(r, "entry2") in ids][:3]
+        if sep and entries:
+            seed("kegg-kgml", (head_ + "\n".join(entries + relations + reactions) + "\n</pathway>\n").encode(), 2)
+    for path in sorted((root / "phenotype").glob("*.json"))[:3] if (root / "phenotype").is_dir() else []:
+        try:
+            plate = json.loads(path.read_text())
+        except ValueError:
+            continue
+        for item in plate if isinstance(plate, list) else [plate]:
+            if isinstance(item, dict) and isinstance(item.get("measurements"), dict):
+                keep = ["Hour"] + [k for k in item["measurements"] if k != "Hour"][:4]
+                item["measurements"] = {k: item["measurements"][k][:12] for k in keep if k in item["measurements"]}
+        seed("phenotype-json", json.dumps(plate).encode(), 2)
+    return [s for s in out if len(s) <= 16000]
 
 
 def tokens():
