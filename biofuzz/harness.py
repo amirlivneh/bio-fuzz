@@ -686,13 +686,19 @@ def no_jit_when_fuzzing(*packages: str) -> None:
     With ``packages``, only the functions of those packages run as Python and every other library
     keeps its compiled functions. Some functions cannot run as Python at all: umap-learn 0.6 and
     PyNNDescent 0.8 call Numba intrinsics, which raise ``NotImplementedError`` without the JIT.
+    With ``packages``, the coverage replay (``--replay``) runs the same way as fuzzing, because
+    coverage.py cannot see the lines of compiled functions.
     """
-    if _OFFLINE:
+    if _OFFLINE and not (packages and "--replay" in sys.argv):
         return
     if not packages:
         os.environ.setdefault("NUMBA_DISABLE_JIT", "1")
         return
+    # One thread for the libraries that stay compiled: every fuzzing process would otherwise start
+    # a thread per CPU, and the processes then spend their time waiting for each other.
+    os.environ.setdefault("NUMBA_NUM_THREADS", "1")
     import numba
+    import numba.extending
 
     def plain(fn: Any) -> bool:
         return (getattr(fn, "__module__", None) or "").split(".")[0] in packages
@@ -707,6 +713,7 @@ def no_jit_when_fuzzing(*packages: str) -> None:
         return decorator
 
     numba.jit, numba.njit = selective(numba.jit), selective(numba.njit)
+    numba.extending.register_jitable = selective(numba.extending.register_jitable)
 
 
 @contextlib.contextmanager

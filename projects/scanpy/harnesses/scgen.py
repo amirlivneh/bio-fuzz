@@ -33,6 +33,32 @@ def use_preset(name: str) -> None:
         sc.settings.preset = name
 
 
+def warm_up(*, pynndescent: bool = False, layout: bool = False) -> None:
+    """Compile UMAP's (and PyNNDescent's) Numba code before the first input runs.
+
+    These libraries stay compiled while fuzzing (see ``harness.no_jit_when_fuzzing``). On a new
+    machine the first neighbor graph takes more than a minute to compile, longer than the time
+    limit of one input, so the first input would be reported as a hang. Numba saves what it
+    compiled, so only the first process on a machine pays.
+    """
+    import warnings
+
+    import anndata as ad
+    import scanpy as sc
+
+    a = ad.AnnData(np.random.default_rng(0).poisson(2.0, size=(30, 6)).astype(np.float64))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            sc.pp.neighbors(a, n_neighbors=4, use_rep="X")
+            if pynndescent:
+                sc.pp.neighbors(a, n_neighbors=4, use_rep="X", transformer="pynndescent")
+            if layout:
+                sc.tl.umap(a)
+        except Exception:  # noqa: BLE001 - only a head start; the targets report what is broken
+            pass
+
+
 BUILDER = '''def make_counts(seed, n, m, dist, density, edits, storage, dtype):
     rng = np.random.default_rng(seed)
     if dist == "poisson":

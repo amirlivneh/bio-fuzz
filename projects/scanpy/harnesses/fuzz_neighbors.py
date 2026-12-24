@@ -31,6 +31,7 @@ import scgen  # noqa: E402
 
 warnings.filterwarnings("ignore")
 sc.settings.verbosity = 0
+scgen.warm_up(pynndescent=True, layout=True)
 
 
 V2_KEYS = {"X_pca": "pca", "PCs": "pca", "X_umap": "umap", "X_tsne": "tsne", "X_diffmap": "diffmap"}
@@ -128,7 +129,7 @@ def neighbors(p, adata, preset):
     exact = transformer != "pynndescent" and metric not in ("correlation", "cosine") or transformer == "sklearn"
     if exact and k <= n:
         with np.errstate(all="ignore"):
-            full = cdist(X, X, metric={"manhattan": "cityblock"}.get(metric, metric))  # SciPy's name
+            full = cdist(X, X, metric={"manhattan": "cityblock", "l1": "cityblock", "l2": "euclidean"}.get(metric, metric))
         Dd = D.tocsr()
         for i in range(n):
             row = Dd.getrow(i)

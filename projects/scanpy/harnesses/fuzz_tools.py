@@ -28,7 +28,7 @@ from scipy.sparse.csgraph import connected_components
 
 from biofuzz import harness
 
-harness.no_jit_when_fuzzing()
+harness.no_jit_when_fuzzing("scanpy")
 with harness.instrumented_imports("scanpy"):
     import scanpy as sc
 
@@ -36,6 +36,7 @@ import scgen  # noqa: E402
 
 warnings.filterwarnings("ignore")
 sc.settings.verbosity = 0
+scgen.warm_up()
 
 
 def close(a, b, rtol=1e-4, atol=1e-6):

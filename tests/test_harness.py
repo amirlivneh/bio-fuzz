@@ -206,11 +206,14 @@ def test_no_jit_for_named_packages_keeps_the_jit_of_other_libraries(monkeypatch)
         fn.__module__ = module
         return fn
 
-    numba = types.SimpleNamespace(jit=njit, njit=njit)
+    extending = types.SimpleNamespace(register_jitable=njit)
+    numba = types.SimpleNamespace(jit=njit, njit=njit, extending=extending)
     monkeypatch.setitem(sys.modules, "numba", numba)
+    monkeypatch.setitem(sys.modules, "numba.extending", extending)
+    monkeypatch.setenv("NUMBA_NUM_THREADS", "1")
     monkeypatch.setattr(harness, "_OFFLINE", False)
     harness.no_jit_when_fuzzing("scanpy")
     ours, theirs = function_of("scanpy.metrics"), function_of("umap.layouts")
-    for decorate in (numba.njit, numba.njit(cache=True), numba.jit(nopython=True)):
+    for decorate in (numba.njit, numba.njit(cache=True), numba.jit(nopython=True), extending.register_jitable):
         assert decorate(ours) is ours
         assert decorate(theirs) == ("compiled", theirs)
