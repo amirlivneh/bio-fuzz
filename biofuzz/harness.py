@@ -1129,6 +1129,62 @@ def _digest(test_one_input: Callable[[bytes], None], roots: list[str]) -> None:
     print(f"digested {len(files)} inputs", file=sys.stderr)
 
 
+REPLAY_SAVE_EVERY = 50  # inputs between two saves of the coverage data during a replay
+
+
+def _save_coverage() -> None:
+    """Write the coverage data collected so far, when the process runs under coverage.py."""
+    try:
+        import coverage
+
+        cov = coverage.Coverage.current()
+        if cov is not None:
+            cov.save()
+    except Exception:  # noqa: BLE001 - a replay without coverage.py is fine
+        pass
+
+
+def _replay(test_one_input: Callable[[bytes], None], roots: list[str]) -> None:
+    """Run every file once (``--replay``), and survive inputs that kill the process.
+
+    A C extension that corrupts memory can end the process at any later point, often when the
+    interpreter exits, and coverage.py writes its data only at a normal exit. One such input in a
+    corpus then cost the target its whole coverage report. With ``BIOFUZZ_REPLAY_STATE`` set (a
+    file path; the campaign sets it), the replay therefore saves the coverage data every
+    :data:`REPLAY_SAVE_EVERY` inputs and at the end, records in that file how far it got, and
+    leaves without the interpreter's shutdown. After a crash, the campaign starts the replay again
+    at the last save (``BIOFUZZ_REPLAY_FROM``) without the input that was running
+    (``BIOFUZZ_REPLAY_SKIP``, positions separated by commas).
+    """
+    files = _files(roots)
+    state = os.environ.get("BIOFUZZ_REPLAY_STATE", "")
+    start = int(os.environ.get("BIOFUZZ_REPLAY_FROM", "0") or 0)
+    skip = {int(i) for i in os.environ.get("BIOFUZZ_REPLAY_SKIP", "").split(",") if i}
+
+    def record(saved: int, current: int, done: bool = False) -> None:
+        if state:
+            with open(state, "w") as fh:
+                json.dump({"saved": saved, "current": current, "done": done, "files": len(files)}, fh)
+
+    saved = start
+    for i, path in enumerate(files):
+        if i < start or i in skip:
+            continue
+        if state and i - saved >= REPLAY_SAVE_EVERY:
+            _save_coverage()
+            saved = i
+        record(saved, i)
+        with open(path, "rb") as fh:
+            test_one_input(fh.read())
+    print(f"replayed {len(files) - len(skip)} inputs", file=sys.stderr)
+    if state:
+        _save_coverage()
+        record(len(files), len(files), done=True)
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(0)
+
+
 def run(test_one_input: Callable[[bytes], None], about: str | None = None, *, seeds: Any = None,
         tokens: Any = None, time_limit: float = 0) -> None:
     """Entry point for a harness. See the module docstring for the modes.
@@ -1168,11 +1224,7 @@ def run(test_one_input: Callable[[bytes], None], about: str | None = None, *, se
     if findings_dir:
         test_one_input = keep_going(test_one_input, findings_dir)
     if REPLAY:
-        files = _files(a for a in sys.argv[1:] if a != "--replay")
-        for path in files:
-            with open(path, "rb") as fh:
-                test_one_input(fh.read())
-        print(f"replayed {len(files)} inputs", file=sys.stderr)
+        _replay(test_one_input, [a for a in sys.argv[1:] if a != "--replay"])
         return
     import atheris
 

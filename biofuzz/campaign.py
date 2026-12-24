@@ -444,18 +444,53 @@ def minimize(project: Project, target: str, corpus: Path, seeds: Path) -> None:
         shutil.copytree(merged, corpus)
 
 
+REPLAY_RESTARTS = 40  # inputs that may kill the coverage replay before it is given up
+
+
 def _coverage_run(project: Project, target: str, roots: list[Path], tmp: Path, name: str) -> tuple[Path, Path] | None:
+    """Replay ``roots`` under coverage.py; return (data file, rc file), or None when nothing was measured.
+
+    An input that kills the replay (a native crash, the memory limit) does not cost the report:
+    the harness saves its coverage data as it goes (see ``_replay`` in :mod:`biofuzz.harness`), and
+    the replay starts again after that input. The parts are combined into one data file.
+    """
     env = _env(project, target, tmp / "ignored")
     rc = tmp / "coveragerc"
     rc.write_text("[run]\nsource_pkgs = " + ", ".join(project.packages) + "\n")
     data = tmp / f".coverage-{name}"
-    res = _run_bounded([sys.executable, "-m", "coverage", "run", f"--data-file={data}", f"--rcfile={rc}",
-                        str(project.harness(target)), "--replay", *map(str, roots)],
-                       env, float(project.option(target, "coverage_seconds", COVERAGE_SECONDS)), _idle_limit(project, target))
-    if res.returncode != 0 or not data.exists():
-        print(f"coverage replay ({name}) failed\n" + res.stdout[-2000:] + res.stderr[-3000:])
+    state = tmp / f"replay-{name}.json"
+    env["BIOFUZZ_REPLAY_STATE"] = str(state)
+    deadline = time.time() + float(project.option(target, "coverage_seconds", COVERAGE_SECONDS))
+    parts: list[Path] = []
+    start, skip = 0, []
+    for attempt in range(REPLAY_RESTARTS + 1):
+        part = tmp / f".coverage-{name}-part{attempt}"
+        state.unlink(missing_ok=True)
+        env["BIOFUZZ_REPLAY_FROM"], env["BIOFUZZ_REPLAY_SKIP"] = str(start), ",".join(map(str, skip))
+        res = _run_bounded([sys.executable, "-m", "coverage", "run", f"--data-file={part}", f"--rcfile={rc}",
+                            str(project.harness(target)), "--replay", *map(str, roots)],
+                           env, max(1.0, deadline - time.time()), _idle_limit(project, target))
+        if part.exists():
+            parts.append(part)
+        try:
+            progress = json.loads(state.read_text())
+        except (OSError, ValueError):
+            progress = None
+        if res.returncode == 0 or (progress and progress.get("done")):
+            break
+        print(f"coverage replay ({name}) stopped with code {res.returncode}"
+              + (f" at input {progress['current']} of {progress['files']}" if progress else " before the first input")
+              + "\n" + res.stdout[-1000:] + res.stderr[-2000:], flush=True)
+        if progress is None or time.time() >= deadline:
+            break
+        start, skip = int(progress["saved"]), skip + [int(progress["current"])]
+    if not parts:
         return None
-    return data, rc
+    if skip:
+        print(f"coverage replay ({name}): left out {len(skip)} inputs that ended the process", flush=True)
+    subprocess.run([sys.executable, "-m", "coverage", "combine", f"--data-file={data}", f"--rcfile={rc}", "-q",
+                    *map(str, parts)], check=True)
+    return (data, rc) if data.exists() else None
 
 
 def measure_coverage(project: Project, target: str, corpus: Path, seeds: Path, out: Path) -> dict:

@@ -25,6 +25,25 @@ def test_campaign_keeps_going_past_bugs_and_native_crash(tmp_path):
     assert (tmp_path / "out" / "toy" / "ratio" / "coverage-html" / "index.html").exists()
 
 
+def test_coverage_survives_an_input_that_kills_the_replay(tmp_path):
+    """One aborting input in the corpus must not cost the coverage report (it once cost a target all of it)."""
+    project = load_project(FIXTURES / "projects" / "toy")
+    corpus, seeds = tmp_path / "corpus", tmp_path / "seeds"
+    corpus.mkdir()
+    seeds.mkdir()
+    (corpus / "a-zero").write_bytes(bytes([0, 1, 5]))  # read from the end: ratio("1/0"): reaches the division
+    (corpus / "b-abort").write_bytes(b"ABORT")
+    (corpus / "c-seven").write_bytes(bytes([1, 1, 7]))  # double(7): reaches the wrong branch
+    stats = campaign.measure_coverage(project, "ratio", corpus, seeds, tmp_path)
+    assert stats["lines_total"] > 0 and stats["lines_fuzzed"] > 0
+    files = json.loads((tmp_path / "coverage.json").read_text())["files"]
+    executed = set(next(v for k, v in files.items() if k.endswith("toylib/__init__.py"))["executed"])
+    source = (FIXTURES / "projects" / "toy" / "harnesses" / "toylib" / "__init__.py").read_text().splitlines()
+    line = lambda text: next(i for i, s in enumerate(source, 1) if text in s)  # noqa: E731
+    assert line("return int(a) / int(b)") in executed  # the input before the abort
+    assert line("return 15") in executed  # the input after the abort
+
+
 def test_every_harness_is_executable():
     """libFuzzer re-executes the harness file for -merge; without the x bit the corpus is never minimized."""
     import os
