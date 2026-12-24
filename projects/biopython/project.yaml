@@ -11,6 +11,7 @@ install:
   - git -C upstream/biopython fetch --quiet origin {commit}
   - git -C upstream/biopython checkout --quiet FETCH_HEAD
   - pip install ./upstream/biopython
+  - pip install reportlab  # the graphics target draws with it
 # The file-parser targets take whole files as input, so they need longer inputs than the default.
 targets:
   seqio_files: {max_len: 16384}
@@ -21,4 +22,7 @@ targets:
   records: {max_len: 16384}
   pdb_files: {max_len: 16384}
   codon: {timeout: 60}  # the maximum-likelihood dN/dS method runs an optimizer
+  blast: {max_len: 16384}
+  internal_coords: {timeout: 60}  # rebuilding a peptide takes a second under instrumentation
+  graphics: {timeout: 60}
 known_issues: []
