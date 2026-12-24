@@ -17,6 +17,8 @@ Nothing here talks to the upstream repository except read-only searches.
 from __future__ import annotations
 
 import base64
+import collections
+import hashlib
 import json
 import math
 import os
@@ -30,7 +32,9 @@ from . import campaign, harness, issues
 from .project import Project
 
 _VERSION_RE = re.compile(r"^v?(\d+)\.(\d+)(?:\.(\d+))?$")
+_COMPACT_VERSION_RE = re.compile(r"^[a-z]+-(\d)(\d\d)$")  # Biopython tags version 1.89 as "biopython-189"
 RTOL, ATOL = 1e-3, 1e-5
+CONFIRM_TRIES = 5
 PATIENCE = 4  # times the time limit, for a replay of a finding that is not a hang
 
 
@@ -40,10 +44,10 @@ def release_tags(repo: str, count: int = 3) -> list[str]:
     newest: dict[tuple[int, int], tuple[int, str]] = {}
     for line in out.stdout.splitlines():
         tag = line.split("refs/tags/", 1)[-1].strip()
-        m = _VERSION_RE.match(tag)
+        m = _VERSION_RE.match(tag) or _COMPACT_VERSION_RE.match(tag)
         if not m:
             continue
-        major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3) or 0)
+        major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3) or 0) if m.re is _VERSION_RE else 0
         if (major, minor) not in newest or newest[(major, minor)][0] < patch:
             newest[(major, minor)] = (patch, tag)
     return [newest[k][1] for k in sorted(newest)][-count:]
@@ -341,6 +345,30 @@ def still_differs(project: Project, envs: dict[str, Path], target: str, signatur
     return any(f["signature"] == signature for f in behavior_changes(base, again, head, target, base_tag, dev))
 
 
+def confirmed_changes(project: Project, envs: dict[str, Path], target: str, base: dict, again: dict, head: dict,
+                      base_tag: str, dev: str, log=print) -> list[dict]:
+    """:func:`behavior_changes` that remain when the input runs alone in a new process on each version.
+
+    A value can depend on the inputs that ran before it, for example through memory that was never set.
+    Such a difference says nothing about the versions. Another input may still show a real change of the
+    same value, so the next one is tried, up to CONFIRM_TRIES inputs per value.
+    """
+    head, confirmed, tries = dict(head), {}, collections.Counter()
+    while True:
+        left = [f for f in behavior_changes(base, again, head, target, base_tag, dev)
+                if f["signature"] not in confirmed and tries[f["signature"]] < CONFIRM_TRIES]
+        if not left:
+            return list(confirmed.values())
+        for f in left:
+            data = base64.b64decode(f["input_b64"])
+            if still_differs(project, envs, target, f["signature"], data, base_tag, dev):
+                confirmed[f["signature"]] = f
+                continue
+            tries[f["signature"]] += 1
+            head.pop(hashlib.sha1(data).hexdigest(), None)
+            log(f"{project.name}/{target}: {f['signature']}: not confirmed, the input alone gives no stable difference")
+
+
 def issues_short(value: object) -> str:
     text = json.dumps(value) if isinstance(value, list) else str(value)
     return text if len(text) <= 600 else text[:600] + " ..."
@@ -362,7 +390,7 @@ def regression_report(project: Project, envs: dict[str, Path], dev: str, base_ta
             continue
         again = digest(envs[base_tag], project, target, corpus, seconds) or {}
         head = digest(envs[dev], project, target, corpus, seconds) or {}
-        found = behavior_changes(base, again, head, target, base_tag, dev)
+        found = confirmed_changes(project, envs, target, base, again, head, base_tag, dev, log=log)
         log(f"{project.name}/{target}: {len(base)} inputs compared between {base_tag} and {dev[:10]}, "
             f"{len(found)} values changed")
         targets.append({"target": target, "stats": {"compared": len(base)}, "findings": found})

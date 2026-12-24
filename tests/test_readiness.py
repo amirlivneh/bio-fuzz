@@ -1,10 +1,27 @@
 """Upstream status wording and the regression oracle's comparison."""
 
+import base64
+import hashlib
+
 from biofuzz import readiness
 
 SIG = "ValueError in monai/x.py:f: bad"
 FAIL = {"status": "fails", "finding": {"signature": SIG}}
 PASS = {"status": "passes"}
+
+
+class _Demo:
+    name = "demo"
+
+
+def test_release_tags_reads_dotted_and_biopython_tags(monkeypatch):
+    def tags(*names):
+        out = "".join(f"abc\trefs/tags/{n}\n" for n in names)
+        monkeypatch.setattr(readiness.subprocess, "run", lambda *a, **k: type("Result", (), {"stdout": out}))
+        return readiness.release_tags("repo", 2)
+
+    assert tags("v1.9.1", "v1.10.0", "v1.10.2", "v1.11.0rc1", "v_1.0.0") == ["v1.9.1", "v1.10.2"]
+    assert tags("biopython-155", "biopython-155b", "biopython-189", "biopython-188", "start") == ["biopython-188", "biopython-189"]
 
 
 def test_regression_range_is_stated():
@@ -39,6 +56,21 @@ def test_behavior_changes_reports_only_stable_real_differences():
     found = readiness.behavior_changes(base, again, head, "metrics", "1.5.1", "abcdef1234567")
     assert [f["signature"] for f in found] == ["behavior change: dice"]
     assert found[0]["kind"] == "behavior-change" and found[0]["value_names"][0] == "1.5.1"
+
+
+def test_behavior_change_must_remain_when_the_input_runs_alone(monkeypatch):
+    def rec(data, values):
+        r = _rec(hashlib.sha1(data).hexdigest(), values)
+        return r["input"], {**r, "input_b64": base64.b64encode(data).decode()}
+
+    short, long = b"a", b"bbb"
+    base = dict([rec(short, [1.0]), rec(long, [1.0])])
+    head = dict([rec(short, [2.0]), rec(long, [3.0])])
+    monkeypatch.setattr(readiness, "still_differs", lambda *a: a[4] == long)  # the short input only differed after others
+    found = readiness.confirmed_changes(_Demo, {}, "metrics", base, base, head, "1.5.1", "abcdef1234567", log=lambda *a: None)
+    assert [base64.b64decode(f["input_b64"]) for f in found] == [long]
+    monkeypatch.setattr(readiness, "still_differs", lambda *a: False)
+    assert readiness.confirmed_changes(_Demo, {}, "metrics", base, base, head, "1.5.1", "abcdef1234567", log=lambda *a: None) == []
 
 
 def test_input_that_passes_on_the_development_branch_is_not_called_a_regression():

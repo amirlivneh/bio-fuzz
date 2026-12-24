@@ -108,8 +108,8 @@ answers into an **Upstream status** block at the top of each open issue:
 * **Is it already known?** Open and closed upstream issues and pull requests that mention the
   failing function or message are linked.
 * **Did behavior change silently?** The whole corpus is run on the latest release and on the
-  development branch, and every checked output is compared; a difference opens a `behavior-change`
-  issue (set `regression: false` on a target to skip it). Such an issue closes once its saved input
+  development branch, and every checked output is compared; a difference that remains when the input
+  runs alone opens a `behavior-change` issue (set `regression: false` on a target to skip it). Such an issue closes once its saved input
   gives the same value on both versions.
 
 ## Which commit introduced the bug?

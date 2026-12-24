@@ -151,6 +151,19 @@ def output(name: str, value: Any) -> None:
         _CTX.outputs.append(_sample(name, value))
 
 
+def _stable_repr(value: Any) -> str:
+    """``repr``, with dictionaries and sets in sorted order: their own order can differ between equal values."""
+    kind = type(value)
+    if kind.__repr__ is dict.__repr__:
+        return "{" + ", ".join(sorted(f"{_stable_repr(k)}: {_stable_repr(v)}" for k, v in value.items())) + "}"
+    if kind in (set, frozenset):
+        return "{" + ", ".join(sorted(map(_stable_repr, value))) + "}"
+    if kind in (list, tuple):
+        inner = ", ".join(map(_stable_repr, value))
+        return f"[{inner}]" if kind is list else f"({inner})"
+    return repr(value)
+
+
 def _sample(name: str, value: Any) -> dict:
     """A small, comparable summary of a value: shape and up to 64 evenly spaced numbers."""
     try:
@@ -166,7 +179,7 @@ def _sample(name: str, value: Any) -> dict:
                     "sum": float(np.nansum(np.where(np.isfinite(flat), flat, 0.0)))}
     except Exception:  # noqa: BLE001
         pass
-    text = re.sub(r"0x[0-9a-fA-F]+", "<addr>", repr(value))
+    text = re.sub(r"0x[0-9a-fA-F]+", "<addr>", _stable_repr(value))
     text = re.sub(r"(?<![\w.])(/[^\s:'\",)\]]+)+", "<path>", text)  # temporary paths differ from run to run
     return {"id": name, "repr": text[:300]}
 
@@ -1115,6 +1128,9 @@ def _minimize(test_one_input: Callable[[bytes], None], path: str) -> None:
 
 
 def _digest(test_one_input: Callable[[bytes], None], roots: list[str]) -> None:
+    rss = float(os.environ.get("BIOFUZZ_RSS_LIMIT_MB", "0") or 0)
+    if rss:
+        _watch_memory(rss)
     out = os.environ.get("BIOFUZZ_DIGEST_FILE", "")
     fh = open(out, "w") if out else sys.stdout
     files = _files(roots)

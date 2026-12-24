@@ -148,10 +148,11 @@ def test_replay_stops_at_the_memory_limit(tmp_path):
     src = tmp_path / "in.bin"
     src.write_bytes(b"x")
     env = dict(os.environ, BIOFUZZ_RSS_LIMIT_MB="300")
-    res = subprocess.run([sys.executable, str(script), "--finding", str(src)], env=env,
-                         capture_output=True, text=True, timeout=120)
-    assert res.returncode in harness.OOM_EXITS  # the thread or the second process, whichever sees it first
-    assert "Out of memory" in res.stderr and "in test_one_input" in res.stderr
+    for mode in ("--finding", "--digest"):
+        res = subprocess.run([sys.executable, str(script), mode, str(src)], env=env,
+                             capture_output=True, text=True, timeout=120)
+        assert res.returncode in harness.OOM_EXITS  # the thread or the second process, whichever sees it first
+        assert "Out of memory" in res.stderr and "in test_one_input" in res.stderr
 
 
 def test_replay_stops_at_the_memory_limit_inside_one_c_call(tmp_path):
@@ -172,3 +173,9 @@ def test_replay_stops_at_the_memory_limit_inside_one_c_call(tmp_path):
                          capture_output=True, text=True, timeout=120)
     assert res.returncode in harness.OOM_EXITS
     assert "Out of memory" in res.stderr and "in test_one_input" in res.stderr and "Traceback" not in res.stderr
+
+
+def test_recorded_value_ignores_the_order_of_dictionaries_and_sets():
+    a, b = {"x": [{1, "b"}], "y": 2}, {"y": 2, "x": [{"b", 1}]}
+    assert harness._sample("v", a) == harness._sample("v", b)
+    assert harness._sample("v", a) != harness._sample("v", {"x": [{1, "b"}], "y": 3})
