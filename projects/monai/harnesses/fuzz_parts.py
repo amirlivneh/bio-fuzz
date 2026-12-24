@@ -1,0 +1,550 @@
+#!/usr/bin/env python3
+"""Fuzz MONAI parts that no other target runs: three network families, test-time augmentation, a legacy
+weight loader, the PNG writer and the random transform containers.
+
+The last byte of the input picks the mode:
+
+1. ``mil``: ``MILModel`` (a classifier over a bag of image patches) with a small backbone. Checks: the
+   ``mean`` and ``max`` modes equal the mean and the maximum of the outputs per patch; the order of the
+   patches does not change the result; a bag gives the same result alone and in a batch.
+2. ``localnet``: the LocalNet blocks: output shapes, ``additive_upsampling`` against a direct sum of the two
+   channel halves, the documented refusals, and an item alone against the same item in a batch.
+3. ``navit``: ``NaViT`` (a vision transformer for images of several sizes): the result for an image does not
+   depend on the images that are packed with it, nor on automatic grouping; documented refusals.
+4. ``tta``: ``TestTimeAugmentation`` with random flips and rotations and a model that scales its input:
+   after the inverse transforms, every sample equals the scaled image, so mode and mean equal it and the
+   standard deviation is zero.
+5. ``oldkl``: ``AutoencoderKL.load_old_state_dict`` with a state dict under the old key names: every weight
+   lands under its new name and the loaded model gives the output of the source model.
+6. ``png``: ``PILWriter``: a written PNG reads back as the scaled data; resampling keeps the value range.
+7. ``compose``: ``OneOf.flatten`` and ``SomeOf``: weights are normalized, the number of applied transforms is
+   in the requested range, a transform with weight zero is never applied, and ``inverse`` restores the input.
+"""
+
+import contextlib
+import io
+import logging
+import os
+import shutil
+import tempfile
+import warnings
+
+from biofuzz import harness
+import numpy as np
+
+with harness.instrumented_imports("monai"):
+    import torch
+    from PIL import Image
+
+    from monai.data import MetaTensor, PILWriter, TestTimeAugmentation
+    from monai.networks.blocks.localnet_block import (
+        LocalNetDownSampleBlock,
+        LocalNetFeatureExtractorBlock,
+        LocalNetResidualBlock,
+        LocalNetUpSampleBlock,
+        ResidualBlock,
+    )
+    from monai.networks.nets import AutoencoderKL, MILModel
+    from monai.networks.nets.navit import NaViT
+    from monai.transforms import Compose, Lambda, OneOf, RandFlipd, RandRotate90d, SomeOf
+
+warnings.filterwarnings("ignore")
+logging.disable(logging.CRITICAL)
+torch.set_num_threads(1)
+
+MODES = ["mil", "localnet", "navit", "tta", "oldkl", "png", "compose"]
+WHY = "A result must depend on its own input only. A result that changes with the batch, the packing or the order of equal items cannot be trusted."
+TMP = tempfile.mkdtemp(prefix="biofuzz-parts-")
+
+
+def check(cond, summary, name, expected=None, got=None, why=WHY):
+    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=why)
+
+
+def close(a, b, tol=1e-4):
+    a, b = torch.as_tensor(a).double(), torch.as_tensor(b).double()
+    return a.shape == b.shape and bool(torch.allclose(a, b, atol=tol, rtol=tol, equal_nan=True))
+
+
+def worst(a, b):
+    a, b = torch.as_tensor(a).double(), torch.as_tensor(b).double()
+    return float("nan") if a.shape != b.shape else float(torch.nan_to_num(a - b).abs().max()) if a.numel() else 0.0
+
+
+def values(p, shape, seed_offset=0):
+    g = torch.Generator().manual_seed(p.int(0, 255) + seed_offset)
+    return torch.randn(shape, generator=g)
+
+
+def mode_mil(p):
+    mil_mode = p.pick(["mean", "max", "att", "att_trans"])
+    classes, features = p.int(1, 3), p.pick([8, 16])
+    channels, size = p.int(1, 3), p.pick([4, 6])
+    batch, bag = p.int(1, 3), p.int(1, 4)
+    harness.feature("mil", mil_mode)
+    harness.note("settings", dict(mil_mode=mil_mode, classes=classes, features=features, input_shape=[batch, bag, channels, size, size]))
+    case = p.int(0, 9)
+    if case == 0:
+        bad = p.pick(["classes", "mode", "features", "pyramid", "backbone"])
+        with harness.rejects(ValueError) as r:
+            backbone = torch.nn.Flatten()
+            if bad == "classes":
+                MILModel(num_classes=0, mil_mode=mil_mode, backbone=backbone, backbone_num_features=4)
+            elif bad == "mode":
+                MILModel(num_classes=1, mil_mode="median", backbone=backbone, backbone_num_features=4)
+            elif bad == "features":
+                MILModel(num_classes=1, mil_mode=mil_mode, backbone=backbone)
+            elif bad == "pyramid":
+                MILModel(num_classes=1, mil_mode="att_trans_pyramid", backbone=backbone, backbone_num_features=4)
+            else:
+                MILModel(num_classes=1, mil_mode=mil_mode, backbone=3)
+        check(not r.ok, f"MILModel accepts a wrong setting ({bad})", "mil: wrong settings are refused", "ValueError", "a model")
+        return
+    torch.manual_seed(p.int(0, 50))
+    backbone = torch.nn.Sequential(torch.nn.Conv2d(channels, features, 3, padding=1), torch.nn.Tanh(), torch.nn.AdaptiveAvgPool2d(1), torch.nn.Flatten())
+    with harness.rejects(strict=True) as r:
+        model = MILModel(num_classes=classes, mil_mode=mil_mode, backbone=backbone, backbone_num_features=features, trans_blocks=1).eval()
+    if not r.ok:
+        return
+    x = values(p, (batch, bag, channels, size, size))
+    with torch.no_grad(), harness.rejects(strict=True) as r:
+        out = model(x)
+        feats = model(x, no_head=True)
+    if not r.ok:
+        return
+    check(tuple(out.shape) == (batch, classes) and tuple(feats.shape) == (batch, bag, features), "MILModel returns another shape than (batch, classes)",
+          "mil: output shape", [batch, classes], list(out.shape))
+    with torch.no_grad():
+        per_patch = model.myfc(model.net(x.reshape(batch * bag, channels, size, size))).reshape(batch, bag, classes)
+        if mil_mode == "mean":
+            check(close(out, per_patch.mean(1)), "The mean mode differs from the mean of the outputs per patch", "mil: mean mode", None, worst(out, per_patch.mean(1)))
+        elif mil_mode == "max":
+            check(close(out, per_patch.max(1).values), "The max mode differs from the maximum of the outputs per patch", "mil: max mode", None,
+                  worst(out, per_patch.max(1).values))
+        order = torch.randperm(bag, generator=torch.Generator().manual_seed(p.int(0, 99)))
+        shuffled = model(x[:, order])
+        check(close(out, shuffled, 1e-3), "The result of a bag changes with the order of its patches", "mil: patch order", None, worst(out, shuffled))
+        alone = model(x[:1])
+        check(close(out[:1], alone, 1e-3), "A bag gives another result alone than in a batch", "mil: bag alone equals bag in a batch", None, worst(out[:1], alone))
+
+
+def mode_localnet(p):
+    dims = p.pick([2, 3])
+    block = p.pick(["down", "up", "extract", "residual", "localnet residual"])
+    channels = p.pick([2, 4])
+    size = p.pick([4, 6, 8]) if dims == 2 else p.pick([4, 6])
+    batch = p.int(1, 2)
+    kernel = p.pick([3, 1, 5])
+    harness.feature("localnet", block)
+    harness.note("settings", dict(spatial_dims=dims, block=block, channels=channels, size=size, batch=batch, kernel_size=kernel))
+    torch.manual_seed(p.int(0, 50))
+    spatial = (size,) * dims
+    if block == "down":
+        in_channels = p.int(1, 3)
+        odd = p.int(0, 5) == 0
+        net = LocalNetDownSampleBlock(dims, in_channels, channels, kernel).eval()
+        x = values(p, (batch, in_channels) + ((size + 1,) * dims if odd else spatial))
+        with torch.no_grad(), harness.rejects(ValueError) as r:
+            out, mid = net(x)
+        if odd:
+            check(not r.ok, "The down-sampling block accepts an odd size", "localnet: odd size is refused", "ValueError", "an output")
+            return
+        if not r.ok:
+            raise r.error
+        check(tuple(mid.shape) == (batch, channels) + spatial and tuple(out.shape) == (batch, channels) + tuple(s // 2 for s in spatial),
+              "The down-sampling block returns other shapes than half the size and the full size", "localnet: down-sampling shapes", None, [list(out.shape), list(mid.shape)])
+        with torch.no_grad():
+            pooled = torch.nn.functional.max_pool2d(mid, 2) if dims == 2 else torch.nn.functional.max_pool3d(mid, 2)
+            alone = net(x[:1])[0]
+        check(close(out, pooled), "The down-sampled output is not the max pool of the full-size output", "localnet: output is the pooled feature map", None, worst(out, pooled))
+        check(close(out[:1], alone), "An item gives another result alone than in a batch", "localnet: item alone equals item in a batch", None, worst(out[:1], alone))
+    elif block == "up":
+        case = p.pick(["ok", "ok", "ok", "channels", "size"])
+        mode = p.pick(["nearest", "bilinear" if dims == 2 else "trilinear"])
+        with harness.rejects(ValueError) as r:
+            net = LocalNetUpSampleBlock(dims, 2 * channels + (1 if case == "channels" else 0), channels, mode=mode,
+                                        align_corners=None if mode == "nearest" else p.bool()).eval()
+        if case == "channels":
+            check(not r.ok, "The up-sampling block accepts input channels that are not twice the output channels", "localnet: channel ratio is checked", "ValueError", "a block")
+            return
+        if not r.ok:
+            raise r.error
+        half = tuple(s // 2 for s in spatial)
+        x = values(p, (batch, 2 * channels) + half)
+        mid = values(p, (batch, channels) + (tuple(s + 2 for s in spatial) if case == "size" else spatial), 1)
+        with torch.no_grad(), harness.rejects(ValueError) as r:
+            out = net(x, mid)
+        if case == "size":
+            check(not r.ok, "The up-sampling block accepts a skip input that is not twice the size", "localnet: skip size is checked", "ValueError", "an output")
+            return
+        if not r.ok:
+            raise r.error
+        check(tuple(out.shape) == tuple(mid.shape), "The up-sampling block returns another shape than the skip input", "localnet: up-sampling shape", list(mid.shape), list(out.shape))
+        with torch.no_grad():
+            added = net.additive_upsampling(x, mid)
+            up = torch.nn.functional.interpolate(x, spatial, mode=mode, align_corners=net.align_corners)
+            want = up[:, :channels] + up[:, channels:]
+            alone = net(x[:1], mid[:1])
+        check(close(added, want), "additive_upsampling is not the sum of the two channel halves of the resized input", "localnet: additive up-sampling", None, worst(added, want))
+        check(close(out[:1], alone), "An item gives another result alone than in a batch", "localnet: item alone equals item in a batch", None, worst(out[:1], alone))
+    elif block == "extract":
+        initializer = p.pick(["kaiming_uniform", "zeros", "ones"])
+        act = p.pick(["RELU", None, "sigmoid"])
+        in_channels = p.int(1, 3)
+        with harness.rejects(ValueError) as r:
+            net = LocalNetFeatureExtractorBlock(dims, in_channels, channels, act=act, initializer=initializer).eval()
+        if initializer == "ones":
+            check(not r.ok, "The feature block accepts an unknown initializer", "localnet: unknown initializer is refused", "ValueError", "a block")
+            return
+        if not r.ok:
+            raise r.error
+        x = values(p, (batch, in_channels) + spatial)
+        with torch.no_grad():
+            out = net(x)
+        check(tuple(out.shape) == (batch, channels) + spatial, "The feature block changes the spatial size", "localnet: feature block shape", None, list(out.shape))
+        if initializer == "zeros":
+            flat = out.transpose(0, 1).reshape(channels, -1)
+            check(bool((flat == flat[:, :1]).all()), "With zero weights the feature block still depends on the input", "localnet: zero weights give a constant output")
+    else:
+        mismatch = p.int(0, 5) == 0
+        with harness.rejects(ValueError) as r:
+            if block == "residual":
+                net = ResidualBlock(dims, channels, channels + (1 if mismatch else 0), kernel).eval()
+            else:
+                net = LocalNetResidualBlock(dims, channels, channels + (1 if mismatch else 0)).eval()
+        if mismatch:
+            check(not r.ok, "A residual block accepts different input and output channels", "localnet: residual channels are checked", "ValueError", "a block")
+            return
+        if not r.ok:
+            raise r.error
+        x = values(p, (batch, channels) + spatial)
+        mid = values(p, (batch, channels) + spatial, 1)
+        with torch.no_grad():
+            out = net(x) if block == "residual" else net(x, mid)
+            alone = net(x[:1]) if block == "residual" else net(x[:1], mid[:1])
+        check(tuple(out.shape) == tuple(x.shape) and bool((out >= 0).all()), "A residual block changes the shape or returns negative values after ReLU",
+              "localnet: residual block output", list(x.shape), list(out.shape))
+        check(close(out[:1], alone), "An item gives another result alone than in a batch", "localnet: item alone equals item in a batch", None, worst(out[:1], alone))
+
+
+NAVIT = {}
+
+
+def mode_navit(p):
+    dims = p.pick([2, 2, 3])
+    patch = p.pick([2, 4])
+    grid = p.int(2, 4) if dims == 2 else p.int(2, 3)
+    channels, classes = p.int(1, 2), p.int(1, 3)
+    dropout = p.pick([None, None, 0.5])
+    key = (dims, patch, grid, channels, classes, dropout)
+    harness.note("settings", dict(spatial_dims=dims, patch_size=patch, image_size=patch * grid, in_channels=channels, num_classes=classes, token_dropout_prob=dropout))
+    case = p.int(0, 11)
+    if case == 0:
+        bad = p.pick(["dims", "heads", "image size", "dropout", "token dropout"])
+        with harness.rejects(ValueError) as r:
+            NaViT(image_size=patch * grid + (1 if bad == "image size" else 0), patch_size=patch, num_classes=classes, hidden_size=16, mlp_dim=16, num_layers=1,
+                  num_heads=3 if bad == "heads" else 2, in_channels=channels, spatial_dims=4 if bad == "dims" else dims,
+                  dropout_rate=1.5 if bad == "dropout" else 0.0, token_dropout_prob=1.0 if bad == "token dropout" else None)
+        check(not r.ok, f"NaViT accepts a wrong setting ({bad})", "navit: wrong settings are refused", "ValueError", "a model")
+        return
+    if key not in NAVIT:
+        torch.manual_seed(11)
+        with harness.rejects(strict=True) as r:
+            NAVIT[key] = NaViT(image_size=patch * grid, patch_size=patch, num_classes=classes, hidden_size=16, mlp_dim=32, num_layers=2, num_heads=2,
+                               in_channels=channels, spatial_dims=dims, token_dropout_prob=dropout).eval()
+        if not r.ok:
+            return
+    model = NAVIT[key]
+    images = []
+    for i in range(p.int(1, 4)):
+        shape = tuple(patch * p.int(1, grid) for _ in range(dims))
+        images.append(values(p, (channels,) + shape, i))
+    harness.note("images", [list(i.shape) for i in images])
+    if case == 1:
+        bad = p.pick(["channels", "dims", "size", "too long"])
+        wrong = {"channels": torch.zeros((channels + 1,) + (patch,) * dims), "dims": torch.zeros((patch,) * dims),
+                 "size": torch.zeros((channels,) + (patch + 1,) * dims), "too long": images[0]}[bad]
+        with torch.no_grad(), harness.rejects(ValueError) as r:
+            if bad == "too long":
+                model(images, group_images=True, group_max_seq_len=0)
+            else:
+                model([images + [wrong]])
+        check(not r.ok, f"NaViT accepts a wrong image ({bad})", "navit: wrong images are refused", "ValueError", "an output")
+        return
+    split = p.int(1, len(images))
+    with torch.no_grad(), harness.rejects(strict=True) as r:
+        packed = model([images[:split]] + ([images[split:]] if images[split:] else []))
+        single = torch.cat([model([[image]]) for image in images])
+        grouped = model(list(images), group_images=True, group_max_seq_len=p.pick([2048, grid ** dims, 2 * grid ** dims]))
+    if not r.ok:
+        return
+    check(tuple(packed.shape) == (len(images), classes), "NaViT returns another shape than (images, classes)", "navit: output shape", [len(images), classes], list(packed.shape))
+    check(close(packed, single, 1e-3), "The result for an image changes with the images that are packed with it", "navit: packing does not change the result", None,
+          worst(packed, single))
+    check(close(grouped, single, 1e-3), "Automatic grouping changes the result for an image", "navit: grouping does not change the result", None, worst(grouped, single))
+
+
+def mode_tta(p):
+    size = (p.pick([4, 6]), p.pick([4, 6]))
+    channels = p.int(1, 2)
+    scale = p.pick([2.0, 1.0, -0.5])
+    batch = p.int(1, 3)
+    examples = batch * p.int(1, 3)
+    use_rotate = p.bool() and size[0] == size[1]
+    full = p.bool() and p.bool()
+    keys = ["image", "label"]
+    transforms = [RandFlipd(keys, prob=0.5, spatial_axis=p.pick([0, 1]))]
+    if use_rotate:
+        transforms.append(RandRotate90d(keys, prob=0.5, max_k=3))
+    transform = Compose(transforms)
+    transform.set_random_state(p.int(0, 99))
+    image = MetaTensor(values(p, (channels,) + size))
+    data = {"image": image, "label": MetaTensor(torch.zeros((channels,) + size))}
+    harness.note("settings", dict(size=size, channels=channels, scale=scale, batch_size=batch, num_examples=examples, rotate=use_rotate, return_full_data=full))
+    if p.int(0, 7) == 0:
+        with harness.rejects(ValueError) as r, contextlib.redirect_stderr(io.StringIO()):
+            TestTimeAugmentation(transform, batch_size=2, inferrer_fn=lambda x: x, progress=False)(data, num_examples=3)
+        check(not r.ok, "Test-time augmentation accepts a number of examples that is no multiple of the batch size", "tta: example count is checked", "ValueError", "a result")
+        return
+    with harness.rejects(strict=True) as r, contextlib.redirect_stderr(io.StringIO()):
+        tta = TestTimeAugmentation(transform, batch_size=batch, inferrer_fn=lambda x: x * scale, return_full_data=full, progress=p.bool(), orig_key="label")
+        out = tta(data, num_examples=examples)
+    if not r.ok:
+        return
+    want = image.as_tensor() * scale
+    why = "Test-time augmentation undoes each random transform before it averages. A sample that is not undone blurs the prediction and inflates the uncertainty."
+    if full:
+        out = torch.as_tensor(out)
+        check(tuple(out.shape) == (examples,) + tuple(want.shape), "The full output has another shape than (examples, channels, size)", "tta: full output shape",
+              [examples] + list(want.shape), list(out.shape), why)
+        check(all(close(sample, want) for sample in out), "A sample is not mapped back to the original orientation", "tta: every sample equals the scaled image", None,
+              max(worst(sample, want) for sample in out), why)
+        return
+    mode, mean, std, vvc = out
+    # The mode is taken over whole numbers (it is meant for label maps), so it is compared with the truncated values.
+    check(close(mean, want) and close(mode, want.long()), "The mean or the mode over the samples differs from the model output on the original image", "tta: mean and mode",
+          None, max(worst(mean, want), worst(mode, want.long())), why)
+    check(examples == 1 or float(torch.as_tensor(std).abs().max()) < 1e-5, "The standard deviation over equal samples is not zero", "tta: no spread for an equivariant model", 0.0,
+          float(torch.as_tensor(std).abs().max()), why)
+    if examples > 1 and abs(float(want.mean())) > 1e-3:
+        stacked = torch.stack([want] * examples)
+        want_vvc = float(stacked.std() / stacked.mean())
+        check(abs(vvc - want_vvc) <= 1e-3 * max(1.0, abs(want_vvc)), "The volume variation coefficient differs from std / mean of the samples", "tta: variation coefficient",
+              want_vvc, vvc, why)
+
+
+def old_names(state, drop_proj, drop_bias):
+    """The state dict of an AutoencoderKL as MONAI Generative stored it."""
+    old = {}
+    for key, value in state.items():
+        name = key
+        for part in ("to_q", "to_k", "to_v"):
+            name = name.replace(f".attn.{part}.", f".{part}.")
+        if ".attn.out_proj." in name:
+            if drop_proj or (drop_bias and name.endswith(".bias")):
+                continue
+            name = name.replace(".attn.out_proj.", ".proj_attn.")
+        name = name.replace("postconv", "conv")
+        old[name] = value.clone()
+    return old
+
+
+def mode_oldkl(p):
+    dims = p.pick([2, 2, 3])
+    channels = (8, 8) if p.bool() else (8, 16)
+    attention = (p.bool(), True)
+    mid_attention = p.bool()
+    include_fc = p.bool()
+    case = p.pick(["old", "old", "old", "same", "no proj", "no proj bias"])
+    harness.feature("oldkl", case)
+    settings = dict(spatial_dims=dims, channels=channels, attention_levels=attention, with_encoder_nonlocal_attn=mid_attention, with_decoder_nonlocal_attn=mid_attention,
+                    include_fc=include_fc, state_dict=case)
+    harness.note("settings", settings)
+
+    def build(seed):
+        torch.manual_seed(seed)
+        return AutoencoderKL(spatial_dims=dims, in_channels=1, out_channels=1, channels=channels, attention_levels=attention, latent_channels=2, num_res_blocks=1,
+                             norm_num_groups=4, with_encoder_nonlocal_attn=mid_attention, with_decoder_nonlocal_attn=mid_attention, include_fc=include_fc).eval()
+
+    with harness.rejects(strict=True) as r:
+        source, target = build(1), build(2)
+    if not r.ok:
+        return
+    state = {k: v.clone() for k, v in source.state_dict().items()}
+    old = dict(state) if case == "same" else old_names(state, case == "no proj", case == "no proj bias")
+    with harness.rejects(strict=True) as r, contextlib.redirect_stdout(io.StringIO()):
+        target.load_old_state_dict(old, verbose=p.bool())
+    if not r.ok:
+        return
+    loaded = target.state_dict()
+    why = "A checkpoint trained with MONAI Generative must give the same model after loading. A weight that lands in the wrong place changes every reconstruction."
+    different = []
+    for key, value in state.items():
+        want = value
+        if ".attn.out_proj." in key and case == "no proj":
+            want = torch.eye(value.shape[0]) if key.endswith(".weight") else torch.zeros_like(value)
+        elif ".attn.out_proj.bias" in key and case == "no proj bias":
+            want = torch.zeros_like(value)
+        if not close(loaded[key], want, 1e-6):
+            different.append(key)
+    check(not different, "load_old_state_dict puts other values under a key than the old state dict holds", "oldkl: every weight lands under its new name", [],
+          different[:6], why)
+    if case in ("old", "same"):
+        x = values(p, (1, 1) + (8,) * dims)
+        with torch.no_grad():
+            a, b = source.encode(x)[0], target.encode(x)[0]
+            c, d = source.decode(a), target.decode(a)
+        check(close(a, b) and close(c, d), "The loaded model gives another output than the source model", "oldkl: loaded model equals the source", None,
+              max(worst(a, b), worst(c, d)), why)
+
+
+def mode_png(p):
+    height, width = p.int(2, 8), p.int(2, 8)
+    channels = p.pick([None, 1, 3, 4])
+    scale = p.pick([255, 255, 65535, None, 100])
+    if scale == 65535 and channels in (3, 4):
+        channels = 1  # PIL has no 16 bit color mode
+    kind = p.pick(["write", "write", "resample"])
+    rng = np.random.default_rng(p.int(0, 255))
+    harness.feature("png", kind)
+    if kind == "resample":
+        data = rng.random((height, width) if channels is None else (height, width, channels)).astype(np.float32) * p.pick([1.0, 100.0])
+        target = p.pick([None, (height, width), (p.int(2, 9), p.int(2, 9)), p.int(2, 9)])
+        mode = p.pick(["bicubic", "nearest", "bilinear", "area"])
+        harness.note("settings", dict(shape=list(data.shape), output_spatial_shape=target, mode=mode))
+        with harness.rejects(strict=True) as r:
+            out = PILWriter.resample_and_clip(data, output_spatial_shape=target, mode=mode)
+        if not r.ok:
+            return
+        want_shape = data.shape if target is None else ((target, target) if isinstance(target, int) else tuple(target)) + data.shape[2:]
+        check(out.shape == want_shape, "Resampling returns another shape than requested", "png: resampled shape", list(want_shape), list(out.shape))
+        check(out.min() >= data.min() - 1e-4 and out.max() <= data.max() + 1e-4, "Resampling leaves the value range of the image", "png: resampling keeps the value range",
+              [float(data.min()), float(data.max())], [float(out.min()), float(out.max())], "Values outside the range wrap around when the image is stored as integers.")
+        if target is None or want_shape == data.shape and mode == "nearest":
+            check(np.allclose(out, data), "Resampling to the same size with nearest mode changes the image", "png: same size keeps the image")
+        return
+    shape = (height, width) if channels is None else (channels, height, width)
+    data = rng.random(shape).astype(np.float32) * p.pick([1.0, 1.0, 2.0]) - p.pick([0.0, 0.0, 0.5])
+    path = os.path.join(TMP, "image.png")
+    harness.note("settings", dict(shape=list(shape), scale=scale, value_range=[float(data.min()), float(data.max())]))
+    writer_scale = scale
+    with harness.rejects(ValueError) as r:
+        writer = PILWriter(output_dtype=np.uint16 if scale == 65535 else np.uint8, scale=writer_scale)
+        writer.set_data_array(data if scale is not None else (data.clip(0, 1) * 255), channel_dim=None if channels is None else 0)
+        writer.set_metadata(None)
+        writer.write(path)
+    if scale == 100:
+        check(not r.ok, "PILWriter accepts a scale that it cannot store", "png: unknown scale is refused", "ValueError", "a file")
+        return
+    if not r.ok:
+        raise r.error
+    back = np.asarray(Image.open(path))
+    top = 255 if scale is None else scale
+    want = np.clip(data, 0, 1) * top
+    want = want if channels is None else np.moveaxis(want, 0, -1)
+    if want.ndim == 3 and want.shape[-1] == 1:
+        want = want[..., 0]
+    want = np.moveaxis(want, 0, 1)  # the writer stores the first spatial axis as the width
+    if back.shape != want.shape:
+        check(False, "The stored PNG has another shape than the data", "png: stored shape", list(want.shape), list(back.shape))
+    check(np.abs(back.astype(np.float64) - np.floor(want)).max() <= 1.0, "The stored PNG holds other values than the scaled data", "png: stored values", None,
+          float(np.abs(back.astype(np.float64) - np.floor(want)).max()), "A saved prediction must show the values that the model produced.")
+
+
+def mode_compose(p):
+    kind = p.pick(["someof", "someof", "oneof"])
+    harness.feature("compose", kind)
+    count = p.int(1, 5)
+    adders = [Lambda(func=lambda x, i=i: x + 10.0 ** i, inv_func=lambda x, i=i: x - 10.0 ** i) for i in range(count)]
+    start = MetaTensor(torch.zeros(1, 2, 2))
+    if kind == "oneof":
+        inner_count = p.int(1, count)
+        raw_inner = [p.int(0, 4) for _ in range(inner_count)]
+        raw_outer = [p.int(0, 4) for _ in range(count - inner_count + 1)]
+        harness.note("settings", dict(inner_weights=raw_inner, outer_weights=raw_outer))
+        with harness.rejects(ValueError) as r:
+            inner = OneOf(adders[:inner_count], weights=raw_inner)
+            outer = OneOf([inner] + adders[inner_count:], weights=raw_outer)
+        if sum(raw_inner) == 0 or sum(raw_outer) == 0:
+            check(not r.ok, "OneOf accepts weights that are all zero", "compose: all-zero weights are refused", "ValueError", "a transform")
+            return
+        if not r.ok:
+            raise r.error
+        flat = outer.flatten()
+        want = [w / sum(raw_inner) * raw_outer[0] / sum(raw_outer) for w in raw_inner] + [w / sum(raw_outer) for w in raw_outer[1:]]
+        check(len(flat.transforms) == count and np.allclose(flat.weights, want), "OneOf.flatten gives other weights than the product of the nested weights",
+              "compose: flattened weights", want, list(flat.weights))
+        flat.set_random_state(p.int(0, 99))
+        with harness.rejects(strict=True) as r:
+            out = flat(start)
+        if r.ok:
+            index = round(float(np.log10(float(out.max()))))
+            check(want[index] > 0, "OneOf applies a transform whose weight is zero", "compose: zero weight is never applied", None, index)
+            back = flat.inverse(out)
+            check(close(back, start), "OneOf.inverse does not restore the input", "compose: inverse restores the input", None, worst(back, start))
+        return
+    low, high = sorted((p.int(0, count), p.int(0, count)))
+    form = p.pick(["range", "range", "int", "none", "bad"])
+    number = {"range": (low, high), "int": high, "none": None, "bad": p.pick([(0, count + 1), (-1, 1), (1, 2, 3), 1.5, (1.0, 2)])}[form]
+    replace = p.bool()
+    weights = [p.int(0, 3) for _ in range(count)] if p.bool() else None
+    harness.note("settings", dict(transforms=count, num_transforms=number, replace=replace, weights=weights))
+    with harness.rejects(ValueError) as r:
+        some = SomeOf(adders, num_transforms=number, replace=replace, weights=weights)
+    zero = weights is not None and sum(weights) == 0
+    if form == "bad" or zero:
+        if form == "bad" and number == (1.0, 2) and count < 2:
+            return
+        check(not r.ok, "SomeOf accepts a number of transforms outside of its range, or weights that are all zero", "compose: wrong settings are refused", "ValueError", "a transform")
+        return
+    if not r.ok:
+        raise r.error
+    want_range = {"range": (low, high), "int": (min(high, count),) * 2, "none": (count, count)}[form]
+    check((some.min_num_transforms, some.max_num_transforms) == want_range, "SomeOf stores another range for the number of transforms", "compose: number range", want_range,
+          (some.min_num_transforms, some.max_num_transforms))
+    if weights is not None:
+        check(np.allclose(some.weights, np.array(weights) / sum(weights)), "SomeOf does not normalize its weights", "compose: normalized weights")
+    some.set_random_state(p.int(0, 99))
+    with harness.rejects(ValueError) as r:
+        out = some(start)
+    if not r.ok:
+        # NumPy refuses to draw more distinct transforms than have a weight above zero.
+        usable = count if weights is None else sum(1 for w in weights if w > 0)
+        check(not replace and want_range[1] > usable, "SomeOf fails for settings that allow a valid draw", "compose: valid settings run", "a result", str(r.error)[:200])
+        return
+    total = round(float(out.max()))
+    digits = [(total // 10 ** i) % 10 for i in range(count)]
+    applied = sum(digits)
+    check(want_range[0] <= applied <= want_range[1], "SomeOf applies another number of transforms than requested", "compose: number of applied transforms", list(want_range),
+          applied)
+    if not replace:
+        check(max(digits, default=0) <= 1, "SomeOf applies a transform twice without replacement", "compose: no repeats without replacement", None, digits)
+    if weights is not None:
+        check(all(d == 0 for d, w in zip(digits, weights) if w == 0), "SomeOf applies a transform whose weight is zero", "compose: zero weight is never applied", weights, digits)
+    with harness.rejects(strict=True) as r:
+        back = some.inverse(out)
+    if r.ok:
+        check(close(back, start, 1e-3), "SomeOf.inverse does not restore the input", "compose: inverse restores the input", None, worst(back, start),
+              "Predictions are mapped back to the original image with the inverse.")
+
+
+RUN = {"mil": mode_mil, "localnet": mode_localnet, "navit": mode_navit, "tta": mode_tta, "oldkl": mode_oldkl, "png": mode_png, "compose": mode_compose}
+
+
+def test_one_input(data: bytes) -> None:
+    p = harness.Params(data)
+    mode = p.pick(MODES)
+    harness.note("mode", mode)
+    harness.feature("mode", mode)
+    RUN[mode](p)
+
+
+def seeds():
+    """Per mode, inputs of several lengths: the last byte picks the mode."""
+    fills = [bytes(40)] + [bytes((19 * j + 41 * k + j * k) % 256 for j in range(60 + 20 * (k % 5))) for k in range(14)]
+    return [fill + bytes([m]) for m in range(len(MODES)) for fill in fills]
+
+
+if __name__ == "__main__":
+    harness.run(test_one_input, about=__doc__, seeds=seeds)
+    shutil.rmtree(TMP, ignore_errors=True)

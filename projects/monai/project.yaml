@@ -37,4 +37,5 @@ targets:
   integrations: {timeout: 90}  # the first MLflow input creates the SQLite store; ONNX export of a network takes about a second
   prompts: {timeout: 60}  # builds small VISTA3D and SwinUNETR networks
   federated: {timeout: 60}
+  parts: {timeout: 60}
 known_issues: []
