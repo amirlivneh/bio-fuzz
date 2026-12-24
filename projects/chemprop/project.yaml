@@ -25,6 +25,18 @@ targets:
   model: {dict: smiles}
   data_pipeline: {dict: smiles}
   mol_atom_bond: {dict: smiles}
+  cuik: {dict: smiles}
+  python_api: {timeout: 60}  # some inputs train a small model for two steps
+  cuik_cli:
+    timeout: 120  # every input runs a command with and without the flag, some train a model first
+    plateau_seconds: 3600
+    minimize_seconds: 120
+    regression: false
+  cli_options:
+    timeout: 120  # some inputs train a small model
+    plateau_seconds: 3600
+    minimize_seconds: 120
+    regression: false
   explain: {timeout: 120}  # every input runs chemprop predict with an explanation per atom
   train_data:
     timeout: 180  # every input trains a small model, some inputs train twice
