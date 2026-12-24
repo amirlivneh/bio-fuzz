@@ -16,6 +16,8 @@ install:
   - pip install pytorch-ignite
   # Image file libraries: the readers target (DICOM, NRRD, MetaImage, TIFF, whole slides).
   - pip install itk pydicom pynrrd tifffile pillow
+  # Libraries that compute the same things: the vs_simpleitk, vs_torchio and vs_torchmetrics targets.
+  - pip install SimpleITK torchio torchmetrics "torch<2.16" "torchvision<0.29"
 # Per-target settings: see projects/chemprop/project.yaml for the list.
 targets:
   network_zoo: {timeout: 90}  # builds and runs whole networks; a HoVerNet input takes about 30 s

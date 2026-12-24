@@ -10,10 +10,13 @@ install:
   # leiden: clustering; scikit-misc: the seurat_v3 gene selection; scanpy2: what the
   # scanpy-v2-preview settings preset needs (the harnesses fuzz both presets).
   - pip install "scanpy[leiden,scanpy2] @ git+https://github.com/scverse/scanpy@{commit}" scikit-misc
+  # The libraries that the vs_scipy and vs_sklearn targets compare with. Scanpy needs them too.
+  - pip install scikit-learn statsmodels networkx
 # Parameters that older versions know under another name, for `biofuzz bisect`.
 renamed_parameters: {rng: random_state}
 # Per-target settings: see projects/chemprop/project.yaml for the list.
 targets:
   neighbors: {timeout: 60}  # UMAP and t-SNE layouts
   workflow: {max_len: 1024}  # up to 12 calls of a few bytes each
+  vs_sklearn: {timeout: 60}  # ingest builds a UMAP model
 known_issues: []
