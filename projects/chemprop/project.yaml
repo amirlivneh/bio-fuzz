@@ -24,6 +24,12 @@ targets:
   model: {dict: smiles}
   data_pipeline: {dict: smiles}
   mol_atom_bond: {dict: smiles}
+  explain: {timeout: 120}  # every input runs chemprop predict with an explanation per atom
+  train_data:
+    timeout: 180  # every input trains a small model, some inputs train twice
+    plateau_seconds: 3600
+    minimize_seconds: 120
+    regression: false
   mab_cli:
     timeout: 120  # every input trains and predicts with real models
     plateau_seconds: 3600
