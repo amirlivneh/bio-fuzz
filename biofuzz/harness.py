@@ -673,16 +673,38 @@ def finding_record(exc: BaseException, data: bytes, target: str = "") -> dict:
 # --------------------------------------------------------------------------- modes
 
 
-def no_jit_when_fuzzing() -> None:
+def no_jit_when_fuzzing(*packages: str) -> None:
     """Run Numba-compiled functions as plain Python while fuzzing. Call before importing the project.
 
     Atheris rewrites the bytecode of every function it instruments, and Numba cannot compile the
     rewritten bytecode (it fails with a ``TypingError``). With the JIT off the same functions run as
     Python, so they are fuzzed and measured too. Replays (``--reproduce``, ``--finding``) keep the
     JIT, so a finding is confirmed, and reproduced in its issue, the way users run the project.
+
+    With ``packages``, only the functions of those packages run as Python and every other library
+    keeps its compiled functions. Some functions cannot run as Python at all: umap-learn 0.6 and
+    PyNNDescent 0.8 call Numba intrinsics, which raise ``NotImplementedError`` without the JIT.
     """
-    if not _OFFLINE:
+    if _OFFLINE:
+        return
+    if not packages:
         os.environ.setdefault("NUMBA_DISABLE_JIT", "1")
+        return
+    import numba
+
+    def plain(fn: Any) -> bool:
+        return (getattr(fn, "__module__", None) or "").split(".")[0] in packages
+
+    def selective(compile_with: Callable) -> Callable:
+        def decorator(*args: Any, **kw: Any) -> Any:
+            if args and callable(args[0]):  # used without arguments: @njit
+                return args[0] if plain(args[0]) else compile_with(*args, **kw)
+            with_options = compile_with(*args, **kw)
+            return lambda fn: fn if plain(fn) else with_options(fn)
+
+        return decorator
+
+    numba.jit, numba.njit = selective(numba.jit), selective(numba.njit)
 
 
 @contextlib.contextmanager

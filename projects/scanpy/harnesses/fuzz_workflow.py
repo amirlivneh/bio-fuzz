@@ -25,7 +25,7 @@ import scipy.sparse as sp
 
 from biofuzz import harness, stateful
 
-harness.no_jit_when_fuzzing()
+harness.no_jit_when_fuzzing("scanpy")
 with harness.instrumented_imports("scanpy"):
     import scanpy as sc
 
@@ -36,7 +36,6 @@ from fuzz_rank_genes import reference_stats  # noqa: E402
 
 warnings.filterwarnings("ignore")
 sc.settings.verbosity = 0
-scgen.umap_without_jit()
 PRESETS = ["scanpy-v1", "scanpy-v2-preview"]
 START_PRESET = scgen.preset()
 SLOTS = ["obs", "var", "uns", "obsm", "varm", "obsp", "varp", "layers"]

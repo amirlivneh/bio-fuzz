@@ -33,36 +33,6 @@ def use_preset(name: str) -> None:
         sc.settings.preset = name
 
 
-def umap_without_jit() -> None:
-    """Let umap-learn run as plain Python, see ``harness.no_jit_when_fuzzing``.
-
-    Version 0.6.1 adds numbers with compiler intrinsics, which exist only in compiled code. With
-    the JIT off, every neighbor graph then failed with a NotImplementedError. One thread runs
-    the plain Python code, so a normal addition does the same.
-    """
-    import os
-
-    if os.environ.get("NUMBA_DISABLE_JIT") != "1":
-        return
-    import umap.layouts
-    import umap.umap_
-
-    def add(counter, value):
-        old = counter[0]
-        counter[0] += value
-        return old
-
-    def add_at(counters, index, value):
-        old = counters[index]
-        counters[index] += value
-        return old
-
-    for module in (umap.layouts, umap.umap_):
-        for name, fn in (("_atomic_fetch_add", add), ("_atomic_fetch_add_at", add_at)):
-            if hasattr(module, name):
-                setattr(module, name, fn)
-
-
 BUILDER = '''def make_counts(seed, n, m, dist, density, edits, storage, dtype):
     rng = np.random.default_rng(seed)
     if dist == "poisson":

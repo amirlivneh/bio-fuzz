@@ -179,3 +179,27 @@ def test_recorded_value_ignores_the_order_of_dictionaries_and_sets():
     a, b = {"x": [{1, "b"}], "y": 2}, {"y": 2, "x": [{"b", 1}]}
     assert harness._sample("v", a) == harness._sample("v", b)
     assert harness._sample("v", a) != harness._sample("v", {"x": [{1, "b"}], "y": 3})
+
+
+def test_no_jit_for_named_packages_keeps_the_jit_of_other_libraries(monkeypatch):
+    import sys
+    import types
+
+    def njit(*args, **options):
+        def compiled(fn):
+            return ("compiled", fn)
+        return compiled(args[0]) if args else compiled
+
+    def function_of(module):
+        fn = types.FunctionType((lambda: None).__code__, {})
+        fn.__module__ = module
+        return fn
+
+    numba = types.SimpleNamespace(jit=njit, njit=njit)
+    monkeypatch.setitem(sys.modules, "numba", numba)
+    monkeypatch.setattr(harness, "_OFFLINE", False)
+    harness.no_jit_when_fuzzing("scanpy")
+    ours, theirs = function_of("scanpy.metrics"), function_of("umap.layouts")
+    for decorate in (numba.njit, numba.njit(cache=True), numba.jit(nopython=True)):
+        assert decorate(ours) is ours
+        assert decorate(theirs) == ("compiled", theirs)
