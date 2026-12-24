@@ -15,6 +15,7 @@ install:
   # phylo_ops: tree drawing (matplotlib), to_networkx, the CDAO format (rdflib) and a SciPy reference for the PAML chi-square function.
   # SciPy also enables the phenotype curve fitting that toolkit calls.
   - pip install matplotlib networkx rdflib scipy
+  - pip install msgpack mmtf-python  # structure_tools: the BinaryCIF and MMTF readers
 # How `biofuzz bisect` compiles the C modules of an older commit, in a checkout of it.
 build_native: python -m pip install --quiet setuptools && python setup.py --quiet build_ext --inplace
 # The file-parser targets take whole files as input, so they need longer inputs than the default.
@@ -33,4 +34,8 @@ targets:
   web: {timeout: 60}  # every input talks to an in-process stand-in for the NCBI, UniProt, PDB and KEGG servers; no input opens a network connection
   phylo_ops: {timeout: 60}  # tree drawing and consensus trees
   toolkit: {timeout: 60, max_len: 8192}
+  aligner: {timeout: 60}
+  structure_tools: {timeout: 60}  # runs stand-ins for MSMS, DSSP, NACCESS and P-SEA as child processes; no real program is needed
+  seq_tools: {timeout: 60}
+  data_tools: {timeout: 60, max_len: 16384}  # the JASPAR client runs on an in-memory SQLite database; no database server is needed
 known_issues: []

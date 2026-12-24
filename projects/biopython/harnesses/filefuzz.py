@@ -99,12 +99,17 @@ def test_files(*dirs: str, suffixes: tuple = ()):
 
 
 def _hinted(fmt, files):
-    """``files`` with those first whose path names the format (``Fasta/output003.m10`` for fasta-m10)."""
+    """``files`` with those first whose path names the format (``Fasta/output003.m10`` for fasta-m10).
+
+    A file that matches more words of the format's name comes earlier: for ``fasta-m10`` the 13
+    ``.m10`` files come before the 30 other files of ``Fasta/``, on which that parser never ends.
+    Without that order the slow files used up the format's share of the time, and it got no seed.
+    """
     name = (fmt[-1] if isinstance(fmt, tuple) else str(fmt)).lower()
-    words = [w for w in re.split(r"[^a-z]+", name) if len(w) >= 3]
+    words = [w for w in re.split(r"[^a-z0-9]+", name) if len(w) >= 3]
     if not words:
         return files
-    return sorted(files, key=lambda f: not any(w in f[0].lower() for w in words))  # stable: smallest first within each group
+    return sorted(files, key=lambda f: -sum(w in f[0].lower() for w in words))  # stable: smallest first within each group
 
 
 def seeds(formats, accepts, files, per_format: int = 24, seconds: float = 240.0, slow: float = 0.5):

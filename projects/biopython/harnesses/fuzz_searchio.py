@@ -32,10 +32,15 @@ WHY = ("Search results decide which genes and proteins are called homologous. A 
        "between reading and writing changes that call.")
 
 
+def reader_options(fmt, body):
+    """BLAST writes tabular output with or without comment lines (-outfmt 7 or 6); the reader must be told which."""
+    return {"comments": True} if fmt == "blast-tab" and body.lstrip().startswith(b"#") else {}
+
+
 def parse(kind, fmt, body, limit=4):
     def run(handle):
         out = []
-        it = SearchIO.parse(handle, fmt) if kind == "SearchIO" else Blast.parse(handle) if kind == "Blast" else NCBIXML.parse(handle)
+        it = SearchIO.parse(handle, fmt, **reader_options(fmt, body)) if kind == "SearchIO" else Blast.parse(handle) if kind == "Blast" else NCBIXML.parse(handle)
         for rec in it:
             out.append(rec)
             if len(out) >= limit:
@@ -79,7 +84,8 @@ def test_one_input(data: bytes) -> None:
     harness.note("reader", f"SearchIO.parse(..., {fmt!r})" if kind == "SearchIO" else f"{kind}.parse(...)")
     harness.note("file", body[:300])
     harness.attach("input.bin", filefuzz.text(body))
-    harness.code(f"results = list(SearchIO.parse('input.bin', {fmt!r}))" if kind == "SearchIO" else
+    extra = "".join(f", {k}={v!r}" for k, v in reader_options(fmt, body).items())
+    harness.code(f"results = list(SearchIO.parse('input.bin', {fmt!r}{extra}))" if kind == "SearchIO" else
                  f"results = list({kind}.parse(open('input.bin', 'rb')))", imports=["from Bio import Blast, SearchIO", "from Bio.Blast import NCBIXML"])
     with harness.rejects() as r:
         results = parse(kind, fmt, body)
@@ -125,7 +131,7 @@ def test_one_input(data: bytes) -> None:
             with open(path, "wb") as fh:
                 fh.write(body)
             with harness.rejects():
-                idx = SearchIO.index(path, fmt)
+                idx = SearchIO.index(path, fmt, **reader_options(fmt, body))
                 try:
                     for key in list(idx)[:3]:
                         idx[key], idx.get_raw(key)
