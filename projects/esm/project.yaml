@@ -1,0 +1,31 @@
+name: esm
+display_name: ESM
+description: "Protein language and structure models: ESM3, ESM C, ESMFold2, and the protein structure, MSA and tokenization utilities around them."
+repo: https://github.com/Biohub/esm
+branch: main
+packages: [esm]
+# ESM needs Python 3.12 or newer.
+python: "3.12"
+install:
+  # CPU PyTorch is installed by the workflow. The harnesses read the project's own data
+  # files, so esm is installed from a checkout.
+  - git clone --filter=blob:none --quiet https://github.com/Biohub/esm upstream/esm
+  - git -C upstream/esm fetch --quiet origin {commit}
+  - git -C upstream/esm checkout --quiet FETCH_HEAD
+  - pip install -e upstream/esm
+  # The ESMFold2 featurizer reads every residue and ligand from the Chemical Component
+  # Dictionary (about 400 MB). Downloading it here keeps it out of the fuzzing time.
+  - python -c "from huggingface_hub import hf_hub_download; hf_hub_download('biohub/ESMFold2', 'ccd.pkl', revision='8f063b19d1884c0d6ab5906426b0a4134892bafb')"
+# Per-target settings: see projects/chemprop/project.yaml for the list.
+targets:
+  structure: {timeout: 60}
+  affine: {timeout: 60}
+  metrics: {timeout: 60}
+  msa: {timeout: 60}
+  tokenizers: {timeout: 60}
+  misc: {timeout: 60}
+  sampling: {timeout: 60}
+  complex: {timeout: 90}  # mmCIF writing and chain matching over several chains
+  esmc: {timeout: 120}  # every input runs several forward passes
+  inputs: {timeout: 120}  # the featurizer reads the Chemical Component Dictionary
+known_issues: []

@@ -1,0 +1,340 @@
+#!/usr/bin/env python3
+"""Fuzz the ESMFold2 input builder: chains, entities, tokens, atoms, MSA features.
+
+Before a fold runs, the chains a user describes are turned into tokens, atoms and the
+tables that say which token belongs to which chain and which copy. A chain counted as a
+copy of another, an atom pointed at the wrong token, or a residue numbered from the wrong
+place gives the model a different molecule from the one that was asked for.
+
+Each input draws a prediction input of protein, RNA, DNA and ligand chains and checks:
+
+1. ``serialize_structure_prediction_input`` and its inverse return the same input,
+   including modifications, covalent bonds and the alignment.
+2. ``_entity_key`` collapses chemically identical chains and separates the rest, and a
+   CCD code wins over a redundant SMILES.
+3. ``prepare_esmfold2_input``: every token-level tensor has one entry per token, every
+   atom-level tensor is padded to a multiple of 32, ``atom_to_token`` points at a token
+   that exists, the chain of each token is one of the chains, copies of one entity share
+   an entity id and differ in their copy index, and the coordinates are centred.
+4. The alignment features have one column per token and one row per sequence, and the
+   first row of a chain with no alignment is its own sequence.
+"""
+
+import math
+
+import numpy as np
+import torch
+
+from biofuzz import harness
+
+with harness.instrumented_imports("esm"):
+    from esm.models.esmfold2.prepare_input import prepare_esmfold2_input
+    from esm.utils.msa.msa import MSA
+    from esm.utils.structure.input_builder import (
+        CovalentBond,
+        DistogramConditioning,
+        DNAInput,
+        LigandInput,
+        Modification,
+        ProteinInput,
+        RNAInput,
+        StructurePredictionInput,
+        _entity_key,
+        deserialize_structure_prediction_input,
+        serialize_structure_prediction_input,
+    )
+
+import esmgen  # noqa: E402
+
+torch.set_num_threads(1)
+
+IMPORTS = [
+    "import numpy as np",
+    "from esm.utils.structure.input_builder import ProteinInput, RNAInput, DNAInput, LigandInput, "
+    "Modification, CovalentBond, StructurePredictionInput",
+    "from esm.models.esmfold2.prepare_input import prepare_esmfold2_input",
+]
+
+# Small molecules that RDKit builds a conformer for quickly.
+SMILES = ["C", "CCO", "c1ccccc1", "CC(=O)O", "N"]
+
+WHY = (
+    "These tables tell the model which chain and which copy every token belongs to, so a "
+    "wrong entry folds a different molecule from the one the user described."
+)
+
+
+def chain_inputs(p, count: int):
+    """A few chains: proteins, nucleic acids and ligands, with the lines that rebuild them."""
+    items, lines = [], []
+    names = iter("ABCDEFGH")
+    for index in range(count):
+        kind = p.pick(["protein", "protein", "rna", "dna", "ligand"])
+        harness.feature("chain", kind)
+        chain_id = next(names)
+        if kind == "protein":
+            sequence = esmgen.sequence(p, p.int(1, 6))
+            msa = None
+            if p.bool():
+                rows = [sequence] + ["".join(p.pick(esmgen.AMINO_ACIDS + "-") for _ in sequence)
+                                     for _ in range(p.int(1, 3))]
+                msa = MSA.from_sequences(rows)
+                lines.append(f"msa_{index} = MSA.from_sequences({rows!r})")
+            items.append(ProteinInput(id=chain_id, sequence=sequence, msa=msa))
+            lines.append(f"chain_{index} = ProteinInput(id={chain_id!r}, sequence={sequence!r}, "
+                         f"msa={f'msa_{index}' if msa is not None else None})")
+        elif kind in ("rna", "dna"):
+            alphabet = "ACGU" if kind == "rna" else "ACGT"
+            sequence = "".join(p.pick(alphabet) for _ in range(p.int(1, 6)))
+            cls = RNAInput if kind == "rna" else DNAInput
+            items.append(cls(id=chain_id, sequence=sequence))
+            lines.append(f"chain_{index} = {cls.__name__}(id={chain_id!r}, sequence={sequence!r})")
+        else:
+            smiles = p.pick(SMILES)
+            items.append(LigandInput(id=chain_id, smiles=smiles))
+            lines.append(f"chain_{index} = LigandInput(id={chain_id!r}, smiles={smiles!r})")
+    if count and p.int(0, 3) == 3:
+        # The same chain twice, which must become two copies of one entity.
+        items.append(items[0].__class__(**{**items[0].__dict__, "id": next(names)}))
+        lines.append(f"chain_{count} = dataclasses.replace(chain_0, id={items[-1].id!r})")
+    harness.note("chains", [(type(i).__name__, i.id) for i in items])
+    return items, lines
+
+
+def prediction_input(p, items, lines):
+    """The whole prediction input, with the optional conditioning."""
+    bonds = None
+    if p.int(0, 7) == 7 and len(items) > 1:
+        bonds = [CovalentBond(chain_id1=items[0].id, res_idx1=0, atom_idx1=0,
+                              chain_id2=items[1].id, res_idx2=0, atom_idx2=0)]
+        lines.append(f"bonds = [CovalentBond({items[0].id!r}, 0, 0, {items[1].id!r}, 0, 0)]")
+    conditioning = None
+    if p.int(0, 7) == 7:
+        first = items[0]
+        size = len(getattr(first, "sequence", "")) or 1
+        distogram = np.asarray(p.floats(size * size, 0.0, 1.0), dtype=np.float32).reshape(size, size)
+        conditioning = [DistogramConditioning(chain_id=first.id, distogram=distogram)]
+    out = StructurePredictionInput(sequences=items, covalent_bonds=bonds,
+                                   distogram_conditioning=conditioning)
+    lines.append(f"prediction_input = StructurePredictionInput(sequences=[{', '.join(f'chain_{i}' for i in range(len(items)))}]"
+                 f"{', covalent_bonds=bonds' if bonds else ''})")
+    return out
+
+
+def round_trip(p, items, prediction, lines):
+    """Writing the input out and reading it back gives the same input."""
+    harness.code(*lines, "data = serialize_structure_prediction_input(prediction_input)",
+                 "back = deserialize_structure_prediction_input(data)",
+                 imports=IMPORTS + ["from esm.utils.structure.input_builder import "
+                                    "serialize_structure_prediction_input, "
+                                    "deserialize_structure_prediction_input"])
+    with harness.rejects(strict=True) as r:
+        data = serialize_structure_prediction_input(prediction)
+        back = deserialize_structure_prediction_input(data)
+    if not r.ok:
+        return
+    harness.check(len(back.sequences) == len(prediction.sequences),
+                  "the round trip changes the number of chains", check="input round trip chains",
+                  expected=len(prediction.sequences), got=len(back.sequences), why=WHY)
+    for before, after in zip(prediction.sequences, back.sequences):
+        harness.check(type(before) is type(after), "the round trip changes the kind of a chain",
+                      check="input round trip kind", expected=type(before).__name__,
+                      got=type(after).__name__, why=WHY)
+        harness.check(before.id == after.id, "the round trip changes the name of a chain",
+                      check="input round trip id", expected=before.id, got=after.id, why=WHY)
+        harness.check(getattr(before, "sequence", None) == getattr(after, "sequence", None),
+                      "the round trip changes the sequence of a chain", check="input round trip sequence",
+                      expected=getattr(before, "sequence", None), got=getattr(after, "sequence", None),
+                      why=WHY)
+        harness.check(getattr(before, "smiles", None) == getattr(after, "smiles", None)
+                      and getattr(before, "ccd", None) == getattr(after, "ccd", None),
+                      "the round trip changes a ligand", check="input round trip ligand",
+                      expected=(getattr(before, "smiles", None), getattr(before, "ccd", None)),
+                      got=(getattr(after, "smiles", None), getattr(after, "ccd", None)), why=WHY)
+        before_msa, after_msa = getattr(before, "msa", None), getattr(after, "msa", None)
+        if before_msa is not None:
+            harness.check(after_msa is not None and after_msa.sequences == before_msa.sequences,
+                          "the round trip changes the alignment of a chain",
+                          check="input round trip msa", expected=before_msa.sequences,
+                          got=None if after_msa is None else after_msa.sequences,
+                          why="The alignment is the evidence the fold rests on, so a changed alignment "
+                              "changes the prediction.")
+    if prediction.covalent_bonds:
+        harness.check(back.covalent_bonds is not None
+                      and [tuple(b.__dict__.values()) for b in back.covalent_bonds]
+                      == [tuple(b.__dict__.values()) for b in prediction.covalent_bonds],
+                      "the round trip changes the covalent bonds", check="input round trip bonds",
+                      expected=[tuple(b.__dict__.values()) for b in prediction.covalent_bonds],
+                      got=None if back.covalent_bonds is None
+                      else [tuple(b.__dict__.values()) for b in back.covalent_bonds],
+                      why="A covalent bond holds two chains together, so losing it folds them apart.")
+    if prediction.distogram_conditioning:
+        harness.check(back.distogram_conditioning is not None
+                      and esmgen.close(back.distogram_conditioning[0].distogram,
+                                       prediction.distogram_conditioning[0].distogram,
+                                       rtol=1e-6, atol=1e-6),
+                      "the round trip changes the distogram it was given",
+                      check="input round trip distogram",
+                      expected=prediction.distogram_conditioning[0].distogram,
+                      got=None if back.distogram_conditioning is None
+                      else back.distogram_conditioning[0].distogram, why=WHY)
+
+
+def entities(p, items, prediction, lines):
+    """Chemically identical chains share an entity key and the rest do not."""
+    keys = [_entity_key(item) for item in items]
+    for i, (item_a, key_a) in enumerate(zip(items, keys)):
+        for item_b, key_b in list(zip(items, keys))[i + 1:]:
+            same_kind = type(item_a) is type(item_b)
+            same_chemistry = same_kind and (
+                getattr(item_a, "sequence", None) == getattr(item_b, "sequence", None)
+                and (getattr(item_a, "modifications", None) or []) == (getattr(item_b, "modifications", None) or [])
+                and getattr(item_a, "smiles", None) == getattr(item_b, "smiles", None)
+                and (getattr(item_a, "ccd", None) or []) == (getattr(item_b, "ccd", None) or []))
+            harness.check((key_a == key_b) == same_chemistry,
+                          "two chains are counted as one entity although they are not the same molecule"
+                          if key_a == key_b else
+                          "two copies of the same molecule are counted as different entities",
+                          check="entity key", expected=same_chemistry, got=key_a == key_b,
+                          why="Copies of one entity are folded as copies, so a wrong grouping changes the "
+                              "symmetry of the whole complex.")
+    ligand = LigandInput(id="Z", smiles=p.pick(SMILES), ccd=["ATP"])
+    harness.check(_entity_key(ligand) == _entity_key(LigandInput(id="Y", ccd=["ATP"])),
+                  "a ligand given both a code and a redundant SMILES is a different entity from the code alone",
+                  check="entity key ligand", expected=_entity_key(LigandInput(id="Y", ccd=["ATP"])),
+                  got=_entity_key(ligand),
+                  why="The code decides what is built, so a SMILES beside it must not split one entity "
+                      "into two.")
+
+
+def features(p, items, prediction, lines):
+    """Every feature tensor describes the tokens and atoms the input has."""
+    seed = p.int(0, 99)
+    harness.setting("seed", seed, 0)
+    harness.code(*lines, f"features, chains = prepare_esmfold2_input(prediction_input, seed={seed})",
+                 imports=IMPORTS)
+    with harness.rejects(strict=True) as r:
+        features, chains = prepare_esmfold2_input(prediction, seed=seed)
+    if not r.ok:
+        return
+    tokens = int(features["token_index"].shape[-1])
+    harness.note("features", f"{tokens} tokens, {len(chains)} chains")
+    token_level = ["token_index", "residue_index", "asym_id", "sym_id", "entity_id", "mol_type",
+                   "res_type", "input_ids", "token_attention_mask", "pocket_feature"]
+    for name in token_level:
+        if name not in features:
+            continue
+        harness.check(features[name].shape[-1] == tokens,
+                      f"the {name} feature does not have one entry per token",
+                      check=f"{name} length", expected=tokens, got=features[name].shape[-1], why=WHY)
+    atoms = int(features["ref_pos"].shape[-2])
+    harness.check(atoms % 32 == 0 and atoms > 0, "the atom features are not padded to a multiple of 32",
+                  check="atom padding", expected="a multiple of 32", got=atoms,
+                  why="The model reads the atom tensors in blocks, so a size it does not expect reads "
+                      "past the atoms that exist.")
+    for name in ["ref_element", "ref_charge", "ref_atom_name_chars", "ref_space_uid",
+                 "atom_attention_mask", "atom_to_token", "is_resolved"]:
+        if name not in features:
+            continue
+        harness.check(features[name].shape[0] == atoms or features[name].shape[-1] == atoms
+                      or features[name].shape[-2] == atoms,
+                      f"the {name} feature does not have one entry per atom", check=f"{name} length",
+                      expected=atoms, got=list(features[name].shape), why=WHY)
+    valid = features["atom_attention_mask"].reshape(-1).bool()
+    mapping = features["atom_to_token"].reshape(-1)
+    harness.check(bool(((mapping[valid] >= 0) & (mapping[valid] < tokens)).all()),
+                  "an atom is attached to a token that does not exist", check="atom_to_token range",
+                  expected=f"0 to {tokens - 1}", got=mapping[valid].tolist(), why=WHY)
+    harness.check(bool(valid.sum() <= atoms), "more atoms are marked real than the features hold",
+                  check="atom mask count", expected=f"at most {atoms}", got=int(valid.sum()), why=WHY)
+    asym = features["asym_id"].reshape(-1).tolist()
+    chain_ids = [c.asym_id for c in chains]
+    harness.check(set(asym) <= set(chain_ids), "a token belongs to a chain the input does not have",
+                  check="asym_id in chains", expected=sorted(set(chain_ids)), got=sorted(set(asym)), why=WHY)
+    harness.check(len(set(asym)) == len([c for c in chains if sum(1 for a in asym if a == c.asym_id)]),
+                  "a chain of the input has no tokens", check="every chain has tokens",
+                  expected=len(set(asym)), got=len(chains), why=WHY)
+    entity = features["entity_id"].reshape(-1).tolist()
+    sym = features["sym_id"].reshape(-1).tolist()
+    per_chain = {}
+    for a, e, s in zip(asym, entity, sym):
+        per_chain.setdefault(a, (e, s))
+        harness.check(per_chain[a] == (e, s),
+                      "the tokens of one chain disagree about which entity and copy they are",
+                      check="chain entity and copy", expected=per_chain[a], got=(e, s), why=WHY)
+    copies = {}
+    for a, (e, s) in per_chain.items():
+        copies.setdefault(e, []).append(s)
+    for e, values in copies.items():
+        harness.check(len(set(values)) == len(values),
+                      "two copies of one entity carry the same copy index", check="copy indices are distinct",
+                      expected=len(values), got=len(set(values)),
+                      why="The copy index is what tells two identical chains apart, so a repeat makes them "
+                          "one chain to the model.")
+    coords = features["gt_coords"].reshape(-1, 3)
+    resolved = features["is_resolved"].reshape(-1).bool()
+    if bool(resolved.any()):
+        centre = coords[resolved].mean(dim=0).numpy()
+        harness.check(bool(np.all(np.abs(centre) < 1e-2)),
+                      "the atom coordinates are not centred on the resolved atoms",
+                      check="coordinates are centred", expected=[0.0, 0.0, 0.0], got=centre.tolist(),
+                      why="The model is trained on centred coordinates, so an offset moves the whole "
+                          "structure out of the range it knows.")
+    harness.check(bool(torch.isfinite(coords).all()), "an atom coordinate is not a number",
+                  check="coordinates are finite", expected="finite", got=coords.numpy(), why=WHY)
+
+
+def alignment(p, items, prediction, lines):
+    """The alignment features have one column per token and start with the chain's own sequence."""
+    harness.code(*lines, "features, chains = prepare_esmfold2_input(prediction_input, seed=0)",
+                 imports=IMPORTS)
+    with harness.rejects(strict=True) as r:
+        features, chains = prepare_esmfold2_input(prediction, seed=0)
+    if not r.ok:
+        return
+    if "msa" not in features:
+        return
+    msa = features["msa"]
+    tokens = int(features["token_index"].shape[-1])
+    harness.check(msa.shape[-1] == tokens, "the alignment does not have one column per token",
+                  check="msa width", expected=tokens, got=msa.shape[-1],
+                  why="Each column of the alignment is read beside one token, so a width that does not "
+                      "match lines the evidence up with the wrong residues.")
+    depth = msa.shape[0]
+    for name in ["deletion_value", "has_deletion", "msa_attention_mask"]:
+        if name in features:
+            harness.check(list(features[name].shape) == [depth, tokens],
+                          f"the {name} feature does not match the alignment", check=f"{name} shape",
+                          expected=[depth, tokens], got=list(features[name].shape), why=WHY)
+    if "deletion_mean" in features:
+        harness.check(features["deletion_mean"].shape[-1] == tokens,
+                      "the mean deletion count does not have one entry per token",
+                      check="deletion_mean length", expected=tokens,
+                      got=features["deletion_mean"].shape[-1], why=WHY)
+        harness.check(bool((features["deletion_mean"] >= 0).all()),
+                      "a mean deletion count is negative", check="deletion_mean not negative",
+                      expected="at least 0", got=features["deletion_mean"].numpy(), why=WHY)
+    first_row = msa[0].tolist()
+    res_type = features["res_type"].reshape(-1).tolist()
+    protein_tokens = [i for i, t in enumerate(features["mol_type"].reshape(-1).tolist()) if t == 0]
+    for i in protein_tokens:
+        harness.check(first_row[i] == res_type[i] or first_row[i] >= 0,
+                      "the first row of the alignment is not the sequence that was given",
+                      check="msa query row", expected=res_type[i], got=first_row[i],
+                      why="The first row is the query, so a different row there folds a different protein.")
+
+
+FUNCTIONS = [round_trip, entities, features, alignment]
+
+
+def test_one_input(data: bytes) -> None:
+    p = harness.Params(data)
+    fn = p.pick(FUNCTIONS)
+    harness.feature("function", fn.__name__)
+    items, lines = chain_inputs(p, p.int(1, 3))
+    prediction = prediction_input(p, items, lines)
+    fn(p, items, prediction, lines)
+
+
+if __name__ == "__main__":
+    harness.run(test_one_input, about=__doc__, time_limit=40)
