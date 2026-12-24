@@ -43,6 +43,7 @@ class Project:
     known_issues: list[KnownIssue] = field(default_factory=list)
     renamed_parameters: dict[str, str] = field(default_factory=dict)  # new name: old name (for ``biofuzz bisect``)
     build_native: str = ""  # builds extension modules in place, in a checkout (for ``biofuzz bisect``)
+    native_sources: list[str] = field(default_factory=list)  # paths outside of the packages that ``build_native`` compiles
 
     @property
     def harness_dir(self) -> Path:
@@ -106,6 +107,7 @@ def load_project(path: str | Path) -> Project:
         known_issues=[KnownIssue(**k) for k in meta.get("known_issues") or []],
         renamed_parameters=dict(meta.get("renamed_parameters") or {}),
         build_native=meta.get("build_native", ""),
+        native_sources=list(meta.get("native_sources") or []),
     )
 
 

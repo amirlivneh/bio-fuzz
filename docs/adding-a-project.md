@@ -13,6 +13,7 @@
    install:
      - pip install "mylib @ git+https://github.com/org/mylib@{commit}"
    build_native: python setup.py build_ext --inplace  # optional: compiles C modules for `biofuzz bisect`
+   native_sources: [src/rust, Cargo.toml]  # optional: what build_native compiles outside of the packages
    renamed_parameters: {new: old}  # optional: lets `biofuzz bisect` call older versions
    targets:                     # optional per-target settings
      slow_target: {timeout: 120, max_seconds: 12600, workers: 2, plateau_seconds: 0, dict: smiles, regression: false}

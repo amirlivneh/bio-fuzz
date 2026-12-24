@@ -54,7 +54,7 @@ import sys
 import time
 import traceback
 import zlib
-from typing import Any, Callable, Iterable, Sequence
+from typing import Any, Callable, Iterable, Iterator, Sequence
 
 REPLAY = "--replay" in sys.argv or "--digest" in sys.argv
 _OFFLINE = REPLAY or any(f in sys.argv for f in ("--reproduce", "--finding", "--minimize", "--prepare"))
@@ -512,6 +512,8 @@ def message_class(exc: BaseException, limit: int = 80) -> str:
     inference), so this is part of the crash signature.
     """
     text = str(exc).strip().splitlines()[0] if str(exc).strip() else ""
+    if isinstance(exc, Panic):  # Rust quotes the text that it could not cut
+        text = text.split("; it is inside")[0]
     text = re.sub(r"0x[0-9a-fA-F]+", "<addr>", text)
     text = re.sub(r"(?<![\w.])(/[^\s:'\"]+)+", "<path>", text)
     text = re.sub(r"(?<![A-Za-z_])-?\d+(\.\d+)?([eE][-+]?\d+)?", "N", text)
@@ -722,11 +724,30 @@ def instrumented_imports(*packages: str):
         yield
 
 
+class Panic(Exception):
+    """A panic in Rust code: an index out of range or an ``unwrap`` that failed.
+
+    PyO3 raises it as ``PanicException``, which is a ``BaseException``, so that ``except Exception``
+    does not hide it. A harness reports it like every other exception instead of ending the process.
+    """
+
+
+@contextlib.contextmanager
+def _panics() -> Iterator[None]:
+    try:
+        yield
+    except BaseException as exc:
+        if type(exc).__name__ != "PanicException":
+            raise
+        raise Panic(str(exc)).with_traceback(exc.__traceback__) from None
+
+
 def _wrap(test_one_input: Callable[[bytes], None], time_limit: float = 0) -> Callable[[bytes], None]:
     if not time_limit:
         def wrapped(data: bytes) -> None:
             _CTX.reset()
-            test_one_input(data)
+            with _panics():
+                test_one_input(data)
 
         return wrapped
 
@@ -750,7 +771,8 @@ def _wrap(test_one_input: Callable[[bytes], None], time_limit: float = 0) -> Cal
         armed[0] = True
         signal.setitimer(signal.ITIMER_VIRTUAL, time_limit, HANG_SAMPLE_SECONDS)
         try:
-            test_one_input(data)
+            with _panics():
+                test_one_input(data)
         finally:
             armed[0] = False
             signal.setitimer(signal.ITIMER_VIRTUAL, 0)

@@ -17,6 +17,17 @@ def test_wrong_result_signature_uses_check_id_and_priority():
     assert harness.classify(e) == ("wrong-result", "wrong result: world position", "mid")
 
 
+def test_rust_panic_is_a_finding_and_not_the_end_of_the_process(tmp_path):
+    panic = type("PanicException", (BaseException,), {})
+
+    def target(data):
+        raise panic(f"byte index {len(data)} is not a char boundary; it is inside 'x' of `some text`")
+
+    harness.keep_going(harness._wrap(target), str(tmp_path))(b"ab")
+    assert [json.loads(f.read_text())["signature"] for f in tmp_path.glob("finding-*.json")] == [
+        "Panic in test_harness.py:target: byte index N is not a char boundary"]
+
+
 def test_wrapped_exception_uses_innermost_cause():
     try:
         try:

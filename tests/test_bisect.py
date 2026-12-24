@@ -1,6 +1,7 @@
 """The search for the commit that introduced a bug."""
 
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -132,6 +133,28 @@ def test_search_goes_into_the_merged_branch(repo):
     text = "\n".join(bisect.lines_for(history.project, history, r, ids["tip"]))
     assert "**Introduced by**" in text and "First release with it: v1.0." in text and "Merge topic" in text
     assert search(history, FakeJudge(history), ids["first"]).status == "no-failure"
+
+
+def test_native_code_outside_of_the_package_is_built_and_part_of_the_source(repo, tmp_path):
+    import sys
+
+    history, ids = repo
+    work = tmp_path / "work"
+
+    def git(*a):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *a], cwd=work, check=True, capture_output=True, text=True).stdout.strip()
+
+    (work / "src" / "rust").mkdir()
+    for n in ("1", "2"):
+        (work / "src" / "rust" / "lib.rs").write_text(n)
+        git("add", "-A")
+        git("commit", "-qm", f"Rust {n}")
+        ids[n] = git("rev-parse", "HEAD")
+    project = Project(name="demo", path=tmp_path, repo=str(work), packages=["demo"], native_sources=["src/rust"],
+                      build_native="cp src/rust/lib.rs src/demo/rust.so")
+    history = bisect.History(project, tmp_path / "h2", Path(sys.executable))
+    assert history.commits(ids["2"])[-2:] == [ids["1"], ids["2"]]
+    assert [(history.source(ids[n]) / "demo" / "rust.so").read_text() for n in "12"] == ["1", "2"]
 
 
 def test_an_unstable_failure_names_no_commit(repo):

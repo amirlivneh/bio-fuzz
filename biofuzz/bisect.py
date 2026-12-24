@@ -90,8 +90,8 @@ class History:
 
     @property
     def paths(self) -> list[str]:
-        """Where the package's source is, or was before a move to ``src/``."""
-        return [p for pkg in self.project.packages for p in (pkg, f"src/{pkg}")]
+        """Where the package's source is, or was before a move to ``src/``, and the source of its native code."""
+        return [p for pkg in self.project.packages for p in (pkg, f"src/{pkg}")] + self.project.native_sources
 
     def commits(self, tip: str, base: str = "") -> list[str]:
         """First-parent commits up to ``tip`` that change the package, oldest first."""
@@ -155,7 +155,10 @@ class History:
         info = dest / f"{name}-{version}.dist-info"
         info.mkdir(exist_ok=True)
         (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n")
-        generated = dest / self.project.packages[0] / "_version.py"  # written by a build, so not in git
+        package = dest / self.project.packages[0]
+        init = package / "__init__.py"
+        module = "version" if init.exists() and re.search(r"^from \.version import", init.read_text(errors="replace"), re.M) else "_version"
+        generated = package / f"{module}.py"  # written by a build, so not in git
         if generated.parent.is_dir() and not generated.exists():
             generated.write_text(f"__version__ = version = {version!r}\n__version_tuple__ = version_tuple = "
                                  f"{tuple(int(x) for x in version.split('.'))}\n")
@@ -180,7 +183,7 @@ class History:
         if not build:
             return True
         native = [ln for ln in self.git("ls-tree", "-r", commit, "--", *self.paths, "setup.py").splitlines()
-                  if ln.endswith(NATIVE_SUFFIXES)]
+                  if ln.endswith((*NATIVE_SUFFIXES, *self.project.native_sources))]
         key = hashlib.sha1("\n".join([str(python), *native]).encode()).hexdigest()
         with self._guard:
             lock = self._locks.setdefault("native-" + key, threading.Lock())
@@ -204,7 +207,7 @@ class History:
             if (cache / "failed").exists():
                 return False
         for so in cache.rglob("*.so"):
-            to = dest / so.relative_to(cache)
+            to = dest / re.sub(r"^src/", "", str(so.relative_to(cache)))  # as in source()
             if to.parent.is_dir():
                 shutil.copy2(so, to)
         return True
