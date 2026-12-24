@@ -35,14 +35,16 @@ jobs:
       matrix:
         # python: the version a project's development branch needs (python: in its project.yaml).
         # shard: I/N splits a project's targets over N jobs, so that each job ends within its time limit.
-        # MONAI's 24 targets take about 65 minutes in one job. Biopython has 23 targets and chemprop 17.
+        # MONAI's 24 targets take about 65 minutes in one job. Biopython has 26 targets and chemprop 19.
         include:
-          - {project: chemprop, python: "3.12", shard: "1/2"}
-          - {project: chemprop, python: "3.12", shard: "2/2"}
+          - {project: chemprop, python: "3.12", shard: "1/3"}
+          - {project: chemprop, python: "3.12", shard: "2/3"}
+          - {project: chemprop, python: "3.12", shard: "3/3"}
           - {project: monai, python: "3.12", shard: "1/2"}
           - {project: monai, python: "3.12", shard: "2/2"}
-          - {project: biopython, python: "3.12", shard: "1/2"}
-          - {project: biopython, python: "3.12", shard: "2/2"}
+          - {project: biopython, python: "3.12", shard: "1/3"}
+          - {project: biopython, python: "3.12", shard: "2/3"}
+          - {project: biopython, python: "3.12", shard: "3/3"}
           - {project: anndata, python: "3.13"}
           - {project: scanpy, python: "3.13"}
           - {project: esm, python: "3.12", shard: "1/2"}
