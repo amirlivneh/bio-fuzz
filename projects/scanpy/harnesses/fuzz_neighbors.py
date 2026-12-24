@@ -31,6 +31,7 @@ import scgen  # noqa: E402
 
 warnings.filterwarnings("ignore")
 sc.settings.verbosity = 0
+scgen.umap_without_jit()
 
 
 V2_KEYS = {"X_pca": "pca", "PCs": "pca", "X_umap": "umap", "X_tsne": "tsne", "X_diffmap": "diffmap"}
