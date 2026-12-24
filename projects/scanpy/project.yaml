@@ -15,4 +15,5 @@ renamed_parameters: {rng: random_state}
 # Per-target settings: see projects/chemprop/project.yaml for the list.
 targets:
   neighbors: {timeout: 60}  # UMAP and t-SNE layouts
+  workflow: {max_len: 1024}  # up to 12 calls of a few bytes each
 known_issues: []

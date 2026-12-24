@@ -43,6 +43,9 @@
        harness.run(test_one_input)
    ```
 
+   For bugs that need several calls on one object or file, write a `stateful.Machine` instead of
+   `test_one_input`. The start of [`biofuzz/stateful.py`](../biofuzz/stateful.py) has an example and the rules.
+
 3. Optional seeds in `projects/<name>/seeds/<target>/`.
 
 The workflows pick up new projects and targets automatically.

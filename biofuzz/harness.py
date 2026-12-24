@@ -951,9 +951,10 @@ def _reproduce(test_one_input: Callable[[bytes], None], path: str, as_json: bool
 
 _SLOTS = 512
 _edge: Callable[[int], int] | None = None
+_step_edge: Callable[[int], int] | None = None  # the same for :func:`transition`, with its own slots
 
 
-def _build_edges() -> Callable[[int], int]:
+def _build_edges(slots: int = _SLOTS) -> Callable[[int], int]:
     """A function with one separately-covered branch per slot (a binary tree of ifs)."""
     lines = ["def _edge(i):"]
 
@@ -968,7 +969,7 @@ def _build_edges() -> Callable[[int], int]:
         lines.append(f"{pad}else:")
         emit(mid, hi, depth + 1)
 
-    emit(0, _SLOTS, 1)
+    emit(0, slots, 1)
     scope: dict = {}
     exec("\n".join(lines), scope)  # noqa: S102 - generated from constants above
     return scope["_edge"]
@@ -982,6 +983,19 @@ def feature(*parts: Any) -> None:
     """
     if _edge is not None:
         _edge(zlib.crc32(repr(parts).encode()) % _SLOTS)
+
+
+_STEP_SLOTS = 2048
+
+
+def transition(*parts: Any) -> None:
+    """:func:`feature` for the steps of a sequence (:mod:`biofuzz.stateful`).
+
+    A machine with 20 operations has 400 pairs of consecutive operations, which would crowd the
+    slots of :func:`feature`, so they have their own.
+    """
+    if _step_edge is not None:
+        _step_edge(zlib.crc32(repr(parts).encode()) % _STEP_SLOTS)
 
 
 def profile(name: str, values: Any) -> None:
@@ -1015,12 +1029,14 @@ def profile(name: str, values: Any) -> None:
         return
 
 
-def _instrument_harness(test_one_input: Callable[[bytes], None]) -> None:
+def _instrument_harness(test_one_input: Callable[[bytes], None], sequences: bool = False) -> None:
     """Instrument every function defined in the harness's own files, and the feedback edges."""
-    global _edge
+    global _edge, _step_edge
     import atheris
 
     _edge = atheris.instrument_func(_build_edges())
+    if sequences:
+        _step_edge = atheris.instrument_func(_build_edges(_STEP_SLOTS))
     seen: set[int] = set()
     modules = [sys.modules.get(test_one_input.__module__)]
     modules += [m for name, m in list(sys.modules.items())
@@ -1052,13 +1068,16 @@ def _outcome(test_one_input: Callable[[bytes], None], data: bytes) -> tuple[str,
     return "", None
 
 
-def _minimize(test_one_input: Callable[[bytes], None], path: str) -> None:
+def _minimize(test_one_input: Callable[[bytes], None], path: str, separator: bytes = b"") -> None:
     """Shrink a failing input while it keeps its signature.
 
     Cost is (settings away from their defaults, length, sum of the bytes), so settings return to
     their defaults first, then the data gets shorter and simpler. Inputs that run out of bytes
     decode zeros, and harnesses put the default first, so shorter and smaller both mean simpler.
     The best input so far is written after every improvement: a timeout loses nothing.
+
+    With ``separator``, the input is a sequence of parts (operations, see :mod:`biofuzz.stateful`).
+    The number of parts then counts before everything else, and whole parts are dropped first.
     """
     budget = float(os.environ.get("BIOFUZZ_MINIMIZE_SECONDS", "60") or 60)
     out = os.environ.get("BIOFUZZ_MINIMIZE_OUT", "")
@@ -1071,7 +1090,7 @@ def _minimize(test_one_input: Callable[[bytes], None], path: str) -> None:
         return
 
     def cost(data: bytes) -> tuple:
-        return (sum(1 for _, v, d in _CTX.settings if v != d), len(data), sum(data))
+        return (data.count(separator) if separator else 0, sum(1 for _, v, d in _CTX.settings if v != d), len(data), sum(data))
 
     def save(data: bytes, exc: BaseException) -> None:
         if out:
@@ -1098,9 +1117,25 @@ def _minimize(test_one_input: Callable[[bytes], None], path: str) -> None:
         save(best, e)
         return True
 
+    def drop_parts() -> bool:
+        """Drop runs of parts, long runs first. The first part, the initial state, stays."""
+        dropped = False
+        size = max(1, best.count(separator) // 2)
+        while size >= 1 and time.time() < deadline:
+            i = 1
+            while i < len(parts := best.split(separator)):
+                if attempt(separator.join(parts[:i] + parts[i + size:])):
+                    dropped = True
+                else:
+                    i += 1
+            size //= 2
+        return dropped
+
     improved = True
     while improved and time.time() < deadline:
         improved = False
+        if separator and drop_parts():
+            improved = True
         n = len(best)
         for keep in (0, 1, 2, 4, 8, n // 4, n // 2, n - 4, n - 2, n - 1):  # drop the tail
             if 0 <= keep < len(best) and attempt(best[:keep]):
@@ -1124,7 +1159,7 @@ def _minimize(test_one_input: Callable[[bytes], None], path: str) -> None:
                     improved = True
                     break
     _outcome(test_one_input, best)
-    print(json.dumps({"input_len": len(best), "tried": tried, "non_default": best_cost[0]}))
+    print(json.dumps({"input_len": len(best), "tried": tried, "non_default": best_cost[1]}))
 
 
 def _digest(test_one_input: Callable[[bytes], None], roots: list[str]) -> None:
@@ -1205,7 +1240,7 @@ def _replay(test_one_input: Callable[[bytes], None], roots: list[str]) -> None:
 
 
 def run(test_one_input: Callable[[bytes], None], about: str | None = None, *, seeds: Any = None,
-        tokens: Any = None, time_limit: float = 0) -> None:
+        tokens: Any = None, time_limit: float = 0, separator: bytes = b"") -> None:
     """Entry point for a harness. See the module docstring for the modes.
 
     ``seeds`` is a list of inputs (or a function returning one) built when a campaign starts, for
@@ -1214,14 +1249,16 @@ def run(test_one_input: Callable[[bytes], None], about: str | None = None, *, se
     the fuzzer's dictionary, see :func:`literals`. With ``time_limit`` (seconds of CPU time), an
     input that runs longer is recorded as a hang and fuzzing continues, see :class:`Hang`; use it
     for parsers, where an endless loop on a damaged file is a common bug that would otherwise
-    restart the fuzzer every time it is found again.
+    restart the fuzzer every time it is found again. ``separator`` says that an input is a list of
+    parts with these bytes between them, so the minimizer drops whole parts first
+    (:mod:`biofuzz.stateful`: a part is one operation).
     """
     if "--prepare" in sys.argv:
         _prepare(_arg_after("--prepare"), seeds, tokens)
         return
     if not _OFFLINE:
         try:
-            _instrument_harness(test_one_input)
+            _instrument_harness(test_one_input, sequences=bool(separator))
         except Exception:  # noqa: BLE001 - instrumentation is an optimization only
             pass
     replay = "--reproduce" in sys.argv or "--finding" in sys.argv
@@ -1234,7 +1271,7 @@ def run(test_one_input: Callable[[bytes], None], about: str | None = None, *, se
         _reproduce(test_one_input, _arg_after("--finding"), as_json=True)
         return
     if "--minimize" in sys.argv:
-        _minimize(test_one_input, _arg_after("--minimize"))
+        _minimize(test_one_input, _arg_after("--minimize"), separator)
         return
     if "--digest" in sys.argv:
         _digest(test_one_input, [a for a in sys.argv[1:] if a != "--digest"])

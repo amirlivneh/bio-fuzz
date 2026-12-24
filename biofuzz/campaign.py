@@ -108,7 +108,7 @@ def prepare(project: Project, target: str, seeds: Path, work: Path) -> int:
     every later libFuzzer start of this target. Returns the number of generated seeds.
     """
     source = project.harness(target).read_text(errors="replace")
-    if "seeds=" not in source and "tokens=" not in source:
+    if not any(word in source for word in ("seeds=", "tokens=", "stateful.run(")):  # the last one sets both
         return 0
     dest = work / "prepare"
     res = subprocess.run([sys.executable, str(project.harness(target)), "--prepare", str(dest)],

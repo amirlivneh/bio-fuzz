@@ -12,4 +12,6 @@ install:
 # Per-target settings: see projects/chemprop/project.yaml for the list.
 targets:
   text: {max_len: 8192}
+  lifecycle: {max_len: 1024}  # up to 12 operations of a few bytes each
+  sparse_lifecycle: {max_len: 1024}
 known_issues: []

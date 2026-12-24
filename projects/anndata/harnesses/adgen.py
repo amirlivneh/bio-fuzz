@@ -61,13 +61,13 @@ def values(p, shape, dtype: str, nan: bool = False) -> np.ndarray:
     return a
 
 
-def matrix(p, shape, kinds=MATRIX_KINDS[:-1], dtypes=DTYPES):
+def matrix(p, shape, kinds=MATRIX_KINDS[:-1], dtypes=DTYPES, nan: bool = True):
     """A matrix of one of ``kinds`` and its source code (``None`` and ``"None"`` for kind none)."""
     kind = p.pick(kinds)
     if kind == "none":
         return None, "None"
     dtype = p.pick(dtypes) if kind == "dense" else p.pick([d for d in dtypes if d != "float16"])
-    a = values(p, shape, dtype, nan=p.int(0, 7) == 0)
+    a = values(p, shape, dtype, nan=nan and p.int(0, 7) == 0)
     if kind == "dense":
         return a, _lit(a)
     ctor = {"csr": sp.csr_matrix, "csc": sp.csc_matrix, "csr_array": sp.csr_array, "csc_array": sp.csc_array}[kind]
@@ -111,9 +111,9 @@ def names(p, n: int, prefix: str) -> list[str]:
     return [f"{prefix}-{p.int(0, 999)}-{i}" for i in range(n)]
 
 
-def column(p, n: int):
+def column(p, n: int, kinds=COLUMN_KINDS):
     """One annotation column and its source code."""
-    kind = p.pick(COLUMN_KINDS)
+    kind = p.pick(kinds)
     cats = ["a", "b", "c", "d"]
     if kind == "float":
         v = values(p, (n,), "float64")
@@ -378,6 +378,8 @@ def differences(a, b, check_uns: bool = True, check_raw: bool = True, strict_dty
         elif a.raw is not None:
             if list(a.raw.var_names) != list(b.raw.var_names):
                 out.append(f"raw.var_names {list(a.raw.var_names)!r} became {list(b.raw.var_names)!r}")
+            elif (a.raw.X is None) != (b.raw.X is None):
+                out.append(f"raw.X {'was' if a.raw.X is None else 'was not'} None and became {type(b.raw.X).__name__}")
             elif not same_array(a.raw.X, b.raw.X):
                 out.append(f"raw.X {_dense(a.raw.X).tolist()!r} became {_dense(b.raw.X).tolist()!r}")
             out += frame_differences(a.raw.var, b.raw.var, "raw.var", strict_dtypes)

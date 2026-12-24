@@ -48,6 +48,23 @@ the latest release is raised one step by the readiness pass below.
 * Before an issue is filed, the failing input is shrunk (`--minimize`), preferring inputs with
   every setting at its default (`harness.setting(name, value, default)`).
 
+## Sequences of operations
+
+Some bugs need several calls on one object or file: a second append, a backed file that was closed and
+reopened, an object that an error left half changed. A harness finds them with
+[`biofuzz/stateful.py`](../biofuzz/stateful.py). It describes the object as a *machine*: an initial state,
+operations, and a check that compares the object with an independent model after every operation.
+
+* One fuzzer input holds the whole sequence. State starts anew for each input, not for each operation, so
+  replay, bisect and issue filing work as for every other target.
+* An input is the data of the initial state, then one part per operation. The operations are dictionary
+  words, so libFuzzer inserts whole operations. Pairs of consecutive operations count as coverage.
+* Before an issue is filed, the minimizer drops whole operations first, then shrinks the data of the rest.
+* The signature names the operation that broke the state. The reproducer in the issue lists the operations
+  in order, as numbered steps.
+
+The first such targets are `lifecycle` and `sparse_lifecycle` (anndata) and `workflow` (Scanpy).
+
 ## Known bugs never block fuzzing
 
 * Python exceptions and failed checks are caught inside the harness, recorded once per
