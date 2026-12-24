@@ -1,0 +1,669 @@
+#!/usr/bin/env python3
+"""Fuzz how MONAI undoes transforms, and the transforms that move points and dictionary items.
+
+The last byte of the input picks the mode:
+
+1. ``invertd``: a random chain of dictionary transforms runs on an image, then ``Invertd`` (or ``Invert`` for an
+   array chain) maps a prediction back. Checks: the result has the shape and affine of the original
+   image; when every step only moves voxels (flip, 90 degree rotation, padding, axis order), the values
+   equal the original; the list of applied operations is empty again; ``post_func`` and ``to_tensor`` are
+   applied.
+2. ``single``: ``inverse`` of one spatial transform (``Resize``, ``Rotate``, ``Affine``, ``RandAffine``, ``Zoom``,
+   ``SpatialResample``, ``ResampleToMatch``, ``Spacing``) restores the shape and affine of the input.
+3. ``heatmap``: ``GenerateHeatmap`` and ``GenerateHeatmapd``. Checks: one channel per landmark with the asked shape
+   and dtype; a landmark outside the image or with a missing coordinate gives an empty channel; the peak
+   is at the rounded landmark and equals 1 when normalized; the dictionary form with a reference image
+   equals the array form.
+4. ``points``: ``ApplyTransformToPoints`` and ``ApplyTransformToPointsd`` vs a matrix product, and their inverse.
+5. ``items``: ``SplitDimd`` vs indexing, ``ConcatItemsd`` vs ``torch.cat``, ``CopyItemsd``, ``DeleteItemsd`` (nested keys and
+   patterns), ``FlattenSubKeysd``, ``RandLambdad`` and its inverse, ``Transposed`` and its inverse,
+   ``AddExtremePointsChanneld``, ``SaveClassificationd`` read back from its CSV file, and ``MarchingCubes``.
+"""
+
+import csv
+import logging
+import os
+import shutil
+import tempfile
+import warnings
+
+from biofuzz import harness
+import numpy as np
+
+with harness.instrumented_imports("monai"):
+    import torch
+
+    from monai.data import MetaTensor
+    from monai.transforms import (
+        AddExtremePointsChanneld,
+        Affine,
+        ApplyTransformToPoints,
+        ApplyTransformToPointsd,
+        BorderPad,
+        BorderPadd,
+        CenterSpatialCropd,
+        Compose,
+        ConcatItemsd,
+        CopyItemsd,
+        DeleteItemsd,
+        Flip,
+        Flipd,
+        FlattenSubKeysd,
+        GenerateHeatmap,
+        GenerateHeatmapd,
+        Invert,
+        Invertd,
+        MarchingCubes,
+        Orientationd,
+        RandAffine,
+        RandAffined,
+        RandFlipd,
+        RandLambdad,
+        RandRotate90d,
+        ResampleToMatch,
+        Resize,
+        Resized,
+        Rotate,
+        Rotate90,
+        Rotate90d,
+        Rotated,
+        SaveClassificationd,
+        Spacing,
+        Spacingd,
+        SpatialPad,
+        SpatialPadd,
+        SpatialResample,
+        SplitDimd,
+        Transposed,
+        Zoom,
+        Zoomd,
+    )
+
+warnings.filterwarnings("ignore")
+logging.disable(logging.CRITICAL)
+torch.set_num_threads(1)
+
+MODES = ["invertd", "single", "heatmap", "points", "items"]
+WORK = tempfile.mkdtemp(prefix="fuzz_inverse_")
+WHY = ("Predictions are mapped back to the original image before they are saved or scored. "
+       "A wrong inverse puts the segmentation at the wrong place with no error.")
+
+
+def check(cond, summary, name, expected=None, got=None, why=WHY):
+    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=why)
+
+
+def close(a, b, tol=1e-4):
+    a, b = torch.as_tensor(np.asarray(a)).double(), torch.as_tensor(np.asarray(b)).double()
+    return a.shape == b.shape and bool(torch.allclose(a, b, atol=tol, rtol=tol, equal_nan=True))
+
+
+def image(p, seed, dims=None, channels=None):
+    """An image with distinct values and an affine that scales, flips and shifts."""
+    dims = dims or p.pick([2, 3])
+    shape = [channels or p.int(1, 2)] + [p.int(2, 7) for _ in range(dims)]
+    g = torch.Generator().manual_seed(seed)
+    data = torch.randperm(int(np.prod(shape)), generator=g).float().reshape(shape) + 1
+    affine = torch.eye(dims + 1, dtype=torch.float64)
+    for i in range(dims):
+        affine[i, i] = p.pick([1.0, 1.0, 2.0, 0.5, -1.0, 1.5])
+        affine[i, -1] = p.pick([0.0, 0.0, 3.0, -2.5])
+    return MetaTensor(data, affine=affine), dims
+
+
+def lossless_step(p, dims, keys, dictionary=True):
+    """One transform that only moves voxels, as (name, transform)."""
+    kind = p.pick(["flip", "rot90", "pad", "border", "randflip", "randrot90"] + (["transpose"] if dictionary else []))
+    if kind == "flip":
+        axis = p.pick([None] + list(range(dims)))
+        return f"Flip(spatial_axis={axis})", (Flipd(keys, spatial_axis=axis) if dictionary else Flip(spatial_axis=axis))
+    if kind == "rot90":
+        k = p.int(0, 3)
+        axes = (0, 1) if dims == 2 else p.pick([(0, 1), (0, 2), (1, 2)])
+        return f"Rotate90(k={k}, spatial_axes={axes})", (Rotate90d(keys, k=k, spatial_axes=axes) if dictionary else Rotate90(k=k, spatial_axes=axes))
+    if kind == "pad":
+        size = [p.int(1, 9) for _ in range(dims)]
+        method = p.pick(["symmetric", "end"])
+        return f"SpatialPad({size}, method={method!r})", (SpatialPadd(keys, size, method=method) if dictionary else SpatialPad(size, method=method))
+    if kind == "border":
+        border = p.int(0, 3)
+        return f"BorderPad({border})", (BorderPadd(keys, border) if dictionary else BorderPad(border))
+    if not dictionary:
+        return "Flip(spatial_axis=0)", Flip(spatial_axis=0)
+    if kind == "randflip":
+        t = RandFlipd(keys, prob=p.pick([0.0, 1.0, 0.5]), spatial_axis=p.pick([None, 0]))
+        return "RandFlip", t
+    if kind == "randrot90":
+        return "RandRotate90", RandRotate90d(keys, prob=p.pick([0.0, 1.0, 0.5]), max_k=3)
+    order = [0] + list(np.random.default_rng(p.int(0, 9)).permutation(dims) + 1)
+    return f"Transpose({order})", Transposed(keys, indices=[int(i) for i in order])
+
+
+def lossy_step(p, dims, keys):
+    kind = p.pick(["resize", "rotate", "zoom", "affine", "randaffine", "spacing", "crop", "orientation"])
+    if kind == "resize":
+        size = [p.int(2, 8) for _ in range(dims)]
+        return f"Resize({size})", Resized(keys, spatial_size=size, mode=p.pick(["nearest", "bilinear" if dims == 2 else "trilinear", "area"]))
+    if kind == "rotate":
+        angle = p.pick([0.0, 0.3, 1.5708, -0.7])
+        return f"Rotate({angle})", Rotated(keys, angle=angle if dims == 2 else [angle, 0.0, 0.2], keep_size=p.bool(), mode=p.pick(["bilinear", "nearest"]))
+    if kind == "zoom":
+        zoom = p.pick([1.0, 1.5, 0.6, 2.0])
+        return f"Zoom({zoom})", Zoomd(keys, zoom=zoom, keep_size=p.bool(), mode=p.pick(["nearest", "area"]))
+    if kind == "affine":
+        return "Affine", Affined_(keys, dims, p)
+    if kind == "randaffine":
+        return "RandAffine", RandAffined(keys, prob=p.pick([1.0, 0.5, 0.0]), rotate_range=0.3, scale_range=0.2, translate_range=1.0,
+                                         spatial_size=p.pick([None, [p.int(2, 6)] * dims]), mode=p.pick(["bilinear", "nearest"]),
+                                         cache_grid=False)
+    if kind == "spacing":
+        pix = [p.pick([1.0, 2.0, 0.5, 1.3]) for _ in range(dims)]
+        return f"Spacing({pix})", Spacingd(keys, pixdim=pix, mode=p.pick(["bilinear", "nearest"]))
+    if kind == "crop":
+        size = [p.int(1, 6) for _ in range(dims)]
+        return f"CenterSpatialCrop({size})", CenterSpatialCropd(keys, roi_size=size)
+    if dims == 3:
+        code = p.pick(["RAS", "LPS", "SAR", "PIL", "ALI"])
+        return f"Orientation({code})", Orientationd(keys, axcodes=code)
+    return "Flip(spatial_axis=1)", Flipd(keys, spatial_axis=1)
+
+
+def Affined_(keys, dims, p):
+    from monai.transforms import Affined
+
+    return Affined(keys, rotate_params=p.pick([0.0, 0.4]) if dims == 2 else [0.0, 0.0, p.pick([0.0, 0.4])], scale_params=[p.pick([1.0, 1.2])] * dims,
+                   translate_params=[p.pick([0.0, 1.0])] * dims, mode=p.pick(["bilinear", "nearest"]), padding_mode="zeros")
+
+
+def mode_invertd(p, seed, work):
+    torch.manual_seed(seed)
+    np.random.seed(seed)
+    img, dims = image(p, seed)
+    array_form = p.int(0, 3) == 0
+    keys = ["image"]
+    steps, names, lossless = [], [], True
+    for _ in range(p.int(1, 4)):
+        if array_form or p.int(0, 2) > 0:
+            name, t = lossless_step(p, dims, keys, dictionary=not array_form)
+        else:
+            name, t = lossy_step(p, dims, keys)
+            lossless = False
+        steps.append(t)
+        names.append(name)
+    chain = Compose(steps)
+    if hasattr(chain, "set_random_state"):
+        chain.set_random_state(seed)
+    nearest = p.bool()
+    to_tensor = p.bool()
+    with_post = p.bool()
+    post = (lambda x: x * 2) if with_post else None
+    plain_pred = p.bool()
+    harness.note("settings", dict(image_shape=list(img.shape), affine=img.affine.tolist(), chain=names, array_form=array_form, nearest_interp=nearest,
+                                  to_tensor=to_tensor, post_func="x * 2" if with_post else None, prediction="plain tensor" if plain_pred else "MetaTensor"))
+    original = img.clone()
+    if array_form:
+        with harness.rejects(strict=True) as r:
+            moved = chain(img)
+        if not r.ok:
+            return
+        with harness.rejects(strict=True) as r:
+            back = Invert(transform=chain, nearest_interp=nearest, post_func=post, to_tensor=to_tensor)(moved)
+        if not r.ok:
+            return
+    else:
+        with harness.rejects(strict=True) as r:
+            data = chain({"image": img})
+        if not r.ok:
+            return
+        moved = data["image"]
+        data["pred"] = torch.as_tensor(moved).clone() if plain_pred else moved.clone()
+        inv = Invertd(keys="pred", transform=chain, orig_keys="image", nearest_interp=nearest, to_tensor=to_tensor, post_func=post)
+        with harness.rejects(strict=True) as r:
+            out = inv(data)
+        if not r.ok:
+            return
+        back = out["pred"]
+        check(isinstance(out["image"], MetaTensor) and tuple(out["image"].shape) == tuple(moved.shape), "Invertd changes the transformed image beside the prediction",
+              "invertd: image key stays", list(moved.shape), list(out["image"].shape))
+    check(tuple(back.shape) == tuple(original.shape), "The inverted prediction does not have the shape of the original image", "invert: shape",
+          list(original.shape), list(back.shape))
+    if isinstance(back, MetaTensor):
+        check(close(back.affine, original.affine), "The inverted prediction does not have the affine of the original image", "invert: affine",
+              original.affine.tolist(), back.affine.tolist())
+        check(len(back.applied_operations) == 0, "Applied operations remain after the inverse", "invert: no applied operations left", [],
+              [op.get("class") for op in back.applied_operations])
+    if to_tensor:
+        check(isinstance(back, torch.Tensor), "to_tensor=True does not return a tensor", "invert: to_tensor", "torch.Tensor", type(back).__name__)
+    if lossless:
+        want = original * 2 if with_post else original
+        check(close(torch.as_tensor(np.asarray(back)), torch.as_tensor(want)), "A chain that only moves voxels does not return the original values after the inverse",
+              "invert: values of a lossless chain", torch.as_tensor(want).tolist(), torch.as_tensor(np.asarray(back)).tolist())
+
+
+def mode_single(p, seed, work):
+    torch.manual_seed(seed)
+    np.random.seed(seed)
+    img, dims = image(p, seed)
+    kind = p.pick(["resize", "rotate", "affine", "randaffine", "zoom", "resample", "match", "spacing"])
+    harness.feature("single", kind)
+    interp = p.pick(["bilinear", "nearest"])
+    settings = dict(image_shape=list(img.shape), affine=img.affine.tolist(), transform=kind, mode=interp)
+    if kind == "resize":
+        longest = p.bool()
+        size = p.int(2, 9) if longest else [p.int(2, 9) for _ in range(dims)]
+        anti = p.bool()
+        t = Resize(spatial_size=size, size_mode="longest" if longest else "all", mode="area" if anti else "nearest", anti_aliasing=False)
+        settings.update(spatial_size=size, size_mode="longest" if longest else "all")
+    elif kind == "rotate":
+        angle = p.pick([0.0, 0.5, 1.5708, 3.1416, -1.0])
+        keep = p.bool()
+        t = Rotate(angle=angle if dims == 2 else [angle, 0.3, 0.0], keep_size=keep, mode=interp, align_corners=p.bool())
+        settings.update(angle=angle, keep_size=keep)
+    elif kind == "affine":
+        size = p.pick([None, [p.int(2, 7) for _ in range(dims)]])
+        t = Affine(rotate_params=0.4 if dims == 2 else [0.1, 0.0, 0.4], shear_params=None, translate_params=[p.pick([0.0, 1.5])] * dims,
+                   scale_params=[p.pick([1.0, 0.8])] * dims, spatial_size=size, mode=interp, image_only=True)
+        settings.update(spatial_size=size)
+    elif kind == "randaffine":
+        size = p.pick([None, [p.int(2, 7) for _ in range(dims)]])
+        prob = p.pick([1.0, 0.0])
+        t = RandAffine(prob=prob, rotate_range=0.5, shear_range=0.2, translate_range=2.0, scale_range=0.3, spatial_size=size, mode=interp, cache_grid=p.bool() and size is not None)
+        t.set_random_state(seed)
+        settings.update(spatial_size=size, prob=prob)
+    elif kind == "zoom":
+        zoom = p.pick([1.0, 0.5, 1.7, 2.0])
+        keep = p.bool()
+        t = Zoom(zoom=zoom, keep_size=keep, mode="nearest")
+        settings.update(zoom=zoom, keep_size=keep)
+    elif kind == "spacing":
+        pix = [p.pick([1.0, 2.0, 0.5, 0.7]) for _ in range(dims)]
+        t = Spacing(pixdim=pix, mode=interp, diagonal=p.bool())
+        settings.update(pixdim=pix)
+    else:
+        t = None
+    harness.note("settings", settings)
+    original = img.clone()
+    if kind in ("resample", "match"):
+        dst, _ = image(p, seed + 1, dims=dims, channels=img.shape[0])
+        settings.update(target_shape=list(dst.shape), target_affine=dst.affine.tolist())
+        harness.note("settings", settings)
+        with harness.rejects(strict=True) as r:
+            if kind == "resample":
+                t = SpatialResample(mode=interp, padding_mode=p.pick(["border", "zeros"]))
+                moved = t(img, dst_affine=dst.affine, spatial_size=list(dst.shape[1:]))
+            else:
+                t = ResampleToMatch(mode=interp)
+                moved = t(img, img_dst=dst)
+        if not r.ok:
+            return
+        check(tuple(moved.shape[1:]) == tuple(dst.shape[1:]), "Resampling to a target grid returns another spatial shape than the target", "single: resample shape",
+              list(dst.shape[1:]), list(moved.shape[1:]))
+        check(close(moved.affine, dst.affine), "Resampling to a target grid returns another affine than the target", "single: resample affine",
+              dst.affine.tolist(), moved.affine.tolist())
+        if close(dst.affine, original.affine) and tuple(dst.shape) == tuple(original.shape):
+            check(close(moved, original, 1e-3), "Resampling an image onto its own grid changes the values", "single: resample onto the same grid",
+                  original.tolist(), moved.tolist())
+    else:
+        with harness.rejects(strict=True) as r:
+            moved = t(img)
+        if not r.ok:
+            return
+    with harness.rejects(strict=True) as r:
+        back = t.inverse(moved)
+    if not r.ok:
+        return
+    check(tuple(back.shape) == tuple(original.shape), f"The inverse of {type(t).__name__} does not restore the shape of the input", "single: inverse shape",
+          list(original.shape), list(back.shape))
+    check(close(back.affine, original.affine, 1e-3), f"The inverse of {type(t).__name__} does not restore the affine of the input", "single: inverse affine",
+          original.affine.tolist(), back.affine.tolist())
+    check(len(back.applied_operations) == 0, f"Applied operations remain after the inverse of {type(t).__name__}", "single: no applied operations left", [],
+          [op.get("class") for op in back.applied_operations])
+
+
+def mode_heatmap(p, seed, work):
+    dims = p.pick([2, 3])
+    shape = [p.int(1, 9) for _ in range(dims)]
+    count = p.int(0, 4)
+    pts = []
+    for _ in range(count):
+        pts.append([p.pick([float(p.int(0, s - 1)), p.int(0, 4 * s) / 4.0 - 0.5 * s * (p.int(0, 3) == 0), -1.0, float(s), float("nan"), float("inf")][: 2 if p.int(0, 3) else 6])
+                    for s in shape])
+    sigma = p.pick([5.0, 1.0, 0.5, 2.5])
+    per_axis = p.bool()
+    sigma_arg = [sigma] * dims if per_axis else sigma
+    truncated = p.pick([4.0, 1.0, 2.0])
+    normalize = p.bool() or p.bool()
+    dtype = p.pick([np.float32, np.float64, torch.float32])
+    as_tensor = p.bool()
+    at_call = p.bool()
+    points = np.asarray(pts, dtype=np.float32).reshape(count, dims)
+    arg = torch.as_tensor(points) if as_tensor else points
+    harness.note("settings", dict(points=points.tolist(), spatial_shape=shape, sigma=sigma_arg, truncated=truncated, normalize=normalize, dtype=str(dtype),
+                                  points_type="tensor" if as_tensor else "ndarray", shape_given="call" if at_call else "init"))
+    why = "Landmark models are trained on these heatmaps. A peak at the wrong voxel trains the model on the wrong place."
+    with harness.rejects(strict=True) as r:
+        t = GenerateHeatmap(sigma=sigma_arg, spatial_shape=None if at_call else shape, truncated=truncated, normalize=normalize, dtype=dtype)
+        out = t(arg, spatial_shape=shape) if at_call else t(arg)
+    if not r.ok:
+        return
+    check(isinstance(out, torch.Tensor) == as_tensor, "GenerateHeatmap returns another container type than the points", "heatmap: container type",
+          "tensor" if as_tensor else "ndarray", type(out).__name__, why)
+    got = torch.as_tensor(np.asarray(out) if not as_tensor else out).double()
+    check(tuple(got.shape) == (count, *shape), "GenerateHeatmap returns another shape than one channel per landmark", "heatmap: shape", [count, *shape],
+          list(got.shape), why)
+    for i, pt in enumerate(points):
+        inside = bool(np.isfinite(pt).all()) and all(0 <= c < s for c, s in zip(pt, shape))
+        if not inside:
+            check(float(got[i].abs().max()) == 0, "A landmark outside the image, or with a missing coordinate, gives a heatmap that is not empty",
+                  "heatmap: invalid landmark is empty", 0.0, float(got[i].abs().max()), why)
+            continue
+        centre = tuple(int(c) for c in torch.as_tensor(pt).round().long().clamp(max=torch.as_tensor(shape) - 1).tolist())
+        peak = float(got[i].max())
+        check(bool(torch.isfinite(got[i]).all()) and float(got[i].min()) >= 0, "The heatmap holds negative or missing values", "heatmap: values are valid",
+              "finite values, 0 or more", float(got[i].min()), why)
+        check(abs(float(got[i][centre]) - peak) <= 1e-6 * max(peak, 1), "The largest heatmap value is not at the landmark", "heatmap: peak at the landmark",
+              list(centre), [int(v) for v in np.unravel_index(int(got[i].argmax()), shape)], why)
+        if normalize:
+            check(abs(peak - 1) < 1e-5, "A normalized heatmap does not have the peak value 1", "heatmap: normalized peak", 1.0, peak, why)
+    if p.bool() and count:
+        ref = MetaTensor(torch.zeros([1, *shape]), affine=torch.eye(dims + 1))
+        world = p.bool()
+        with_ref = p.bool() or world
+        harness.note("dictionary", dict(reference_image=with_ref, coordinate_space="world" if world else "voxel"))
+        with harness.rejects(strict=True) as r:
+            td = GenerateHeatmapd(keys="points", sigma=sigma_arg, heatmap_keys="map", ref_image_keys="image" if with_ref else None,
+                                  spatial_shape=None if with_ref else shape, truncated=truncated, normalize=normalize, dtype=dtype,
+                                  coordinate_space="world" if world else "voxel")
+            res = td({"points": arg, "image": ref})
+        if not r.ok:
+            return
+        check(close(torch.as_tensor(np.asarray(res["map"])), got, 1e-5), "GenerateHeatmapd gives another heatmap than GenerateHeatmap for the same landmarks",
+              "heatmap: dictionary form equals array form", got.tolist(), torch.as_tensor(np.asarray(res["map"])).tolist(), why)
+
+
+def mode_points(p, seed, work):
+    dims = p.pick([2, 3])
+    g = torch.Generator().manual_seed(seed)
+    n = p.int(0, 4)
+    pts = (torch.rand((p.int(1, 2), n, dims), generator=g) * 10 - 3).double().round(decimals=2)
+    img, _ = image(p, seed, dims=dims)
+    affine = img.affine.clone()
+    if p.bool():
+        affine[0, 1] = 0.5
+    invert = p.bool()
+    lps = p.bool()
+    dtype = p.pick([None, torch.float64, torch.float32, np.float64])
+    harness.note("settings", dict(points=pts.tolist(), affine=affine.tolist(), invert_affine=invert, affine_lps_to_ras=lps, dtype=str(dtype)))
+    why = "Landmarks and prompts are moved between world and image coordinates with this transform."
+    with harness.rejects(strict=True) as r:
+        t = ApplyTransformToPoints(dtype=dtype, affine=affine, invert_affine=invert, affine_lps_to_ras=lps)
+        out = t(pts.clone())
+    if not r.ok:
+        return
+    use = affine.clone()
+    if lps:
+        flip = torch.eye(dims + 1, dtype=torch.float64)
+        flip[0, 0] = flip[1, 1] = -1
+        use = flip @ use
+    if invert:
+        use = torch.linalg.inv(use)
+    homog = torch.cat([pts, torch.ones(*pts.shape[:-1], 1, dtype=torch.float64)], dim=-1)
+    want = (homog @ use.T)[..., :dims]
+    check(close(out, want, 1e-3), "ApplyTransformToPoints differs from the matrix product with the affine", "points: matrix product", want.tolist(),
+          torch.as_tensor(out).tolist(), why)
+    if p.bool():
+        dict_form(p, pts, img, invert, lps, why)
+    with harness.rejects(strict=True) as r:
+        back = t.inverse(out)
+    if r.ok:
+        check(close(back, pts, 1e-3), "The inverse of ApplyTransformToPoints does not return the original points", "points: inverse", pts.tolist(),
+              torch.as_tensor(back).tolist(), why)
+
+
+def dict_form(p, pts, img, invert, lps, why):
+    if True:
+        with harness.rejects(strict=True) as r:
+            td = ApplyTransformToPointsd(keys="points", refer_keys="image", dtype=torch.float64, invert_affine=invert, affine_lps_to_ras=lps)
+            res = td({"points": pts.clone(), "image": img})
+        if not r.ok:
+            return
+        with harness.rejects(strict=True) as r:
+            ta = ApplyTransformToPoints(dtype=torch.float64, affine=img.affine, invert_affine=invert, affine_lps_to_ras=lps)
+            same = ta(pts.clone())
+        if not r.ok:
+            return
+        check(close(res["points"], same, 1e-4), "ApplyTransformToPointsd with a reference image differs from ApplyTransformToPoints with the affine of that image",
+              "points: dictionary form equals array form", torch.as_tensor(same).tolist(), torch.as_tensor(res["points"]).tolist(), why)
+        with harness.rejects(strict=True) as r:
+            undone = td.inverse(res)
+        if r.ok:
+            check(close(undone["points"], pts, 1e-3), "The inverse of ApplyTransformToPointsd does not return the original points", "points: dictionary inverse",
+                  pts.tolist(), torch.as_tensor(undone["points"]).tolist(), why)
+
+
+def mode_items(p, seed, work):
+    kind = p.pick(["split", "concat", "copy", "delete", "flatten", "randlambda", "transpose", "extreme", "classification", "cubes"])
+    harness.feature("items", kind)
+    torch.manual_seed(seed)
+    np.random.seed(seed)
+    why = "Pipelines pass their data between steps with these transforms. A wrong key or value reaches the model or the saved result unnoticed."
+    img, dims = image(p, seed)
+    if kind == "split":
+        dim = p.int(0, dims)
+        keep = p.bool()
+        as_list = p.bool()
+        update = p.bool()
+        n = img.shape[dim]
+        postfixes = [f"part{i}" for i in range(n)] if p.bool() and not as_list else None
+        harness.note("settings", dict(shape=list(img.shape), dim=dim, keepdim=keep, list_output=as_list, update_meta=update, output_postfixes=postfixes))
+        with harness.rejects(strict=True) as r:
+            out = SplitDimd("image", output_postfixes=postfixes, dim=dim, keepdim=keep, update_meta=update, list_output=as_list)({"image": img.clone()})
+        if not r.ok:
+            return
+        parts = [o["image"] for o in out] if as_list else [out[f"image_{postfixes[i] if postfixes else i}"] for i in range(n)]
+        check(len(parts) == n, "SplitDimd returns another number of items than the size of the axis", "items: split count", n, len(parts), why)
+        for i, part in enumerate(parts):
+            want = img.as_tensor().select(dim, i)
+            want = want.unsqueeze(dim) if keep else want
+            check(close(torch.as_tensor(part), want), "An item of SplitDimd is not the slice of the input", "items: split values", want.tolist(),
+                  torch.as_tensor(part).tolist(), why)
+    elif kind == "concat":
+        n = p.int(1, 3)
+        dim = p.int(0, dims)
+        use_np = p.bool()
+        items = {f"k{i}": (img.as_tensor() + i).numpy() if use_np else img.as_tensor() + i for i in range(n)}
+        harness.note("settings", dict(shape=list(img.shape), items=n, dim=dim, type="ndarray" if use_np else "tensor"))
+        with harness.rejects(strict=True) as r:
+            out = ConcatItemsd(list(items), name="all", dim=dim)(dict(items))
+        if not r.ok:
+            return
+        want = torch.cat([torch.as_tensor(v) for v in items.values()], dim=dim)
+        check(close(torch.as_tensor(out["all"]), want), "ConcatItemsd differs from joining the items along the axis", "items: concat", want.tolist(),
+              torch.as_tensor(out["all"]).tolist(), why)
+        check(all(close(torch.as_tensor(out[k]), torch.as_tensor(v)) for k, v in items.items()), "ConcatItemsd changes the items that it joins", "items: concat keeps the items",
+              None, None, why)
+    elif kind == "copy":
+        times = p.int(1, 3)
+        two = p.bool()
+        keys = ["image", "other"] if two else ["image"]
+        names = [f"{k}_{t}" for t in range(times) for k in keys]
+        data = {"image": img.clone(), "other": img.as_tensor().numpy() + 1}
+        harness.note("settings", dict(keys=keys, times=times, names=names))
+        with harness.rejects(strict=True) as r:
+            out = CopyItemsd(keys, times=times, names=names)(data)
+        if not r.ok:
+            return
+        for t in range(times):
+            for k in keys:
+                copy = out[f"{k}_{t}"]
+                check(close(torch.as_tensor(copy), torch.as_tensor(data[k])), "A copy made by CopyItemsd differs from its source", "items: copy values",
+                      torch.as_tensor(data[k]).tolist(), torch.as_tensor(copy).tolist(), why)
+                before = torch.as_tensor(data[k]).clone()
+                copy[...] = -5
+                check(close(torch.as_tensor(out[k]), before), "Writing to a copy made by CopyItemsd changes the source", "items: copy is independent", before.tolist(),
+                      torch.as_tensor(out[k]).tolist(), why)
+    elif kind == "delete":
+        data = {"image": 1, "label": 2, "meta": {"a": {"b": 3, "c": 4}, "d": 5}, "image_meta": 6}
+        choice = p.pick(["plain", "nested", "regex", "regex_nested", "missing"])
+        keys, sep, use_re, want = {
+            "plain": (["label"], ".", False, {"image": 1, "meta": {"a": {"b": 3, "c": 4}, "d": 5}, "image_meta": 6}),
+            "nested": (["meta.a.b"], ".", False, {"image": 1, "label": 2, "meta": {"a": {"c": 4}, "d": 5}, "image_meta": 6}),
+            "regex": (["^image"], ".", True, {"label": 2, "meta": {"a": {"b": 3, "c": 4}, "d": 5}}),
+            "regex_nested": (["meta/a", "label"], "/", False, {"image": 1, "meta": {"d": 5}, "image_meta": 6}),
+            "missing": (["label", "image"], ".", False, {"meta": {"a": {"b": 3, "c": 4}, "d": 5}, "image_meta": 6}),
+        }[choice]
+        harness.note("settings", dict(data=data, keys=keys, sep=sep, use_re=use_re))
+        with harness.rejects(strict=True) as r:
+            out = DeleteItemsd(keys, sep=sep, use_re=use_re)(data)
+        if r.ok:
+            check(out == want, "DeleteItemsd removes other items than the keys name", "items: delete", want, out, why)
+    elif kind == "flatten":
+        sub = {"x": 1, "y": 2, "z": 3}
+        data = {"pred": dict(sub), "image": 0}
+        choose = [k for k in sub if p.bool()] or None
+        delete = p.bool()
+        prefix = p.pick([None, "out"])
+        harness.note("settings", dict(data=data, sub_keys=choose, delete_keys=delete, prefix=prefix))
+        with harness.rejects(strict=True) as r:
+            out = FlattenSubKeysd("pred", sub_keys=choose, delete_keys=delete, prefix=prefix)(data)
+        if not r.ok:
+            return
+        want = {"image": 0}
+        if not delete:
+            want["pred"] = dict(sub)
+        for k in choose or sub:
+            want[f"{prefix}_{k}" if prefix else k] = sub[k]
+        check(out == want, "FlattenSubKeysd does not move the chosen sub-items to the top level", "items: flatten", want, out, why)
+    elif kind == "randlambda":
+        prob = p.pick([0.0, 1.0, 0.5])
+        overwrite = p.bool()
+        track = p.bool()
+        harness.note("settings", dict(shape=list(img.shape), prob=prob, overwrite=overwrite, track_meta=track, func="x + 3", inv_func="x - 3"))
+        with harness.rejects(strict=True) as r:
+            t = RandLambdad("image", func=lambda x: x + 3, inv_func=lambda x: x - 3, prob=prob, overwrite=overwrite, track_meta=track)
+            t.set_random_state(seed)
+            out = t({"image": img.clone()})
+        if not r.ok:
+            return
+        got = torch.as_tensor(out["image"])
+        same, added = close(got, img.as_tensor()), close(got, img.as_tensor() + 3)
+        allowed = (same if prob == 0 or not overwrite else added) if prob in (0.0, 1.0) else (same or added)
+        check(allowed, "RandLambdad does not apply the function with the given probability", "items: random lambda", "x or x + 3 by probability and overwrite", got.tolist(), why)
+        if track and overwrite:
+            with harness.rejects(strict=True) as r:
+                back = t.inverse(out)
+            if r.ok:
+                check(close(torch.as_tensor(back["image"]), img.as_tensor()), "The inverse of RandLambdad does not return the input", "items: random lambda inverse",
+                      img.tolist(), torch.as_tensor(back["image"]).tolist(), why)
+    elif kind == "transpose":
+        order = [int(i) for i in np.random.default_rng(p.int(0, 20)).permutation(dims + 1)]
+        harness.note("settings", dict(shape=list(img.shape), indices=order))
+        with harness.rejects(strict=True) as r:
+            t = Transposed("image", indices=order if p.bool() or True else None)
+            out = t({"image": img.clone()})
+        if not r.ok:
+            return
+        want = img.as_tensor().permute(order)
+        check(close(torch.as_tensor(out["image"]), want), "Transposed differs from a permutation of the axes", "items: transpose", want.tolist(),
+              torch.as_tensor(out["image"]).tolist(), why)
+        with harness.rejects(strict=True) as r:
+            back = t.inverse(out)
+        if r.ok:
+            check(close(torch.as_tensor(back["image"]), img.as_tensor()), "The inverse of Transposed does not return the input", "items: transpose inverse",
+                  img.tolist(), torch.as_tensor(back["image"]).tolist(), why)
+    elif kind == "extreme":
+        shape = [p.int(3, 7) for _ in range(dims)]
+        label = torch.zeros([1, *shape])
+        lo = [p.int(0, s - 2) for s in shape]
+        label[(0, *[slice(a, a + p.int(1, 2)) for a in lo])] = 1
+        im = torch.rand([p.int(1, 2), *shape])
+        sigma = p.pick([3.0, 1.0, 0.5])
+        rmin, rmax = p.pick([(-1.0, 1.0), (0.0, 1.0), (0.0, 255.0)])
+        harness.note("settings", dict(label=label.tolist(), image_channels=im.shape[0], sigma=sigma, rescale_min=rmin, rescale_max=rmax))
+        with harness.rejects(strict=True) as r:
+            t = AddExtremePointsChanneld("image", label_key="label", sigma=sigma, rescale_min=rmin, rescale_max=rmax)
+            t.set_random_state(seed)
+            out = t({"image": im.clone(), "label": label})
+        if not r.ok:
+            return
+        got = torch.as_tensor(out["image"])
+        check(tuple(got.shape) == (im.shape[0] + 1, *shape) and close(got[:-1], im), "AddExtremePointsChanneld does not append one channel to the unchanged image",
+              "items: extreme points channel shape", [im.shape[0] + 1, *shape], list(got.shape), why)
+        check(float(got[-1].min()) >= rmin - 1e-4 and float(got[-1].max()) <= rmax + 1e-4, "The extreme points channel leaves the rescale range",
+              "items: extreme points channel range", [rmin, rmax], [float(got[-1].min()), float(got[-1].max())], why)
+    elif kind == "classification":
+        rows = p.int(1, 3)
+        classes = p.int(1, 3)
+        delimiter = p.pick([",", "\t", ";"])
+        overwrite = p.bool()
+        folder = os.path.join(work, "out")
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, "predictions.csv")
+        if p.bool():
+            with open(path, "w") as f:
+                f.write(f"old{delimiter}0.5\n")
+        existed = os.path.exists(path)
+        harness.note("settings", dict(rows=rows, classes=classes, delimiter=delimiter, overwrite=overwrite, file_exists=existed))
+        with harness.rejects(strict=True) as r:
+            saver = SaveClassificationd("pred", meta_keys="meta", output_dir=folder, filename="predictions.csv", delimiter=delimiter, overwrite=overwrite)
+            preds = []
+            for i in range(rows):
+                pred = MetaTensor(torch.arange(classes).float() + i)
+                preds.append(pred)
+                saver({"pred": pred, "meta": {"filename_or_obj": f"case{i}"}})
+        if not r.ok:
+            return
+        with open(path, newline="") as f:
+            got = list(csv.reader(f, delimiter=delimiter))
+        want = ([["old", "0.5"]] if existed and not overwrite else []) + [[f"case{i}"] + [str(float(v)) for v in pred.tolist()] for i, pred in enumerate(preds)]
+        check(got == want, "SaveClassificationd writes other rows than the predictions", "items: classification file", want, got, why)
+    else:
+        shape = [p.int(4, 8) for _ in range(3)]
+        vol = torch.zeros(shape)
+        lo = [p.int(1, s - 3) for s in shape]
+        hi = [min(s - 1, a + p.int(1, 3)) for s, a in zip(shape, lo)]
+        vol[tuple(slice(a, b) for a, b in zip(lo, hi))] = 1
+        spacing = p.pick([None, 1.0, 2.0, (1.0, 0.5, 2.0)])
+        level = p.pick([0.5, None, 0.9])
+        normals = p.bool()
+        batch = p.bool()
+        harness.note("settings", dict(shape=shape, box=[lo, hi], spacing=spacing, level=level, return_normals_values=normals, channel_axis=batch))
+        with harness.rejects(strict=True) as r:
+            res = MarchingCubes(level=level, spacing=spacing, return_normals_values=normals)(vol[None] if batch else vol)
+        if not r.ok:
+            return
+        verts, faces = (res[0], res[1]) if isinstance(res, (tuple, list)) else (res.vertices, res.faces)
+        verts, faces = np.asarray(verts), np.asarray(faces)
+        scale = np.ones(3) if spacing is None else np.broadcast_to(np.asarray(spacing, dtype=float), (3,))
+        check(verts.ndim == 2 and verts.shape[1] == 3 and len(verts) > 0 and faces.max() < len(verts) and faces.min() >= 0,
+              "MarchingCubes returns faces that name a vertex that does not exist", "items: marching cubes faces", f"indices below {len(verts)}",
+              [int(faces.min()), int(faces.max())] if faces.size else [], why)
+        low, high = (np.asarray(lo) - 1) * scale, np.asarray(hi) * scale
+        check(bool((verts >= low - 1e-4).all() and (verts <= high + 1e-4).all()), "The surface of a box leaves the neighborhood of the box",
+              "items: marching cubes surface stays at the object", [low.tolist(), high.tolist()], [verts.min(0).tolist(), verts.max(0).tolist()], why)
+
+
+RUN = {"invertd": mode_invertd, "single": mode_single, "heatmap": mode_heatmap, "points": mode_points, "items": mode_items}
+
+
+def test_one_input(data: bytes) -> None:
+    p = harness.Params(data)
+    mode = p.pick(MODES)
+    seed = p.int(0, 20)
+    harness.note("mode", mode)
+    harness.feature("mode", mode)
+    work = tempfile.mkdtemp(dir=WORK)
+    try:
+        RUN[mode](p, seed, work)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def seeds():
+    """Per mode, inputs of several lengths: the last byte picks the mode."""
+    fills = [bytes(40)] + [bytes((7 * i + 19 * j + 41 * k + j * k) % 256 for j in range(60 + 20 * (k % 5))) for i in range(1) for k in range(16)]
+    return [fill + bytes([m]) for m in range(len(MODES)) for fill in fills]
+
+
+if __name__ == "__main__":
+    harness.run(test_one_input, about=__doc__, seeds=seeds)

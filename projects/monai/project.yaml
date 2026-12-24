@@ -22,6 +22,9 @@ install:
   # pandas: the data_utils target (CSVDataset and CSVIterableDataset).
   # matplotlib and tensorboard: the utilities and extras targets (figures and TensorBoard logs).
   - pip install jsonschema pandas matplotlib tensorboard
+  # The integrations target: experiment tracking (mlflow), the LMDB cache, ONNX export and its check with
+  # ONNX Runtime, Zarr patch merging and video files (OpenCV).
+  - pip install mlflow lmdb onnx onnxruntime onnxscript zarr opencv-python-headless
 # Per-target settings: see projects/chemprop/project.yaml for the list.
 targets:
   network_zoo: {timeout: 90}  # builds and runs whole networks; a HoVerNet input takes about 30 s
@@ -31,4 +34,5 @@ targets:
   net_utils: {timeout: 60}  # builds the MAISI networks and the DiNTS search space
   generative: {timeout: 60}  # samples from small diffusion models and transformers
   extras: {timeout: 60}  # the first FCN input builds a ResNet-50
+  integrations: {timeout: 90}  # the first MLflow input creates the SQLite store; ONNX export of a network takes about a second
 known_issues: []

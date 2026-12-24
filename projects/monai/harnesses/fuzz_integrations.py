@@ -1,0 +1,590 @@
+#!/usr/bin/env python3
+"""Fuzz the parts of MONAI that hand data to another library or to a file.
+
+The last byte of the input picks the mode:
+
+1. ``mlflow``: ``MLFlowHandler`` on an Ignite engine with a local SQLite store. Checks: every iteration loss and
+   every epoch metric is stored at its step with its value; experiment parameters, state attributes and the
+   learning rate are stored; artifacts are uploaded; logging can be turned off per kind.
+2. ``lmdb``: ``LMDBDataset`` vs a plain ``Dataset`` with the same transform: same items, also from a second
+   object that reads the existing cache, and ``info`` counts the items.
+3. ``patches``: ``PatchInferer`` with an identity network returns the image for every splitter, batch size and
+   merger; ``ZarrAvgMerger`` equals ``AvgMerger`` on the same patches.
+4. ``onnx``: ``convert_to_onnx`` of a small network (traced or scripted, with dynamic axes): ONNX Runtime
+   returns what PyTorch returns, also for another batch size when the batch axis is dynamic.
+5. ``video``: ``VideoFileDataset`` on a video written here: frame count, frame shape, channel order, color
+   order and ``max_num_frames``.
+6. ``collate``: ``list_data_collate`` vs ``torch.stack``, its error text for items of different shapes,
+   ``dev_collate``, ``decollate_batch`` after ``list_data_collate`` returns the items, ``pad_list_data_collate``.
+7. ``jupyter``: ``plot_metric_graph``, ``plot_metric_images``, ``plot_engine_status`` and ``ThreadContainer`` on a
+   short training run: the status reports the last loss and every figure is drawn.
+8. ``system``: ``print_config`` / ``print_debug_info`` name the installed versions; ``evenly_divisible_all_gather`` and
+   ``string_list_all_gather`` return their input in one process; ``replace_modules_by_type`` and
+   ``get_profile_shapes``; ``copy_to_device``.
+"""
+
+import contextlib
+import io
+import logging
+import os
+import shutil
+import tempfile
+import warnings
+
+from biofuzz import harness
+import numpy as np
+
+with harness.instrumented_imports("monai"):
+    import torch
+    from torch import nn
+
+    from ignite.engine import Engine, Events
+
+    import monai
+    from monai.config import print_config, print_debug_info
+    from monai.config.deviceconfig import get_system_info
+    from monai.data import Dataset, LMDBDataset, MetaTensor, decollate_batch, list_data_collate, pad_list_data_collate
+    from monai.data.utils import dev_collate
+    from monai.data.video_dataset import VideoFileDataset
+    from monai.handlers import MLFlowHandler
+    from monai.inferers import AvgMerger, PatchInferer, SlidingWindowSplitter, ZarrAvgMerger
+    from monai.networks.utils import convert_to_onnx, get_profile_shapes, replace_modules_by_type
+    from monai.transforms import Compose, Lambdad, ScaleIntensityd
+    from monai.utils import copy_to_device
+    from monai.utils.dist import evenly_divisible_all_gather, string_list_all_gather
+    from monai.utils.jupyter_utils import StatusMembers, ThreadContainer, plot_engine_status, plot_metric_graph, plot_metric_images
+
+import matplotlib  # noqa: E402
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: E402
+
+warnings.filterwarnings("ignore")
+logging.disable(logging.CRITICAL)
+torch.set_num_threads(1)
+os.environ.setdefault("MLFLOW_DISABLE_AGENT_HINT", "1")
+
+MODES = ["mlflow", "lmdb", "patches", "onnx", "video", "collate", "jupyter", "system"]
+WORK = tempfile.mkdtemp(prefix="fuzz_integrations_")
+STORE = "sqlite:///" + os.path.join(WORK, "mlflow.db")  # creating the store takes seconds, so all inputs share it
+COUNT = [0]
+WHY = "Results leave MONAI through these classes. A wrong value in a log, a cache or an exported model is trusted later without a check."
+
+
+def check(cond, summary, name, expected=None, got=None, why=WHY):
+    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=why)
+
+
+def close(a, b, tol=1e-4):
+    a, b = torch.as_tensor(np.asarray(a)).double(), torch.as_tensor(np.asarray(b)).double()
+    return a.shape == b.shape and bool(torch.allclose(a, b, atol=tol, rtol=tol, equal_nan=True))
+
+
+def mode_mlflow(p, seed, work):
+    COUNT[0] += 1
+    name = f"exp{os.getpid()}_{COUNT[0]}"
+    epochs, length = p.int(1, 3), p.int(1, 3)
+    iteration_log, epoch_log = p.bool() or p.bool(), p.bool() or p.bool()
+    tag = p.pick(["Loss", "train loss", "x"])
+    params = p.pick([None, {"lr0": 0.1, "name": "net"}, {"depth": 3}])
+    attributes = p.pick([None, ["best"], ["best", "missing"]])
+    with_optimizer = p.bool()
+    with_artifact = p.bool()
+    dict_output = p.bool()
+    close_on_complete = p.bool()
+    harness.note("settings", dict(epochs=epochs, epoch_length=length, iteration_log=iteration_log, epoch_log=epoch_log, tag_name=tag, experiment_param=params,
+                                  state_attributes=attributes, optimizer=with_optimizer, artifact=with_artifact, output="dict" if dict_output else "tensor",
+                                  close_on_complete=close_on_complete))
+    losses = []
+    weight = nn.Parameter(torch.zeros(1))
+    optimizer = torch.optim.SGD([weight], lr=0.25)
+
+    def step(engine, batch):
+        value = float(batch) + engine.state.epoch * 0.5
+        losses.append(value)
+        return {"loss": torch.tensor(value)} if dict_output else torch.tensor(value)
+
+    engine = Engine(step)
+    if with_optimizer:
+        engine.optimizer = optimizer
+
+    @engine.on(Events.EPOCH_COMPLETED)
+    def metrics(e):
+        e.state.metrics["acc"] = e.state.epoch * 0.25
+        e.state.best = e.state.epoch * 2.0
+
+    artifact = os.path.join(work, "note.txt")
+    with open(artifact, "w") as f:
+        f.write("hello")
+    with harness.rejects(strict=True) as r:
+        handler = MLFlowHandler(tracking_uri=STORE, iteration_log=iteration_log, epoch_log=epoch_log, tag_name=tag, experiment_name=name, run_name="run",
+                                experiment_param=params, state_attributes=attributes, artifacts=artifact if with_artifact else None,
+                                output_transform=(lambda x: x["loss"]) if dict_output else (lambda x: x), close_on_complete=close_on_complete,
+                                artifact_location=os.path.join(work, "artifacts"))
+        handler.attach(engine)
+        engine.run(list(range(length)), max_epochs=epochs)
+    if not r.ok:
+        return
+    client = handler.client
+    run_id = client.search_runs([client.get_experiment_by_name(name).experiment_id])[0].info.run_id  # cur_run is gone after close_on_complete
+    try:
+        got = [(m.step, m.value) for m in sorted(client.get_metric_history(run_id, tag), key=lambda m: m.step)]
+        want = [(i + 1, v) for i, v in enumerate(losses)] if iteration_log else []
+        check(len(got) == len(want) and all(a[0] == b[0] and abs(a[1] - b[1]) < 1e-5 for a, b in zip(got, want)),
+              "MLFlowHandler stores other iteration losses than the engine produced", "mlflow: iteration losses", want, got)
+        got = [(m.step, m.value) for m in sorted(client.get_metric_history(run_id, "acc"), key=lambda m: m.step)]
+        want = [(e + 1, (e + 1) * 0.25) for e in range(epochs)] if epoch_log else []
+        check(len(got) == len(want) and all(a[0] == b[0] and abs(a[1] - b[1]) < 1e-6 for a, b in zip(got, want)),
+              "MLFlowHandler stores other epoch metrics than the engine state holds", "mlflow: epoch metrics", want, got)
+        if epoch_log and attributes:
+            got = [(m.step, m.value) for m in sorted(client.get_metric_history(run_id, "best"), key=lambda m: m.step)]
+            want = [(e + 1, (e + 1) * 2.0) for e in range(epochs)]
+            check(got == want, "MLFlowHandler stores other state attributes than the engine state holds", "mlflow: state attributes", want, got)
+        stored = client.get_run(run_id).data.params
+        for key, value in (params or {}).items():
+            check(stored.get(key) == str(value), "MLFlowHandler does not store an experiment parameter", "mlflow: experiment parameters", {key: str(value)}, stored)
+        check(stored.get("max_epochs") == str(epochs) and stored.get("epoch_length") == str(length), "MLFlowHandler does not store the length of the run",
+              "mlflow: run length", dict(max_epochs=str(epochs), epoch_length=str(length)), stored)
+        if with_optimizer and iteration_log:
+            got = [m.value for m in client.get_metric_history(run_id, "lr_group_0")]
+            check(len(got) == len(losses) and all(abs(v - 0.25) < 1e-9 for v in got), "MLFlowHandler does not store the learning rate of every iteration",
+                  "mlflow: learning rate", [0.25] * len(losses), got)
+        if with_artifact:
+            names = [a.path for a in client.list_artifacts(run_id)]
+            check("note.txt" in names, "MLFlowHandler does not upload the artifact", "mlflow: artifact", ["note.txt"], names)
+        status = client.get_run(run_id).info.status
+        check((status == "FINISHED") == close_on_complete, "close_on_complete does not decide whether the run is finished after the last epoch",
+              "mlflow: run status", "FINISHED" if close_on_complete else "RUNNING", status)
+    finally:
+        handler.close()
+
+
+def mode_lmdb(p, seed, work):
+    n = p.int(1, 5)
+    g = torch.Generator().manual_seed(seed)
+    shape = [1, p.int(1, 4), p.int(1, 4)]
+    items = [{"image": torch.rand(shape, generator=g).numpy(), "id": i} for i in range(n)]
+    if p.int(0, 4) == 0 and n > 1:
+        items[-1] = dict(items[0])  # the same item twice shares one cache entry
+    factor = p.pick([2.0, -1.0, 0.5])
+    transform = Compose([Lambdad("image", lambda x: torch.as_tensor(x) * factor), ScaleIntensityd("image")] if p.bool() else [Lambdad("image", lambda x: torch.as_tensor(x) * factor)])
+    protocol = p.pick([2, 4, 5])
+    harness.note("settings", dict(items=n, shape=shape, factor=factor, transforms=len(transform.transforms), pickle_protocol=protocol))
+    cache = os.path.join(work, "cache")
+    with harness.rejects(strict=True) as r:
+        ds = LMDBDataset(items, transform, cache_dir=cache, progress=False, pickle_protocol=protocol, lmdb_kwargs={"map_size": 1 << 24})
+        first = [ds[i] for i in range(n)]
+        info = ds.info()
+    if not r.ok:
+        return
+    plain = Dataset(items, transform)
+    want = [plain[i] for i in range(n)]
+    for i in range(n):
+        check(close(first[i]["image"], want[i]["image"]) and first[i]["id"] == want[i]["id"], "LMDBDataset returns another item than a plain Dataset",
+              "lmdb: items equal a plain dataset", torch.as_tensor(want[i]["image"]).tolist(), torch.as_tensor(first[i]["image"]).tolist())
+    check(len(ds) == n, "len(LMDBDataset) differs from the number of items", "lmdb: length", n, len(ds))
+    check(isinstance(info, dict) and info.get("size") == n and os.path.exists(str(info.get("filename"))), "LMDBDataset.info reports another size or a file that does not exist",
+          "lmdb: info", dict(size=n), {k: info.get(k) for k in ("size", "filename")} if isinstance(info, dict) else info)
+    with harness.rejects(strict=True) as r:
+        again = LMDBDataset(items, transform, cache_dir=cache, progress=False, pickle_protocol=protocol, lmdb_kwargs={"map_size": 1 << 24})
+        second = [again[i] for i in range(n)]
+    if r.ok:
+        check(all(close(a["image"], b["image"]) for a, b in zip(second, want)), "A second LMDBDataset on the same cache returns other items", "lmdb: cache read again")
+
+
+def mode_patches(p, seed, work):
+    dims = p.pick([2, 3])
+    g = torch.Generator().manual_seed(seed)
+    shape = [1, p.int(1, 2)] + [p.int(2, 9) for _ in range(dims)]
+    img = torch.rand(shape, generator=g)
+    patch = [p.int(1, 5) for _ in range(dims)]
+    overlap = p.pick([0.0, 0.0, 0.25, 0.5])
+    pad = p.bool()
+    batch = p.int(1, 4)
+    merger = p.pick(["avg", "zarr", "avg_name"])
+    buffer = p.pick([0, 0, 2])
+    match = p.bool() or p.bool()
+    if any(round(k * (1.0 - overlap)) < 1 for k in patch):
+        return  # a step of 0: `range() arg 3 must not be zero`, already reported by the data_utils target
+    harness.note("settings", dict(image_shape=shape, patch_size=patch, overlap=overlap, pad_mode="constant" if pad else None, batch_size=batch, merger=merger,
+                                  buffer_size=buffer, match_spatial_shape=match))
+    kwargs = {}
+    if merger == "zarr":
+        kwargs = dict(store=os.path.join(work, "merged.zarr"), value_store=os.path.join(work, "values.zarr"), count_store=os.path.join(work, "counts.zarr"))
+    with harness.rejects(strict=True) as r:
+        splitter = SlidingWindowSplitter(patch_size=patch, overlap=overlap, pad_mode="constant" if pad else None)
+        inferer = PatchInferer(splitter=splitter, merger_cls={"avg": AvgMerger, "zarr": ZarrAvgMerger, "avg_name": "AvgMerger"}[merger], batch_size=batch,
+                               match_spatial_shape=match, buffer_size=buffer, **kwargs)
+        out = inferer(img, lambda x: x * 2)
+    if not r.ok:
+        return
+    got = torch.as_tensor(np.asarray(out[:] if merger == "zarr" else out))
+    why = "Patch inference of a whole slide or volume must put every patch back at its place."
+    if not match:
+        return
+    check(tuple(got.shape) == tuple(img.shape), "PatchInferer with match_spatial_shape returns another shape than the image", "patches: output shape", shape, list(got.shape), why)
+    seen = ~torch.isnan(got)  # without padding, voxels that no patch covers have no value
+    check(bool(seen.all()) or not pad, "PatchInferer with padding leaves voxels without a value", "patches: padding covers the image", "no missing values",
+          int((~seen).sum()), why)
+    want = img * 2
+    check(close(got[seen], want[seen], 1e-4), "PatchInferer with a network that doubles its input does not return the doubled image", "patches: doubled image",
+          want.tolist(), got.tolist(), why)
+
+
+class SmallNet(nn.Module):
+    def __init__(self, dims, channels, out, norm):
+        super().__init__()
+        conv = nn.Conv2d if dims == 2 else nn.Conv3d
+        self.conv = conv(channels, out, 3, padding=1)
+        self.norm = (nn.InstanceNorm2d if dims == 2 else nn.InstanceNorm3d)(out) if norm else nn.Identity()
+
+    def forward(self, x):
+        return torch.relu(self.norm(self.conv(x)))
+
+
+def mode_onnx(p, seed, work):
+    torch.manual_seed(seed)
+    dims = p.pick([2, 3])
+    channels, out = p.int(1, 2), p.int(1, 3)
+    net = SmallNet(dims, channels, out, p.bool()).eval()
+    shape = [p.int(1, 2), channels] + [p.int(2, 5) for _ in range(dims)]
+    x = torch.rand(shape)
+    trace = p.bool()
+    dynamic = p.bool()
+    verify = p.bool()
+    to_file = p.bool()
+    opset = p.pick([None, 17, 18])
+    harness.note("settings", dict(input_shape=shape, out_channels=out, use_trace=trace, dynamic_batch=dynamic, verify=verify, filename=to_file, opset_version=opset))
+    path = os.path.join(work, "net.onnx") if to_file else None
+    with harness.rejects() as r, contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):  # PyTorch's exporter refuses some networks
+        model = convert_to_onnx(net, [x], input_names=["image"], output_names=["pred"], opset_version=opset,
+                                dynamic_axes={"image": {0: "batch"}, "pred": {0: "batch"}} if dynamic else None, filename=path, verify=verify,
+                                use_ort=verify, use_trace=trace, rtol=1e-3, atol=1e-4)
+    if not r.ok:
+        return
+    import onnxruntime
+
+    session = onnxruntime.InferenceSession(model.SerializeToString(), providers=["CPUExecutionProvider"])
+    with torch.no_grad():
+        want = net(x)
+    got = session.run(None, {"image": x.numpy()})[0]
+    check(close(got, want, 1e-3), "The ONNX model made by convert_to_onnx returns other values than the network", "onnx: same output", want.tolist(), got.tolist(),
+          why="The exported model is what a hospital deploys. It must predict what the trained network predicts.")
+    if to_file:
+        check(os.path.getsize(path) > 0, "convert_to_onnx does not write the file", "onnx: file written", "a file", None)
+    if dynamic:
+        more = torch.rand([shape[0] + 1, *shape[1:]])
+        with torch.no_grad():
+            want = net(more)
+        got = session.run(None, {"image": more.numpy()})[0]
+        check(close(got, want, 1e-3), "The ONNX model with a dynamic batch axis returns other values for another batch size", "onnx: dynamic batch",
+              want.tolist(), got.tolist())
+
+
+def mode_video(p, seed, work):
+    import cv2
+
+    frames = p.int(1, 6)
+    height, width = p.int(1, 4) * 8, p.int(1, 4) * 8  # OpenCV's MJPG writer corrupts memory for other sizes
+    rng = np.random.default_rng(seed)
+    colors = rng.integers(0, 256, size=(frames, 3))
+    path = os.path.join(work, "video.avi")
+    writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"MJPG"), 5, (width, height))
+    for c in colors:
+        writer.write(np.broadcast_to(c.astype(np.uint8), (height, width, 3)).copy())  # OpenCV takes blue, green, red
+    writer.release()
+    limit = p.pick([None, None, 1, 3, 10])
+    order = p.pick(["RGB", "BGR"])
+    channel_dim = p.pick([0, -1, 2])
+    harness.note("settings", dict(frames=frames, height=height, width=width, colors_bgr=colors.tolist(), max_num_frames=limit, color_order=order, channel_dim=channel_dim))
+    why = "Surgical and endoscopy models read their frames here. A swapped color order or a skipped frame changes every prediction."
+    with harness.rejects(strict=True) as r:
+        ds = VideoFileDataset(path, max_num_frames=limit, color_order=order, channel_dim=channel_dim)
+        count = len(ds)
+        items = [np.asarray(ds[i]) for i in range(count)]
+        fps = ds.get_fps()
+    if not r.ok:
+        return
+    want_count = frames if limit is None else min(frames, limit)
+    check(count == want_count, "VideoFileDataset reports another number of frames than the file holds or the limit allows", "video: frame count", want_count, count, why)
+    check(abs(fps - 5) < 1e-6, "VideoFileDataset reports another frame rate than the file has", "video: frame rate", 5, fps, why)
+    for i, item in enumerate(items):
+        want_shape = (3, height, width) if channel_dim == 0 else (height, width, 3)
+        check(item.shape == want_shape, "A video frame has another shape than the channel position asks for", "video: frame shape", list(want_shape), list(item.shape), why)
+        pixels = np.moveaxis(item, 0, -1) if channel_dim == 0 else item
+        mean = pixels.reshape(-1, 3).astype(float).mean(0)
+        bgr = colors[i].astype(float)
+        want = bgr[::-1] if order == "RGB" else bgr
+        other = bgr if order == "RGB" else bgr[::-1]
+        # JPEG frames lose a little color; the check needs the two orders to be far apart
+        if np.abs(want - other).max() > 60:
+            check(np.abs(mean - want).max() < 30, "A video frame comes back in another color order than asked for", "video: color order", want.tolist(), mean.tolist(), why)
+
+
+def mode_collate(p, seed, work):
+    g = torch.Generator().manual_seed(seed)
+    n = p.int(1, 4)
+    shape = [1, p.int(1, 4), p.int(1, 4)]
+    kind = p.pick(["tensor", "meta", "dict", "ragged", "pad", "nested", "dev"])
+    harness.feature("collate", kind)
+    harness.note("settings", dict(kind=kind, items=n, shape=shape))
+    why = "Every batch of every training run goes through collation."
+    tensors = [torch.rand(shape, generator=g) for _ in range(n)]
+    if kind in ("tensor", "meta", "dict", "nested"):
+        if kind == "tensor":
+            batch = list(tensors)
+        elif kind == "meta":
+            batch = [MetaTensor(t, meta={"name": f"case{i}"}) for i, t in enumerate(tensors)]
+        elif kind == "dict":
+            batch = [{"image": MetaTensor(t, meta={"name": f"case{i}"}), "label": i, "text": f"t{i}"} for i, t in enumerate(tensors)]
+        else:
+            batch = [[{"image": t, "label": i}, {"image": t + 1, "label": i + 10}] for i, t in enumerate(tensors)]
+        with harness.rejects(strict=True) as r:
+            out = list_data_collate(batch)
+        if not r.ok:
+            return
+        want = torch.stack(tensors) if kind != "nested" else torch.stack([v for t in tensors for v in (t, t + 1)])
+        got = out["image"] if isinstance(out, dict) else out
+        check(close(got, want), "list_data_collate differs from stacking the items", "collate: stack", want.tolist(), torch.as_tensor(got).tolist(), why)
+        if kind == "dict":
+            check(out["label"].tolist() == list(range(n)) and list(out["text"]) == [f"t{i}" for i in range(n)], "list_data_collate changes the labels or the text of a batch",
+                  "collate: other items", [list(range(n)), [f"t{i}" for i in range(n)]], [out["label"].tolist(), list(out["text"])], why)
+        if kind in ("meta", "dict"):
+            with harness.rejects(strict=True) as r:
+                items = decollate_batch(out)
+            if r.ok:
+                imgs = [it["image"] if isinstance(it, dict) else it for it in items]
+                check(len(imgs) == n and all(close(a, b) for a, b in zip(imgs, tensors)), "decollate_batch after list_data_collate does not return the items",
+                      "collate: decollate values", None, None, why)
+                names = [im.meta.get("name") for im in imgs]
+                check(names == [f"case{i}" for i in range(n)], "decollate_batch gives an item the metadata of another item", "collate: decollate metadata",
+                      [f"case{i}" for i in range(n)], names, why)
+    elif kind == "ragged":
+        batch = [{"image": t, "label": i} for i, t in enumerate(tensors)] + [{"image": torch.rand([1, shape[1] + 1, shape[2]], generator=g), "label": n}]
+        raised = None
+        try:
+            list_data_collate(batch)
+        except Exception as e:  # noqa: BLE001
+            raised = e
+        check(raised is not None, "list_data_collate stacks items of different shapes", "collate: different shapes are refused", "an error", "no error", why)
+        check(isinstance(raised, (RuntimeError, TypeError)) and "image" in str(raised), "The error for items of different shapes does not name the key",
+              "collate: error names the key", "an error that names 'image'", repr(raised)[:300], why)
+    elif kind == "pad":
+        sizes = [[1, p.int(1, 5), p.int(1, 5)] for _ in range(n)]
+        batch = [{"image": torch.rand(s, generator=g), "label": i} for i, s in enumerate(sizes)]
+        method = p.pick(["symmetric", "end"])
+        with harness.rejects(strict=True) as r:
+            out = pad_list_data_collate(batch, method=method)
+        if not r.ok:
+            return
+        want = [n, 1, max(s[1] for s in sizes), max(s[2] for s in sizes)]
+        check(list(out["image"].shape) == want, "pad_list_data_collate does not pad every item to the largest size", "collate: padded shape", want, list(out["image"].shape), why)
+        if method == "end":
+            for i, item in enumerate(batch):
+                h, w = item["image"].shape[1:]
+                check(close(out["image"][i][:, :h, :w], item["image"]), "pad_list_data_collate changes the values of an item", "collate: padded values",
+                      item["image"].tolist(), torch.as_tensor(out["image"][i][:, :h, :w]).tolist(), why)
+    else:
+        batch = [{"image": t, "label": i, "name": f"n{i}"} for i, t in enumerate(tensors)]
+        level = p.int(0, 3)
+        logging.disable(logging.NOTSET)
+        logger = logging.getLogger("fuzz_dev_collate")
+        stream = io.StringIO()
+        handler = logging.StreamHandler(stream)
+        logger.addHandler(handler)
+        logger.setLevel(logging.DEBUG)
+        logger.propagate = False
+        try:
+            with harness.rejects(strict=True) as r:
+                dev_collate(batch if p.bool() else tensors, level=level, logger_name="fuzz_dev_collate")
+        finally:
+            logger.removeHandler(handler)
+            logging.disable(logging.CRITICAL)
+        if r.ok:
+            text = stream.getvalue()
+            check("collate" in text, "dev_collate writes nothing to its logger", "collate: dev_collate reports", "a report", text[:200], why)
+
+
+def mode_jupyter(p, seed, work):
+    kind = p.pick(["graph", "images", "status", "thread"])
+    harness.feature("jupyter", kind)
+    g = torch.Generator().manual_seed(seed)
+    why = "Notebook users follow their training with these plots."
+    fig = plt.figure(figsize=(4, 3))
+    try:
+        if kind == "graph":
+            points = p.int(1, 6)
+            with_steps = p.bool()
+            values = torch.rand(points, generator=g).tolist()
+            graphmap = {"loss": [(i * 2, v) for i, v in enumerate(values)] if with_steps else values, "empty": []}
+            yscale = p.pick(["log", "linear"])
+            window = p.pick([0, 0, 2, 10])
+            harness.note("settings", dict(graphmap=graphmap, yscale=yscale, avg_keys=["loss"], window_fraction=window))
+            ax = fig.add_subplot(1, 1, 1)
+            with harness.rejects(strict=True) as r:
+                plot_metric_graph(ax, "title", graphmap, yscale=yscale, avg_keys=("loss",), window_fraction=max(window, 1))
+            if not r.ok:
+                return
+            lines = {line.get_label(): line for line in ax.get_lines()}
+            label = next((k for k in lines if k.startswith("loss") and "Avg" not in k), None)
+            check(label is not None, "plot_metric_graph draws no line for a metric", "jupyter: metric line", "a line labeled loss", list(lines), why)
+            if label:
+                check(close(lines[label].get_ydata(), values, 1e-6), "plot_metric_graph draws other values than the metric holds", "jupyter: metric values", values,
+                      list(lines[label].get_ydata()), why)
+                if with_steps:
+                    check(list(lines[label].get_xdata()) == [i * 2 for i in range(points)], "plot_metric_graph draws the values at other steps than given",
+                          "jupyter: metric steps", [i * 2 for i in range(points)], list(lines[label].get_xdata()), why)
+        elif kind == "images":
+            count = p.int(0, 3)
+            images = {f"img{i}": torch.rand([p.pick([1, 3]), p.int(2, 5), p.int(2, 5)], generator=g).numpy() for i in range(count)}
+            graphmap = {"loss": torch.rand(p.int(1, 4), generator=g).tolist()}
+            harness.note("settings", dict(images={k: list(v.shape) for k, v in images.items()}, graphmap=graphmap))
+            with harness.rejects(strict=True) as r:
+                axes = plot_metric_images(fig, "title", graphmap, images, yscale="linear")
+            if r.ok:
+                check(len(axes) >= 1 and len(fig.axes) >= 1, "plot_metric_images draws nothing", "jupyter: image figure", "at least one axis", len(fig.axes), why)
+        else:
+            net = nn.Linear(2, 1)
+            opt = torch.optim.SGD(net.parameters(), lr=0.1)
+            length, epochs = p.int(1, 3), p.int(1, 3)
+            torch.manual_seed(seed)
+
+            def step(engine, batch):
+                opt.zero_grad()
+                loss = (net(batch) ** 2).mean()
+                loss.backward()
+                opt.step()
+                return {"loss": loss, "image": batch.reshape(1, 1, 2)}
+
+            engine = Engine(step)
+            data = [torch.rand(1, 2) for _ in range(length)]
+            harness.note("settings", dict(epochs=epochs, epoch_length=length))
+            if kind == "status":
+                logger = type("Logger", (), {"loss": [], "metrics": {}})()
+
+                @engine.on(Events.ITERATION_COMPLETED)
+                def record(e):
+                    logger.loss.append((e.state.iteration, float(e.state.output["loss"])))
+
+                engine.run(data, max_epochs=epochs)
+                with harness.rejects(strict=True) as r:
+                    out = plot_engine_status(engine, logger, "status", image_fn=None if p.bool() else (lambda name, t: None), fig=fig)
+                if r.ok:
+                    check(out is not None and len(fig.axes) >= 1, "plot_engine_status draws nothing", "jupyter: engine status figure", "a figure", None, why)
+            else:
+                with harness.rejects(strict=True) as r:
+                    con = ThreadContainer(engine, loss_transform=lambda o: o["loss"].item(), metric_transform=lambda name, v: v)
+                    con.engine.run(data, max_epochs=epochs)
+                    status = con.status_dict
+                    text = con.status()
+                if not r.ok:
+                    return
+                check(status[StatusMembers.EPOCHS.value] == f"{epochs}/{epochs}", "ThreadContainer reports another epoch than the engine reached",
+                      "jupyter: container progress", f"{epochs}/{epochs}", status[StatusMembers.EPOCHS.value], why)
+                check(abs(float(status[StatusMembers.LOSS.value]) - float(engine.state.output["loss"])) < 1e-6, "ThreadContainer reports another loss than the last step returned",
+                      "jupyter: container loss", float(engine.state.output["loss"]), status[StatusMembers.LOSS.value], why)
+                check(isinstance(text, str) and "Loss" in text, "ThreadContainer.status does not name the loss", "jupyter: container status text", "text with Loss", text, why)
+                with harness.rejects(strict=True) as r:
+                    drawn = con.plot_status(type("Logger", (), {"loss": [(1, 0.5)], "metrics": {}})())
+                if r.ok:
+                    check(drawn is not None, "ThreadContainer.plot_status returns no figure", "jupyter: container figure", "a figure", None, why)
+    finally:
+        plt.close(fig)
+        plt.close("all")
+
+
+def mode_system(p, seed, work):
+    kind = p.pick(["config", "gather", "replace", "profile", "device"])
+    harness.feature("system", kind)
+    g = torch.Generator().manual_seed(seed)
+    if kind == "config":
+        if COUNT[0] > 15:  # the report is the same for every input
+            return
+        COUNT[0] += 1
+        out = io.StringIO()
+        with harness.rejects(strict=True) as r:
+            print_config(file=out)
+            with contextlib.redirect_stdout(out):
+                print_debug_info(file=out) if p.bool() else None
+            info = get_system_info()
+        if r.ok:
+            text = out.getvalue()
+            check(monai.__version__ in text and torch.__version__ in text, "print_config does not name the installed MONAI and PyTorch versions", "system: versions",
+                  [monai.__version__, torch.__version__], text[:300])
+            check(isinstance(info, dict) and len(info) > 0, "get_system_info returns nothing", "system: system info", "a dict with entries", type(info).__name__)
+    elif kind == "gather":
+        n = p.int(0, 4)
+        concat = p.bool()
+        data = torch.rand([n, p.int(1, 3)], generator=g)
+        strings = [f"s{i}" + "\t" * p.int(0, 1) for i in range(n)]
+        harness.note("settings", dict(shape=list(data.shape), concat=concat, strings=strings))
+        with harness.rejects(strict=True) as r:
+            out = evenly_divisible_all_gather(data, concat=concat)
+        if r.ok:
+            got = out if isinstance(out, torch.Tensor) else (torch.cat(list(out)) if len(out) else data[:0])
+            check(close(got, data), "evenly_divisible_all_gather in one process does not return its input", "system: gather tensors", data.tolist(), torch.as_tensor(got).tolist())
+        with harness.rejects(strict=True) as r:
+            out = string_list_all_gather(strings)
+        if r.ok:
+            check(list(out) == strings, "string_list_all_gather in one process does not return its input", "system: gather strings", strings, list(out))
+    elif kind == "replace":
+        layers = [nn.Conv2d(1, 2, 1), nn.ReLU(), nn.Sequential(nn.ReLU(), nn.BatchNorm2d(2)), nn.ReLU()]
+        net = nn.Sequential(*layers[: p.int(1, 4)])
+        before = sum(isinstance(m, nn.ReLU) for m in net.modules())
+        with harness.rejects(strict=True) as r:
+            with contextlib.redirect_stdout(io.StringIO()):
+                replace_modules_by_type(net, {"ReLU": lambda module: nn.Tanh()})
+        if r.ok:
+            after = sum(isinstance(m, nn.Tanh) for m in net.modules())
+            left = sum(isinstance(m, nn.ReLU) for m in net.modules())
+            check(after == before and left == 0, "replace_modules_by_type does not replace every module of the type", "system: replace modules", [before, 0], [after, left])
+    elif kind == "profile":
+        shape = [p.int(1, 4) for _ in range(p.int(1, 4))]
+        ranges = []
+        for _ in shape:
+            choice = p.pick(["fixed", "range", "any"])
+            ranges.append(p.int(1, 3) if choice == "fixed" else [1, 2, 4] if choice == "range" else None)
+        harness.note("settings", dict(shape=shape, dynamic_batchsize=[1, 2, 4], ranges=ranges))
+        with harness.rejects(strict=True) as r:
+            lo, opt, hi = get_profile_shapes(shape, [1, 2, 4])
+        if r.ok:
+            check(list(lo)[1:] == shape[1:] and [lo[0], opt[0], hi[0]] == [1, 2, 4], "get_profile_shapes does not put the batch sizes on the first axis only",
+                  "system: profile shapes", [[1, *shape[1:]], [2, *shape[1:]], [4, *shape[1:]]], [list(lo), list(opt), list(hi)])
+    else:
+        t = torch.rand([2, 2], generator=g)
+        obj = p.pick(["tensor", "list", "dict", "nested", "other"])
+        data = {"tensor": t, "list": [t, t + 1], "dict": {"a": t, "b": "text"}, "nested": {"a": [t, (t + 1, 3)], "b": None}, "other": "text"}[obj]
+        harness.note("settings", dict(obj=obj))
+        with harness.rejects(strict=True) as r:
+            out = copy_to_device(data, "cpu", verbose=p.bool())
+        if r.ok:
+            check(type(out) is type(data), "copy_to_device returns another container type", "system: copy_to_device type", type(data).__name__, type(out).__name__)
+            if obj == "nested":
+                check(close(out["a"][1][0], t + 1) and out["a"][1][1] == 3 and out["b"] is None, "copy_to_device changes nested values", "system: copy_to_device values")
+
+
+RUN = {"mlflow": mode_mlflow, "lmdb": mode_lmdb, "patches": mode_patches, "onnx": mode_onnx, "video": mode_video, "collate": mode_collate,
+       "jupyter": mode_jupyter, "system": mode_system}
+
+
+def test_one_input(data: bytes) -> None:
+    p = harness.Params(data)
+    mode = p.pick(MODES)
+    seed = p.int(0, 20)
+    harness.note("mode", mode)
+    harness.feature("mode", mode)
+    work = tempfile.mkdtemp(dir=WORK)
+    try:
+        RUN[mode](p, seed, work)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def seeds():
+    """Per mode, inputs of several lengths: the last byte picks the mode."""
+    fills = [bytes(40)] + [bytes((19 * j + 41 * k + j * k) % 256 for j in range(60 + 20 * (k % 5))) for k in range(12)]
+    return [fill + bytes([m]) for m in range(len(MODES)) for fill in fills]
+
+
+if __name__ == "__main__":
+    harness.run(test_one_input, about=__doc__, seeds=seeds)
