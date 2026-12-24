@@ -40,4 +40,5 @@ targets:
   # Every input builds a model, wraps a copy and folds a complex three times. The process group and
   # the Chemical Component Dictionary take about 3 GB in each process, so two processes fit a runner.
   distributed: {timeout: 180, workers: 2, rss_limit_mb: 6144}
+  widgets: {timeout: 60}  # drawing the structure and track figures
 known_issues: []
