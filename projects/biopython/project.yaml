@@ -29,6 +29,7 @@ targets:
   pdb_files: {max_len: 16384}
   codon: {timeout: 60}  # the maximum-likelihood dN/dS method runs an optimizer
   blast: {max_len: 16384}
+  blast_legacy: {max_len: 16384}
   internal_coords: {timeout: 60}  # rebuilding a peptide takes a second under instrumentation
   graphics: {timeout: 60}
   web: {timeout: 60}  # every input talks to an in-process stand-in for the NCBI, UniProt, PDB and KEGG servers; no input opens a network connection
