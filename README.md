@@ -21,7 +21,7 @@ finding.
 | [`biopython`](projects/biopython) | [biopython/biopython](https://github.com/biopython/biopython) `master` | `seq`, `seqio`, `align`, `features`, `seqio_files`, `align_files`, `searchio`, `phylo`, `motifs`, `pdb_files`, `records`, `sequtils`, `restriction`, `pairwise2`, `cluster`, `tree_build`, `codon` |
 | [`anndata`](projects/anndata) | [scverse/anndata](https://github.com/scverse/anndata) `main` | `io`, `subset`, `concat`, `backed`, `text`, `lifecycle`, `sparse_lifecycle`, `accessors`, `collection`, `arrays`, `object`, `files` |
 | [`scanpy`](projects/scanpy) | [scverse/scanpy](https://github.com/scverse/scanpy) `main` | `preprocessing`, `rank_genes`, `hvg`, `neighbors`, `tools`, `readers`, `workflow`, `integration`, `getters`, `recipes`, `files`, `dask` |
-| [`esm`](projects/esm) | [Biohub/esm](https://github.com/Biohub/esm) `main` | `structure`, `affine`, `metrics`, `msa`, `tokenizers`, `misc`, `sampling`, `complex`, `esmc`, `inputs`, `fold`, `esm3`, `molecular` |
+| [`esm`](projects/esm) | [Biohub/esm](https://github.com/Biohub/esm) `main` | `structure`, `affine`, `metrics`, `msa`, `tokenizers`, `misc`, `sampling`, `complex`, `esmc`, `inputs`, `fold`, `esm3`, `molecular`, `assembly`, `guided`, `client`, `distributed` |
 | [`biotite`](projects/biotite) | [biotite-dev/biotite](https://github.com/biotite-dev/biotite) `main` | `pairwise`, `align_tools`, `kmers`, `seq`, `seq_io`, `annotation`, `seq_files`, `phylo`, `geometry`, `celllist`, `bonds`, `atoms`, `pdb`, `pdbx`, `mol_files`, `struct_files`, `trajectories`, `rna`, `struct_tools` |
 
 What each target checks: [docs/targets.md](docs/targets.md).
