@@ -24,6 +24,7 @@ with harness.instrumented_imports("Bio"):
 
 NEW = sorted(Align.formats)
 OLD = sorted(AlignIO._FormatToIterator)
+OLD_WRITERS = sorted(AlignIO._FormatToWriter)
 FORMATS = [("Align", f) for f in NEW] + [("AlignIO", f) for f in OLD]
 ROUND_TRIP = ("clustal", "fasta", "phylip", "stockholm")
 WHY = ("Alignment files carry the evidence for variants, homology and trees. Rows that change on the way "
@@ -105,7 +106,7 @@ def use_old(msa, opt):
         msa[:, n // 3: n - n // 3], msa[0], msa[::-1], str(msa), msa.column_annotations
         msa.sort()
         msa.alignment.counts()
-    out_fmt = sorted(AlignIO._FormatToWriter)[(opt >> 1) % len(AlignIO._FormatToWriter)]
+    out_fmt = OLD_WRITERS[(opt >> 1) % len(OLD_WRITERS)]
     with harness.rejects():
         msa.format(out_fmt)
 

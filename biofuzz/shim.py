@@ -12,6 +12,10 @@ a harness usable:
   value that is the default on the development branch (``BIOFUZZ_DEFAULTS``): the call means the same.
   A parameter that was renamed gets its old name (``renamed_parameters`` in project.yaml).
 
+* a constant list of the harness that is made from the project, such as its file formats, keeps the
+  development branch's items and order (``BIOFUZZ_CONSTANTS``). The input picks from it by position, so
+  with an older list the same bytes would mean another test case.
+
 It also records what a plain replay does not show and :mod:`biofuzz.bisect` needs, in the JSON file OUT:
 which checks ran, which errors ``harness.rejects`` swallowed, and what was absent. Without that, an
 old version that merely refuses the input would look like one that gives the right answer.
@@ -104,7 +108,11 @@ def lookup(module_name: str, name: str, module=None, why: str = "does not exist"
     except Exception as e:  # noqa: BLE001 - the old code does not run with these dependencies
         why = f"{type(e).__name__}: {e}"
     ok, value = find_elsewhere(name)
-    return value if ok else Placeholder(f"{module_name}.{name}", why)
+    if ok:
+        return value
+    if name.endswith(("Error", "Exception", "Warning")) and why == "does not exist":
+        return type(name, (Exception,), {})  # an old version never raises it, but "except" needs a class
+    return Placeholder(f"{module_name}.{name}", why)
 
 
 def patch_imports() -> None:
@@ -247,9 +255,70 @@ def with_defaults(test_one_input, limit: int = 12):
     return test
 
 
+def _harness_scopes(test_one_input) -> dict[str, dict]:
+    """The global names of the harness and of the helper modules next to it."""
+    scopes = {"__main__": test_one_input.__globals__}
+    folder = Path(test_one_input.__globals__.get("__file__") or "?").resolve().parent
+    for name, module in list(sys.modules.items()):
+        path = getattr(module, "__file__", None)
+        if name != "__main__" and path and Path(path).resolve().parent == folder:
+            scopes[name] = vars(module)
+    return scopes
+
+
+def constants(scope: dict) -> dict[str, list]:
+    """{name: [kind, content]} of the lists that a harness module holds in constants.
+
+    "text" is the source text of a list of plain values, "names" the names of a list of objects."""
+    found: dict[str, list] = {}
+    for name, value in scope.items():
+        if not re.fullmatch(r"_?[A-Z][A-Z0-9_]*", name) or not isinstance(value, (list, tuple)) or not value:
+            continue
+        try:
+            text = repr(value)
+            if ast.literal_eval(text) == value and str(ROOT) not in text:
+                found[name] = ["text", text]
+            continue
+        except Exception:  # noqa: BLE001 - it holds more than plain values
+            pass
+        try:
+            names = [str(v) for v in value]
+        except Exception:  # noqa: BLE001
+            continue
+        if len(set(names)) == len(names) and not any(" at 0x" in n for n in names):
+            found[name] = ["names", names]
+    return found
+
+
+def pin_constants(test_one_input) -> None:
+    """Save the development branch's constant lists, or use the saved ones on another commit."""
+    if not os.environ.get("BIOFUZZ_CONSTANTS"):
+        return
+    path, scopes = Path(os.environ["BIOFUZZ_CONSTANTS"]), _harness_scopes(test_one_input)
+    if not path.exists():
+        path.write_text(json.dumps({name: constants(scope) for name, scope in scopes.items()}))
+        return
+    for module, saved in json.loads(path.read_text()).items():
+        scope = scopes.get(module, {})
+        now = constants(scope)
+        for name, (kind, content) in saved.items():
+            if name not in scope or now.get(name) == [kind, content]:
+                continue
+            if kind == "text":
+                scope[name] = ast.literal_eval(content)
+            elif now.get(name, [""])[0] == "names":
+                old = dict(zip(now[name][1], scope[name]))
+                scope[name] = type(scope[name])(old[n] if n in old else Placeholder(n, "does not exist") for n in content)
+
+
 def patch_harness() -> None:
     run = harness.run
-    harness.run = lambda test, *a, **k: run(with_defaults(test), *a, **k)
+
+    def pinned_run(test, *a, **k):
+        pin_constants(test)
+        run(with_defaults(test), *a, **k)
+
+    harness.run = pinned_run
     check, leave = harness.check, harness.rejects.__exit__
 
     def recording_check(cond, summary, **kw):

@@ -135,7 +135,8 @@ The section says so when there is no single commit to blame:
 
 Harnesses are written for the development branch. On an older commit, `biofuzz/shim.py` finds functions that
 have moved, and a missing function stops the replay only if the input uses it. A version that rejects the input
-does not count as one that passes. When old commits do not run with today's packages, the search goes on with
+does not count as one that passes. Lists that a harness makes from the project, such as its file formats, keep
+their current order, so the input means the same on every commit. Keep such lists in constants. When old commits do not run with today's packages, the search goes on with
 the Python and the packages of that time.
 
 Each issue is searched once, and again when its saved input changes or it is reopened. To search by hand:

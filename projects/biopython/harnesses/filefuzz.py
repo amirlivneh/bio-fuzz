@@ -8,6 +8,7 @@ file is offered to every format, and a file becomes a seed for each format that 
 import io
 import re
 import signal
+import sys
 import tempfile
 import time
 import warnings
@@ -30,6 +31,12 @@ def text(body: bytes) -> str:
     return body.decode("latin-1")
 
 
+def _mauve_ids() -> list:
+    """The shared list of :func:`forget_parser_state`; empty in versions without it, which bisecting runs."""
+    module = sys.modules.get("Bio.AlignIO.MauveIO")
+    return getattr(getattr(module, "MauveIterator", None), "_ids", [])
+
+
 def forget_parser_state():
     """Undo what Biopython's parsers keep between files, so that each input gives the same result alone.
 
@@ -40,16 +47,12 @@ def forget_parser_state():
     closed and reopened, because its input alone passes. :func:`check_parser_state` reports the
     kept ids as a finding of its own.
     """
-    from Bio.AlignIO.MauveIO import MauveIterator
-
-    MauveIterator._ids.clear()
+    _mauve_ids().clear()
 
 
 def check_parser_state():
     """Fail if reading the files of this input left state that changes how later files are read."""
-    from Bio.AlignIO.MauveIO import MauveIterator
-
-    kept = list(MauveIterator._ids)
+    kept = list(_mauve_ids())
     if kept:
         harness.code("from Bio.AlignIO.MauveIO import MauveIterator",
                      "print(MauveIterator._ids)  # ids kept for the next Mauve file read by this program")

@@ -51,7 +51,7 @@ from pathlib import Path
 from . import issues, readiness, shim
 from .project import Project
 
-METHOD = 1  # raise it to search again for every issue
+METHOD = 2  # raise it to search again for every issue
 FAILS, PASSES, REFUSES, DIFFERS, UNKNOWN = "fails", "passes", "refuses", "differs", "unknown"
 # Never compile these; small pure-Python packages may be built from source, since old ones have no wheel.
 WHEELS = [x for n in ("numpy", "scipy", "pandas", "h5py", "numcodecs", "matplotlib", "scikit-learn", "scikit-image", "scikit-misc",
@@ -286,6 +286,9 @@ class Judge:
         self.signature, self.data, self.upstream, self.deadline = signature, data, upstream, deadline
         self.reference: dict | None = None
         self.defaults = ""  # the development branch's default arguments, see biofuzz.shim
+        key = hashlib.sha1(f"{target}|{signature}|".encode() + data).hexdigest()[:16]
+        self.constants = history.root / "constants" / f"{key}.json"  # the lists that the first replay saves
+        self.constants.parent.mkdir(exist_ok=True)
         self.seen: dict[str, Answer] = {}
         self.replays = 0
 
@@ -297,11 +300,14 @@ class Judge:
         if source is None:
             return Answer(UNKNOWN, "the package does not exist or does not build at this commit")
         self.replays += 1
+        if self.reference is None:  # the first replay is of the development branch, and saves its lists
+            self.constants.unlink(missing_ok=True)
         with tempfile.TemporaryDirectory(prefix="biofuzz-bisect-") as tmp:
             out = Path(tmp) / "log.json"
             path = os.pathsep.join([str(source), str(Path(__file__).resolve().parent.parent)])  # and bio-fuzz itself
             env = {"BIOFUZZ_SOURCE": str(source), "PYTHONPATH": path, "TMPDIR": tmp,
                    "PYTHONSAFEPATH": "1", "BIOFUZZ_UPSTREAM": self.upstream, "BIOFUZZ_DEFAULTS": self.defaults,
+                   "BIOFUZZ_CONSTANTS": str(self.constants),
                    "BIOFUZZ_OLD_NAMES": json.dumps(self.history.project.renamed_parameters)}
             result = readiness.replay(python, self.history.project, self.target, self.data,
                                       runner=["-m", "biofuzz.shim", str(out)], extra_env=env,
@@ -312,9 +318,11 @@ class Judge:
                 log = {}
         if log.get("root") and Path(log["root"]).resolve() != source:
             return Answer(UNKNOWN, f"another copy of the package was imported ({log['root']})")
-        if self.reference is None:  # the first replay is of the development branch
+        if self.reference is None:
             self.reference, self.defaults = log, self.history.defaults(source)
-        return judge(self.signature, result, log, self.reference)
+        result = judge(self.signature, result, log, self.reference)
+        result.why = result.why.replace(f"{source}/", "")
+        return result
 
     def __call__(self, commit: str) -> Answer:
         key = self.history.tree(commit)
@@ -661,6 +669,8 @@ class Dependencies:
             lo, hi = (mid, hi) if state == PASSES else (lo, mid)
         if hi - lo == 1:
             name = changed[lo]
+            if any(moved(lo) != PASSES or moved(hi) != FAILS for _ in range(CONFIRM)):
+                return None  # not this package: the input does not give the same answer every time
             return Result("dependency", commit, package=name, good_version=version(good_pins, name) or "(not installed)",
                           bad_version=version(bad_pins, name), why=str(good))
         return Result("dependency", commit, why=str(good), before=str(bad), candidates=[
@@ -702,14 +712,17 @@ class Eras:
     def _wanted(self) -> list[str]:
         """The project's direct dependencies, and what project.yaml installs next to it."""
         if self._top is None:
-            code = ("import importlib.metadata as m, json, re\n"
+            code = ("import importlib.metadata as m, json, re, sys\n"
                     "n = lambda s: re.sub(r'[-_.]+', '-', re.match(r'[\\w.-]+', s).group(0)).lower()\n"
-                    "print(json.dumps({n(d.metadata['Name']): [n(r) for r in d.requires or []] for d in m.distributions()}))")
-            out = subprocess.run([str(self.deps.python), "-c", code], capture_output=True, text=True, check=True).stdout
+                    "print(json.dumps({n(d.metadata['Name']): [n(r) for r in d.requires or []\n"
+                    "    if 'extra ==' not in r or d.metadata['Name'].lower() == sys.argv[1]] for d in m.distributions()}))")
+            out = subprocess.run([str(self.deps.python), "-c", code, self.deps.history.project.name], capture_output=True, text=True, check=True).stdout
             requires = json.loads(out)
             own = self.deps.history.project.name
             needed = {r for name, rs in requires.items() if name != own for r in rs}
-            self._top = sorted(n for n in self.deps.names if n not in needed or n in requires.get(own, []))
+            top = {n for n in self.deps.names if n not in needed or n in requires.get(own, [])}
+            # Old code imports these without asking for them: Python came with setuptools (distutils) then.
+            self._top = sorted(top | {"pyyaml", "setuptools"})
         return self._top
 
     def at(self, date: str, back: int = 0) -> tuple[Path, str] | None:
