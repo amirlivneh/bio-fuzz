@@ -48,8 +48,9 @@ jobs:
           - {project: biopython, python: "3.12", shard: "3/3"}
           - {project: anndata, python: "3.13"}
           - {project: scanpy, python: "3.13"}
-          - {project: esm, python: "3.12", shard: "1/2"}
-          - {project: esm, python: "3.12", shard: "2/2"}
+          - {project: esm, python: "3.12", shard: "1/3"}
+          - {project: esm, python: "3.12", shard: "2/3"}
+          - {project: esm, python: "3.12", shard: "3/3"}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

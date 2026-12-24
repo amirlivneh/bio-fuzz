@@ -22,6 +22,25 @@ AMINO_ACIDS = "ACDEFGHIKLMNPQRSTVWY"
 BACKBONE = ["N", "CA", "C", "O"]
 
 
+def seeds(functions: int, per_function: int = 4):
+    """Starting inputs: a few of each size for every function of a harness.
+
+    The fuzzer starts from short inputs and grows them slowly. A harness that builds a
+    model or a complex needs a few hundred bytes before it draws anything but defaults,
+    so these inputs put every function on its interesting paths in the first minute. The
+    function is the first value drawn, which the input holds in its last byte.
+    """
+    import random
+
+    out = []
+    for function in range(functions):
+        for index in range(per_function):
+            rng = random.Random(function * 1000 + index)
+            size = (24, 96, 256, 600)[index % 4]
+            out.append(bytes(rng.randrange(256) for _ in range(size)) + bytes([function]))
+    return out
+
+
 def sequence(p, length: int) -> str:
     """A protein sequence: one repeated residue, the canonical set, or free letters."""
     style = p.int(0, 2)

@@ -352,4 +352,5 @@ def test_one_input(data: bytes) -> None:
 
 
 if __name__ == "__main__":
-    harness.run(test_one_input, about=__doc__, time_limit=25)
+    harness.run(test_one_input, about=__doc__, seeds=lambda: esmgen.seeds(len(FUNCTIONS)),
+                time_limit=25)

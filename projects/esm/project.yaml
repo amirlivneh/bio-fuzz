@@ -16,6 +16,9 @@ install:
   # The ESMFold2 featurizer reads every residue and ligand from the Chemical Component
   # Dictionary (about 400 MB). Downloading it here keeps it out of the fuzzing time.
   - python -c "from huggingface_hub import hf_hub_download; hf_hub_download('biohub/ESMFold2', 'ccd.pkl', revision='8f063b19d1884c0d6ab5906426b0a4134892bafb')"
+  # The ESM3 tokenizers read their vocabulary files from the model repository (about 90 MB).
+  # The weights (several gigabytes) are left out: the harness builds a model with random weights.
+  - python -c "from huggingface_hub import snapshot_download; snapshot_download('biohub/esm3-sm-open-v1', revision='8a058b3477b2e03f5871cad06a8ead1c66077441', allow_patterns=['data/*.json', 'data/*.npz', 'data/*.csv', 'data/*.npy', 'data/*.txt', 'data/*.pkl', 'data/*.list'])"
 # Per-target settings: see projects/chemprop/project.yaml for the list.
 targets:
   structure: {timeout: 60}
@@ -28,4 +31,7 @@ targets:
   complex: {timeout: 90}  # mmCIF writing and chain matching over several chains
   esmc: {timeout: 120}  # every input runs several forward passes
   inputs: {timeout: 120}  # the featurizer reads the Chemical Component Dictionary
+  fold: {timeout: 120}  # every input builds a model and folds a complex several times
+  molecular: {timeout: 90}  # builds the input features and reads and writes mmCIF
+  esm3: {timeout: 120}  # the function tokenizer and decoder work on a vocabulary of 58,641 words
 known_issues: []
