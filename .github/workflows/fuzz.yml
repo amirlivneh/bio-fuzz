@@ -3,7 +3,7 @@
 #   2. restore the target's corpus from the Actions cache (the corpus is never committed);
 #   3. replay the saved input of every open issue, labelling the ones that stopped failing;
 #   4. fuzz with one libFuzzer process per CPU, keeping going past every failure, and stop early
-#      when no process has found new coverage for 30 minutes; then minimize the corpus and shrink
+#      when no process has found new coverage for a while (the idle limit, below); then minimize the corpus and shrink
 #      each finding's input;
 #   5. open, update or reopen one GitHub issue per finding signature (with a priority label);
 #   6. save the grown corpus under a new cache key and prune older ones;
@@ -17,8 +17,9 @@
 # the run in progress (a cancelled run does not start another) or disable this workflow.
 #
 # Runs never overlap (concurrency group below). At most 16 fuzzing jobs run at once, which leaves
-# 4 of the 20 free runners for CI and the other workflows. Saturated targets stop after about
-# 40 minutes, so all targets fit in the 6-hour interval and fuzzing is effectively nonstop. Each
+# 4 of the 20 free runners for CI and the other workflows. The plan job sets the idle limit from the
+# number of targets and runners, so that the fuzzing jobs of a full run take about 3.6 hours: 10
+# minutes with 160 targets, longer with fewer, shorter with more (biofuzz/campaign.py idle_limit). Each
 # job stays under GitHub's 6-hour limit for hosted runners, which are free for public
 # repositories.
 
@@ -30,7 +31,7 @@ on:
   workflow_dispatch:
     inputs:
       seconds_per_target:
-        description: Most fuzzing time per target, in seconds (default 7200 = 2 h; a target stops earlier after 30 minutes without new coverage)
+        description: Most fuzzing time per target, in seconds (default 7200 = 2 h; a target stops earlier when it finds no new coverage)
         default: "7200"
       project:
         description: Only this project (empty = all)
@@ -57,6 +58,9 @@ jobs:
     outputs:
       matrix: ${{ steps.m.outputs.matrix }}
       projects: ${{ steps.m.outputs.projects }}
+      runners: ${{ steps.m.outputs.runners }}
+    env:
+      RUNNERS: "16"  # fuzzing jobs at once
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -67,9 +71,10 @@ jobs:
         run: |
           args=""
           if [ -n "${{ inputs.project }}" ]; then args="--project ${{ inputs.project }}"; fi
-          matrix=$(biofuzz matrix --resolve $args)
+          matrix=$(biofuzz matrix --resolve --runners "$RUNNERS" $args)
           echo "$matrix" | python -m json.tool
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "runners=$RUNNERS" >> "$GITHUB_OUTPUT"
           echo "projects=$(echo "$matrix" | jq -c '[.include[] | {project, commit, python}] | unique')" >> "$GITHUB_OUTPUT"
 
   fuzz:
@@ -83,7 +88,7 @@ jobs:
       actions: write  # prune this target's older corpus caches
     strategy:
       fail-fast: false
-      max-parallel: 16
+      max-parallel: ${{ fromJSON(needs.plan.outputs.runners) }}
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     env:
       SECONDS_PER_TARGET: ${{ inputs.seconds_per_target || '7200' }}
@@ -132,7 +137,7 @@ jobs:
         run: |
           set +e
           biofuzz run projects/${{ matrix.project }} --target ${{ matrix.target }} \
-            --seconds "$SECONDS_PER_TARGET" --upstream-commit ${{ matrix.commit }}
+            --seconds "$SECONDS_PER_TARGET" --plateau ${{ matrix.idle_seconds }} --upstream-commit ${{ matrix.commit }}
           echo "code=$?" >> "$GITHUB_OUTPUT"
 
       # One issue per finding signature. A known finding only updates its open issue, so fuzzing

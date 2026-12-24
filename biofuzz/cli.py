@@ -51,7 +51,14 @@ def cmd_matrix(a) -> int:
         if a.project and p.name not in a.project:
             continue
         commit = _resolve(p.repo, p.branch) if a.resolve else ""
-        include += [{"project": p.name, "target": t, "commit": commit, "python": p.python} for t in p.targets]
+        include += [(p, {"project": p.name, "target": t, "commit": commit, "python": p.python}) for t in p.targets]
+    limit = campaign.idle_limit(len(include), a.runners)
+    print(f"{len(include)} targets on {a.runners} runners: a target stops after {limit} s without new coverage",
+          file=sys.stderr)
+    if limit == campaign.MIN_IDLE_SECONDS:
+        print("::warning::The idle limit is at its minimum. With more targets, a full run takes longer than planned.",
+              file=sys.stderr)
+    include = [{**job, "idle_seconds": campaign.target_idle_limit(p, job["target"], limit)} for p, job in include]
     print(json.dumps({"include": include}))
     return 0
 
@@ -362,6 +369,7 @@ def main(argv=None) -> int:
     s.add_argument("--root", default="projects")
     s.add_argument("--project", action="append")
     s.add_argument("--resolve", action="store_true", help="resolve each project's branch to a commit")
+    s.add_argument("--runners", type=int, default=16, help="jobs that run at once; sets idle_seconds with the number of targets")
     s.set_defaults(fn=cmd_matrix)
 
     s = sub.add_parser("run", help="fuzz targets of a project")

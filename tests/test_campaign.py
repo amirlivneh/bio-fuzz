@@ -1,6 +1,7 @@
 """End to end on a toy project: findings are recorded, a native crash is survived, fuzzing goes on."""
 
 import json
+from types import SimpleNamespace
 
 from biofuzz import campaign
 from biofuzz.project import load_project
@@ -93,3 +94,16 @@ def test_shard_splits_targets_without_overlap():
     targets = ["a", "b", "c", "d", "e"]
     assert shard(targets, "") == targets
     assert shard(targets, "1/2") + shard(targets, "2/2") == ["a", "c", "e", "b", "d"]
+
+
+def test_idle_limit_follows_the_number_of_targets():
+    limits = [campaign.idle_limit(n, 16) for n in (20, 80, 160, 200, 1000)]
+    assert limits == sorted(limits, reverse=True)
+    assert limits[0] == campaign.PLATEAU_SECONDS and limits[-1] == campaign.MIN_IDLE_SECONDS
+    assert 570 <= limits[2] <= 630
+    assert campaign.idle_limit(160, 32) > limits[2]
+
+
+def test_a_target_scales_the_idle_limit():
+    project = SimpleNamespace(option=lambda target, key, default: {"slow": 3600, "never": 0}.get(target, default))
+    assert [campaign.target_idle_limit(project, t, 600) for t in ("plain", "slow", "never")] == [600, 1200, 0]

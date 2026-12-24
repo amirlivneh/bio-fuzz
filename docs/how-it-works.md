@@ -21,7 +21,11 @@ the latest release is raised one step by the readiness pass below.
 ## Getting more out of each hour
 
 * Each job runs one libFuzzer worker per CPU on a shared corpus (`--workers`, or `workers:` per
-  target) and stops early once no input has reached new code for 30 minutes (`plateau_seconds:`).
+  target) and stops early once no input has reached new code for a while.
+  Continuous fuzzing sets this limit in each run from the number of targets, so that a full run keeps
+  about the same length when targets are added or removed: 10 minutes with 160 targets, at least 5 and
+  at most 30. Elsewhere it is 30 minutes. `plateau_seconds:` changes it per target: 3600 (twice the default
+  of 1800) doubles it, and 0 means never.
 * A process that uses no CPU for 5 minutes (or 4 libFuzzer timeouts, if longer) is deadlocked
   (a C extension that corrupts the heap can freeze libFuzzer's crash handler) and is killed, so
   the worker restarts or the corpus merge goes on after that input. The corpus merge and each

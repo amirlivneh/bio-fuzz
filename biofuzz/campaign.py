@@ -47,7 +47,14 @@ MAX_RESTARTS = 100
 # Stop a target early when no worker has found new coverage for this long (a saturated target
 # then frees its runner in minutes instead of hours). Per target: ``plateau_seconds`` (0 = never).
 PLATEAU_SECONDS = 1800
-MIN_SECONDS = 600
+MIN_SECONDS = 300
+# Continuous fuzzing sets the limit from the number of targets instead (``idle_limit``), so that the
+# fuzzing jobs of a full run take about FULL_RUN_SECONDS. That leaves time in the 6-hour schedule for the
+# jobs that follow. A job with an idle limit of L seconds takes about JOB_SECONDS + JOB_IDLE_FACTOR * L
+# on average, with its setup (measured on 74 targets, December 2026).
+FULL_RUN_SECONDS = 3.6 * 3600
+JOB_SECONDS, JOB_IDLE_FACTOR = 420, 1.45
+MIN_IDLE_SECONDS = 300
 # Caps on the steps after fuzzing, so a stuck step cannot run into the job's time limit and lose
 # the run's statistics and coverage. Per target: ``merge_seconds``, ``coverage_seconds``.
 MERGE_SECONDS = 3000
@@ -248,11 +255,23 @@ def _run_bounded(cmd: list[str], env: dict, seconds: float, idle_seconds: float)
         return subprocess.CompletedProcess(cmd, rc, out.read(), err.read())
 
 
+def idle_limit(targets: int, runners: int) -> int:
+    """Seconds without new coverage after which a target stops, for a run of ``targets`` jobs on ``runners``."""
+    per_job = FULL_RUN_SECONDS * runners / max(targets, 1)
+    return round(min(max((per_job - JOB_SECONDS) / JOB_IDLE_FACTOR, MIN_IDLE_SECONDS), PLATEAU_SECONDS))
+
+
+def target_idle_limit(project: Project, target: str, limit: int) -> int:
+    """``limit`` for one target: a ``plateau_seconds`` of twice the default doubles it, 0 means never stop."""
+    return round(int(project.option(target, "plateau_seconds", PLATEAU_SECONDS)) * limit / PLATEAU_SECONDS)
+
+
 class _Shared:
     """State the workers of one campaign share: when coverage last grew, and the stop request."""
 
     def __init__(self) -> None:
         self.last_new = time.time()
+        self.loaded: set[int] = set()  # workers that have run the corpus and started to fuzz
         self.stop = threading.Event()
         self.procs: set = set()
         self.lock = threading.Lock()
@@ -294,8 +313,10 @@ def _fuzz_once(project, target, corpus, seeds, findings, seconds, log, workers=1
         for line in proc.stdout:
             fh.write(line)
             kind = line.split("\t", 2)[1].split(" ", 1)[0] if line.startswith("#") and "\t" in line else ""
-            if kind == "NEW" and shared is not None:
+            if shared is not None and (kind == "NEW" or (kind == "INITED" and worker not in shared.loaded)):
                 shared.last_new = time.time()
+                if kind == "INITED":
+                    shared.loaded.add(worker)
             if not quiet and kind not in ("NEW", "REDUCE", "RELOAD"):  # keep CI logs readable
                 sys.stdout.write(line)
         rc = proc.wait()
@@ -750,7 +771,9 @@ def run_target(project: Project, target: str, seconds: int, corpus_root: Path, o
             floor = min(MIN_SECONDS, max(30, seconds // 2))
             while not done.wait(5):
                 idle = time.time() - shared.last_new
-                if plateau and time.time() - t0 >= floor and idle >= plateau and not shared.stop.is_set():
+                # Loading the corpus of a slow target can take longer than a short limit.
+                limit = plateau if shared.loaded else max(plateau, PLATEAU_SECONDS)
+                if plateau and time.time() - t0 >= floor and idle >= limit and not shared.stop.is_set():
                     print(f"no new coverage for {int(idle)}s: stopping early (plateau)", flush=True)
                     shared.plateau = True
                     shared.stop.set()
