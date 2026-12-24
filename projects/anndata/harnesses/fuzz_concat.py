@@ -17,6 +17,7 @@ random ways, and concatenates them along either axis with fuzzed ``join``, ``mer
 6. ``concat_on_disk`` of the same inputs written to h5ad or zarr equals the in-memory result.
 """
 
+import inspect
 import os
 import shutil
 import tempfile
@@ -36,6 +37,11 @@ import adgen  # noqa: E402
 
 warnings.filterwarnings("ignore")
 TMP = tempfile.mkdtemp(prefix="anndata-concat-")
+
+
+def axis_value(function, axis: str):
+    """The axis as this version's function takes it: anndata before 0.11, which bisecting runs, only knows 0 and 1."""
+    return axis if "obs" in str(inspect.signature(function)) else ("obs", "var").index(axis)
 
 
 def _fail(what, diffs, why="Combining data sets is the first step of most studies; wrong values propagate into every result."):
@@ -151,7 +157,7 @@ def test_one_input(data: bytes) -> None:
     harness.code(f"out = ad.concat([{', '.join(f'a{i}' for i in range(count))}], axis={axis!r}, " +
                  ", ".join(f"{k}={v!r}".replace("nan", "np.nan") for k, v in kw.items()) + ")")
     with harness.rejects(strict=True) as r:
-        out = ad.concat(adatas, axis=axis, **kw)
+        out = ad.concat(adatas, axis=axis_value(ad.concat, axis), **kw)
     if not r.ok:
         return
     if axis == "obs":
@@ -179,7 +185,7 @@ def test_one_input(data: bytes) -> None:
     if mode == "transpose" and not any(a.raw is not None for a in adatas):
         flipped = "var" if axis == "obs" else "obs"
         with harness.rejects(strict=True) as r2:
-            other = ad.concat([a.T for a in adatas], axis=flipped, **kw).T
+            other = ad.concat([a.T for a in adatas], axis=axis_value(ad.concat, flipped), **kw).T
         if r2.ok:
             harness.code(f"other = ad.concat([a.T for a in [...]], axis={flipped!r}, ...).T")
             diffs = adgen.differences(out, other, check_raw=False, strict_dtypes=False)
@@ -196,7 +202,7 @@ def test_one_input(data: bytes) -> None:
                 paths.append(path)
             out_path = os.path.join(TMP, f"out.{fmt}")
             disk_kw = dict(kw)
-            concat_on_disk(paths, out_path, axis=axis, **disk_kw)
+            concat_on_disk(paths, out_path, axis=axis_value(concat_on_disk, axis), **disk_kw)
         if not r2.ok:
             return
         harness.code(f"concat_on_disk([...{fmt} files...], 'out.{fmt}', axis={axis!r}, ...)",

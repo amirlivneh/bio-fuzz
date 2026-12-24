@@ -48,7 +48,7 @@ os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 
 WHY = ("Chemists read these values as each atom's contribution to the prediction. Values that do not add up to the "
        "prediction, or that belong to another molecule, point them at the wrong atoms.")
-TEST_DATA = Path(chemprop.__file__).resolve().parent.parent / "tests" / "data"
+TEST_DATA = harness.upstream("tests", "data") or Path(chemprop.__file__).resolve().parent.parent / "tests" / "data"
 WORK = Path(tempfile.mkdtemp(prefix="fuzz_explain_"))
 PARSER = construct_parser()
 FEATURIZER = SimpleMoleculeMolGraphFeaturizer()

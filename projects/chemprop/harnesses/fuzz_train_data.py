@@ -56,7 +56,7 @@ os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 
 WHY = ("The split decides which molecules the model learns from and which ones its reported quality is measured on. "
        "A row in the wrong split leaks test data into training or reports quality on the wrong molecules.")
-TEST_DATA = Path(chemprop.__file__).resolve().parent.parent / "tests" / "data"
+TEST_DATA = harness.upstream("tests", "data") or Path(chemprop.__file__).resolve().parent.parent / "tests" / "data"
 WORK = Path(tempfile.mkdtemp(prefix="fuzz_train_data_"))
 PARSER = construct_parser()
 N_ROWS = 24

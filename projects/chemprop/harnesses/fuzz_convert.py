@@ -61,7 +61,7 @@ logging.disable(logging.CRITICAL)
 
 WHY = ("A converted model is used in place of the old one. Different predictions after conversion mean every later "
        "result differs from the validated model, with no error.")
-TEST_DATA = Path(chemprop.__file__).resolve().parent.parent / "tests" / "data"
+TEST_DATA = harness.upstream("tests", "data") or Path(chemprop.__file__).resolve().parent.parent / "tests" / "data"
 WORK = Path(tempfile.mkdtemp(prefix="fuzz_convert_"))
 SMILES = ["CCO", "c1ccccc1O", "CC(=O)N", "C", "O=C=O", "CC(C)Cl", "C1CC1N", "[NH4+]", "CS(=O)C", "C#N", "OCC(F)(F)F",
           "c1ccncc1"]

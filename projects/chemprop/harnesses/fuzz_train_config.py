@@ -43,7 +43,7 @@ warnings.filterwarnings("ignore")
 logging.disable(logging.CRITICAL)
 os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 
-TEST_DATA = Path(chemprop.__file__).resolve().parent.parent / "tests" / "data"
+TEST_DATA = _common.upstream("tests", "data") or Path(chemprop.__file__).resolve().parent.parent / "tests" / "data"
 WORK = Path(tempfile.mkdtemp(prefix="fuzz_train_config_"))
 N_ROWS = 40
 
@@ -196,6 +196,8 @@ DESCRIPTOR_WIDTHS = [1, 5]
 DATA_PATHS = {name: _slice(name, src) for name, (src, *_) in DATASETS.items()}
 N_DATA_ROWS = {name: len(pd.read_csv(path)) for name, path in DATA_PATHS.items()}
 PARSER = construct_parser()
+_TRAIN = next(a.choices["train"] for a in PARSER._actions if isinstance(a.choices, dict) and "train" in a.choices)
+HAS_DATA_SPLITS = "--save-data-splits" in _TRAIN._option_string_actions  # False only in old versions, which bisecting runs
 
 
 def _subset(fdp, items, max_n=None):
@@ -303,7 +305,7 @@ def build_train_argv(fdp, out_dir: Path):
     if n_components > 1 and fdp.ConsumeBool():
         argv += ["--split-key-molecule", str(fdp.ConsumeIntInRange(0, n_components - 1))]
     if fdp.ConsumeBool():
-        argv.append("--save-data-splits")
+        argv += ["--save-data-splits"] * HAS_DATA_SPLITS
 
     return argv, name, task, ensemble, featurization
 

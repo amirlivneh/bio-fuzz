@@ -68,6 +68,10 @@ def test_a_version_that_refuses_the_input_does_not_pass():
     moved = {"absent": [{"name": "demo.g", "why": "does not exist", "defined": ["demo.old"]}]}
     assert judge(CRASH, {"status": "untestable"}, moved, {}).state == UNKNOWN
     assert judge(CRASH, _fails("KeyError in demo/x.py:f: 'a'"), {}, {}).state == DIFFERS
+    python_2 = {"rejected": [{"error": "NameError", "class": "", "message": "name 'basestring' is not defined", "in_harness": False}]}
+    assert judge(CRASH, ok, python_2, {}).state == UNKNOWN  # the version does not run at all
+    option = {"rejected": [{"error": "SystemExit", "class": "", "message": "unrecognized arguments: --new", "in_harness": True}]}
+    assert (judge(CRASH, ok, option, {}).state, judge(CRASH, ok, option, {}).kind) == (REFUSES, "call")
 
 
 def test_a_replay_that_stops_before_the_check_does_not_pass():
@@ -155,6 +159,26 @@ def test_native_code_outside_of_the_package_is_built_and_part_of_the_source(repo
     history = bisect.History(project, tmp_path / "h2", Path(sys.executable))
     assert history.commits(ids["2"])[-2:] == [ids["1"], ids["2"]]
     assert [(history.source(ids[n]) / "demo" / "rust.so").read_text() for n in "12"] == ["1", "2"]
+
+
+def test_a_missing_module_is_installed_and_the_commit_replayed(tmp_path):
+    class Demo:
+        def tree(self, commit):
+            return commit
+
+    j = bisect.Judge.__new__(bisect.Judge)
+    j.history, j.seen, added = Demo(), {}, []
+    j.replay = lambda commit: Answer(FAILS) if added else Answer(UNKNOWN, "ModuleNotFoundError: No module named 'old_dep.x'")
+    j.install = lambda commit, module: not added and not added.append(module)
+    assert j("c1").state == FAILS and added == ["old_dep.x"]
+
+
+def test_only_a_listed_requirement_is_installed():
+    history = bisect.History.__new__(bisect.History)
+    files = {"ls-tree": "setup.py\nrequirements-dev.txt\nREADME.md", "c:setup.py": "install_requires=['old-dep>=1']",
+             "c:requirements-dev.txt": "", "c:README.md": "evil"}
+    history.git = lambda *a, check=True: files[a[0] if a[0] == "ls-tree" else a[1]]
+    assert history.asks_for("c", "old_dep") and not history.asks_for("c", "old") and not history.asks_for("c", "evil")
 
 
 def test_an_unstable_failure_names_no_commit(repo):

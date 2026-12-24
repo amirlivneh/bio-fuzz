@@ -38,6 +38,7 @@ with _common.instrumented_imports("chemprop"):
     )
 
 warnings.filterwarnings("ignore")
+HAS_QUANTILE = isinstance(PointQuantileLoss, type)  # False only where bisecting runs a version without it
 
 
 def _close(a, b, tol=1e-3):
@@ -179,11 +180,12 @@ def check_values(fdp, preds, targets, mask, weights, task_weights, lt_mask, gt_m
         compare(cls.__name__, metric.compute().item(), _ref_loss(unreduced, m, w, task_weights),
                 " (censored targets)")
     alpha = fdp.ConsumeFloatInRange(0.01, 0.99)
-    q = PointQuantileLoss(task_weights=task_weights, alpha=alpha)
-    q.update(*args)
-    d = y - p
-    pinball = np.where(d > 0, alpha * d, (alpha - 1) * d)  # the alpha-quantile pinball loss
-    compare("PointQuantileLoss", q.compute().item(), _ref_loss(pinball, m, w, task_weights), f" (alpha={alpha:.3g})")
+    if HAS_QUANTILE:
+        q = PointQuantileLoss(task_weights=task_weights, alpha=alpha)
+        q.update(*args)
+        d = y - p
+        pinball = np.where(d > 0, alpha * d, (alpha - 1) * d)  # the alpha-quantile pinball loss
+        compare("PointQuantileLoss", q.compute().item(), _ref_loss(pinball, m, w, task_weights), f" (alpha={alpha:.3g})")
 
     # binary MCC with sample weights vs scikit-learn
     b = preds.shape[0]
@@ -306,16 +308,17 @@ def test_one_input(data: bytes) -> None:
     )
 
     alpha = fdp.ConsumeFloatInRange(0.01, 0.99)
-    q = PointQuantileLoss(alpha=alpha)
-    q.update(*args)
-    qv = q.compute().item()
-    _common.check(
-        math.isfinite(qv) and qv >= 0,
-        'PointQuantileLoss is negative, NaN or infinite on finite data',
-        check='quantile loss finite',
-        got=qv,
-        why='This number is what chemprop reports as model quality and uses to pick the best checkpoint.',
-    )
+    if HAS_QUANTILE:
+        q = PointQuantileLoss(alpha=alpha)
+        q.update(*args)
+        qv = q.compute().item()
+        _common.check(
+            math.isfinite(qv) and qv >= 0,
+            'PointQuantileLoss is negative, NaN or infinite on finite data',
+            check='quantile loss finite',
+            got=qv,
+            why='This number is what chemprop reports as model quality and uses to pick the best checkpoint.',
+        )
 
     r2 = R2Score()
     r2.update(preds, targets, mask)

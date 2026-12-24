@@ -23,8 +23,10 @@ old version that merely refuses the input would look like one that gives the rig
 
 from __future__ import annotations
 
+import argparse
 import ast
 import builtins
+import collections.abc
 import functools
 import importlib
 import json
@@ -34,6 +36,7 @@ import runpy
 import sys
 import traceback
 import types
+import warnings
 from pathlib import Path
 
 from . import harness
@@ -229,6 +232,25 @@ def allow_default(qualname: str, parameter: str, namespace: dict) -> bool:
     return bool(replaced)
 
 
+PYTHON_2_NAMES = re.compile(r"name '(basestring|unicode|unichr|long|xrange|reduce|raw_input|file)' is not defined")
+
+
+def root_cause(exc: BaseException) -> BaseException:
+    """The error behind a wrapper such as "applying transform ..."."""
+    while exc.__cause__ is not None:
+        exc = exc.__cause__
+    return exc
+
+
+def record_exit() -> None:
+    """A command line that this version refuses is a refused input, not a crash."""
+    LOG["rejected"].append({"error": "SystemExit", "message": LAST_USAGE_ERROR[0] or "the command stops at once",
+                            "class": "SystemExit", "in_harness": True})
+
+
+LAST_USAGE_ERROR = [""]
+
+
 def with_defaults(test_one_input, limit: int = 12):
     """Repeat the input while leaving out one more unknown parameter helps."""
 
@@ -242,6 +264,9 @@ def with_defaults(test_one_input, limit: int = 12):
                 test_one_input(data)
             except TypeError as e:
                 error = e
+            except SystemExit:
+                record_exit()
+                return
             messages = [str(error)] if error else [r["message"] for r in LOG["rejected"] if r["error"] == "TypeError"]
             new = [m.groups() for text in messages if (m := NO_PARAMETER.search(text)) and m.groups() not in tried]
             if new and len(tried) < limit and allow_default(*new[0], test_one_input.__globals__):
@@ -329,18 +354,50 @@ def patch_harness() -> None:
         swallowed = leave(self, exc_type, exc, tb)
         if swallowed:
             frames = traceback.extract_tb(tb)
-            LOG["rejected"].append({"error": exc_type.__name__, "message": str(exc)[:300],
+            cause = root_cause(exc)
+            LOG["rejected"].append({"error": type(cause).__name__, "message": str(cause)[:300],
                                     "class": harness.message_class(exc),
                                     "in_harness": bool(frames) and harness._is_harness_frame(frames[-1].filename)})
         return swallowed
 
+    usage_error = argparse.ArgumentParser.error
+
+    def recording_usage_error(self, message):
+        LAST_USAGE_ERROR[0] = message
+        return usage_error(self, message)
+
+    argparse.ArgumentParser.error = recording_usage_error
     harness.check = recording_check
     harness.rejects.__exit__ = recording_leave
+
+
+OLD_NUMPY_NAMES = {"float_": "float64", "complex_": "complex128", "unicode_": "str_", "string_": "bytes_", "Inf": "inf", "Infinity": "inf",
+                   "NaN": "nan", "product": "prod", "cumproduct": "cumprod", "in1d": "isin", "row_stack": "vstack", "trapz": "trapezoid"}
+
+
+def restore_old_names() -> None:
+    """Names for the same thing that Python 3.10 and NumPy 2 removed: old commits import them."""
+    for name in collections.abc.__all__:
+        if not hasattr(collections, name):
+            setattr(collections, name, getattr(collections.abc, name))
+    try:
+        import numpy as np
+    except ImportError:
+        return
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for old, new in OLD_NUMPY_NAMES.items():
+            if not hasattr(np, old) and hasattr(np, new):
+                setattr(np, old, getattr(np, new))
+        for old, builtin in (("int", int), ("float", float), ("object", object), ("str", str), ("complex", complex)):
+            if not hasattr(np, old):
+                setattr(np, old, builtin)
 
 
 def main() -> None:
     out, script = sys.argv[1], sys.argv[2]
     sys.argv = sys.argv[2:]
+    restore_old_names()
     patch_imports()
     patch_harness()
 

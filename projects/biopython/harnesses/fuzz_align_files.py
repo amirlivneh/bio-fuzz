@@ -22,7 +22,7 @@ from biofuzz import harness
 with harness.instrumented_imports("Bio"):
     from Bio import Align, AlignIO
 
-NEW = sorted(Align.formats)
+NEW = sorted(getattr(Align, "formats", ()))  # missing in old versions, which bisecting runs
 OLD = sorted(AlignIO._FormatToIterator)
 OLD_WRITERS = sorted(AlignIO._FormatToWriter)
 FORMATS = [("Align", f) for f in NEW] + [("AlignIO", f) for f in OLD]

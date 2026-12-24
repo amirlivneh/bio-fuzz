@@ -35,6 +35,7 @@ jobs:
       matrix: ${{ steps.m.outputs.matrix }}
     steps:
       - uses: actions/checkout@v4
+        with: {ref: main}  # a run that waited must not write answers of an old method
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -64,6 +65,7 @@ jobs:
         include: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
+        with: {ref: main}  # a run that waited must not write answers of an old method
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python || '3.12' }}

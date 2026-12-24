@@ -51,7 +51,7 @@ from pathlib import Path
 from . import issues, readiness, shim
 from .project import Project
 
-METHOD = 2  # raise it to search again for every issue
+METHOD = 3  # raise it to search again for every issue
 FAILS, PASSES, REFUSES, DIFFERS, UNKNOWN = "fails", "passes", "refuses", "differs", "unknown"
 # Never compile these; small pure-Python packages may be built from source, since old ones have no wheel.
 WHEELS = [x for n in ("numpy", "scipy", "pandas", "h5py", "numcodecs", "matplotlib", "scikit-learn", "scikit-image", "scikit-misc",
@@ -121,6 +121,13 @@ class History:
     def tree(self, commit: str) -> str:
         """Identifies the package's source, so commits with equal source are replayed once."""
         return hashlib.sha1(self.git("ls-tree", commit, *self.paths, check=False).encode()).hexdigest()
+
+    def asks_for(self, commit: str, name: str) -> bool:
+        """True when the project lists the package ``name`` as a requirement at this commit."""
+        spelled = re.compile(rf"(?<![\w.-]){re.sub(r'[-_.]+', '[-_.]', name)}(?![\w.-])", re.I)
+        files = [f for f in self.git("ls-tree", "--name-only", commit, check=False).splitlines()
+                 if re.fullmatch(r"setup\.(py|cfg)|pyproject\.toml|.*requirements.*\.txt", f)]
+        return any(spelled.search(self.git("show", f"{commit}:{f}", check=False)) for f in files)
 
     def source(self, commit: str, python: Path | None = None) -> Path | None:
         """A directory to put on PYTHONPATH that holds the package at ``commit``; None if it cannot be built."""
@@ -231,7 +238,8 @@ def same_bug(signature: str, got: str) -> bool:
 
 
 _NO_SUCH_CALL = re.compile(r"unexpected keyword argument|positional arguments? but|missing \d+ required|"
-                           r"has no attribute|cannot import name|No module named")
+                           r"has no attribute|cannot import name|No module named|unrecognized arguments|invalid choice")
+_NO_SUCH_FORMAT = re.compile(r"^(Unknown format '[^']+')")
 
 
 def judge(signature: str, result: dict, log: dict, reference: dict | None) -> Answer:
@@ -254,6 +262,8 @@ def judge(signature: str, result: dict, log: dict, reference: dict | None) -> An
         if got == "hang":
             return Answer(UNKNOWN, "the replay runs out of time")
         message = harness_line(finding)
+        if shim.PYTHON_2_NAMES.search(message):
+            return Answer(UNKNOWN, message)
         if shim.NO_PARAMETER.search(message):
             return Answer(REFUSES, message, "parameter")
         if (" in harnesses/" in got or re.search(r"module '?\S+ has no attribute", message)) and _NO_SUCH_CALL.search(message):
@@ -265,6 +275,10 @@ def judge(signature: str, result: dict, log: dict, reference: dict | None) -> An
         r = new[0]
         if shim.NO_PARAMETER.search(r["message"]):
             return Answer(REFUSES, r["message"], "parameter")
+        if shim.PYTHON_2_NAMES.search(r["message"]):
+            return Answer(UNKNOWN, f"{r['error']}: {r['message']}"[:300])
+        if m := _NO_SUCH_FORMAT.search(r["message"]):
+            return Answer(REFUSES, f"{r['error']}: {m.group(1)}", "call")
         absent = r["in_harness"] and _NO_SUCH_CALL.search(r["message"])
         return Answer(REFUSES, f"{r['error']}: {r['message']}".splitlines()[0][:300], "call" if absent else "rejected")
     # The checks that ran before the failure must have run here too: the harness did not stop early. The
@@ -292,6 +306,7 @@ class Judge:
         key = hashlib.sha1(f"{target}|{signature}|".encode() + data).hexdigest()[:16]
         self.constants = history.root / "constants" / f"{key}.json"  # the lists that the first replay saves
         self.constants.parent.mkdir(exist_ok=True)
+        self.install = None  # installs a module that a commit asks for, see Eras.install
         self.seen: dict[str, Answer] = {}
         self.replays = 0
 
@@ -324,13 +339,18 @@ class Judge:
         if self.reference is None:
             self.reference, self.defaults = log, self.history.defaults(source)
         result = judge(self.signature, result, log, self.reference)
-        result.why = result.why.replace(f"{source}/", "")
+        result.why = re.sub(r" at 0x[0-9a-f]+", "", result.why.replace(f"{source}/", ""))
         return result
 
     def __call__(self, commit: str) -> Answer:
         key = self.history.tree(commit)
         if key not in self.seen:
             self.seen[key] = self.replay(commit)
+            for _ in range(5):  # each replay names one missing module
+                missing = re.search(r"No module named '([\w.]+)'", self.seen[key].why)
+                if not (self.install and self.seen[key].state == UNKNOWN and missing and self.install(commit, missing.group(1))):
+                    break
+                self.seen[key] = self.replay(commit)
         return self.seen[key]
 
 
@@ -711,6 +731,7 @@ class Eras:
         self.deps, self.root, self.log = deps, root.resolve() / "eras", log
         self._lock = threading.Lock()
         self._top: list[str] | None = None
+        self._added: set[tuple[Path, str]] = set()
 
     def _wanted(self) -> list[str]:
         """The project's direct dependencies, and what project.yaml installs next to it."""
@@ -745,6 +766,38 @@ class Eras:
                 self.log(f"environment of {cutoff} (Python {version}): {error or 'ready'}")
         return (python, f"Python {version} and the dependencies of {cutoff}") if (env_dir / "ok").exists() else None
 
+    def install(self, python: Path, cutoff: str, commit: str, module: str) -> bool:
+        """Add a missing module to an environment, if the project asks for it at ``commit``. True when it is new."""
+        name = module.split(".")[0]
+        with self._lock:
+            if (python, name) in self._added:
+                return False
+            if name in self.deps.history.project.packages or not self.deps.history.asks_for(commit, name):
+                return False
+            self._added.add((python, name))
+            res = subprocess.run([sys.executable, "-m", "uv", "pip", "install", "--quiet", "--python", str(python), "--exclude-newer", cutoff,
+                                  *WHEELS, "--default-index", "https://pypi.org/simple", re.sub(r"[-_.]+", "-", name)], capture_output=True, text=True)
+            self.log(f"{python.parent.parent.name}: {name} added" if res.returncode == 0 else f"{name} does not install: {res.stderr[-200:]}")
+            return res.returncode == 0
+
+    def _needed_then(self, cutoff: str, count: int = 4) -> set[str]:
+        """What the project's releases just before and after the date ask for: an old commit can need any of it."""
+        own = self.deps.history.project.name
+        try:
+            with urllib.request.urlopen(f"https://pypi.org/pypi/{own}/json", timeout=30) as res:
+                dates = {v: min(f["upload_time"][:10] for f in fs) for v, fs in json.load(res)["releases"].items() if fs}
+            order = sorted((v for v in dates if re.fullmatch(r"[\d.]+", v)), key=lambda v: dates[v])
+            before = [v for v in order if dates[v] < cutoff]
+            needed: set[str] = set()
+            for v in before[-count:] + order[len(before):len(before) + 1]:
+                with urllib.request.urlopen(f"https://pypi.org/pypi/{own}/{v}/json", timeout=30) as res:
+                    asked = json.load(res)["info"].get("requires_dist") or []
+                needed |= {re.sub(r"[-_.]+", "-", re.match(r"[\w.-]+", r).group(0)).lower() for r in asked if "extra ==" not in r}
+            return needed - {own}
+        except Exception as e:  # noqa: BLE001 - not on PyPI, or no network
+            self.log(f"requirements of old releases: {type(e).__name__}: {e}")
+            return set()
+
     def _build(self, env_dir: Path, python: Path, version: str, cutoff: str) -> str:
         uv = [sys.executable, "-m", "uv"]
         res = subprocess.run([*uv, "venv", "--quiet", "--clear", "--seed", "--python", version, "--python-preference", "managed",
@@ -753,7 +806,7 @@ class Eras:
             return res.stderr[-300:]
         # The project's own release of that time brings what it needed then; only its dependencies are installed.
         own = self.deps.history.project.name
-        names = self.deps.known([*self._wanted(), own], cutoff)
+        names = self.deps.known(sorted({*self._wanted(), *self._needed_then(cutoff), own}), cutoff)
         while True:
             res = compile_pins(python, names, cutoff)
             if res.returncode == 0:
@@ -795,7 +848,7 @@ def search_back(history: History, eras: Eras, judge: Judge, result: Result, roun
             if env is None or env[1] in tried:
                 continue
             tried.add(env[1])
-            better = _older(history, env, judge, result)
+            better = _older(history, eras, env, judge, result)
             if better is not None and better.status == "no-failure":
                 cutoff = env[1].rsplit(" ", 1)[-1]
                 blamed = None if result.setting or better.kind != PASSES else eras.deps.blame(
@@ -813,11 +866,12 @@ def search_back(history: History, eras: Eras, judge: Judge, result: Result, roun
     return environment or result
 
 
-def _older(history: History, env: tuple[Path, str], judge: Judge, result: Result) -> Result | None:
+def _older(history: History, eras: Eras, env: tuple[Path, str], judge: Judge, result: Result) -> Result | None:
     """The search from ``result.commit`` on in another environment, or None if that is no better."""
     python, setting = env
     then = Judge(history, python, judge.target, judge.signature, judge.data, judge.upstream, judge.deadline)
     then.reference, then.defaults = judge.reference, judge.defaults
+    then.install = lambda commit, module: eras.install(python, setting.rsplit(" ", 1)[-1], commit, module)
     older = search(history, then, result.commit)
     judge.replays += then.replays
     if older.status == "no-failure":  # this environment does not show the bug
@@ -853,6 +907,8 @@ def lines_for(project: Project, history: History, r: Result, dev: str) -> list[s
     held = f"Every replay used {env}, and the same input; only the project's source changed."
     out: list[str] = []
     if r.status == "no-failure":
+        if r.kind == UNKNOWN:
+            return [f"- Not searched: the replay on the development branch (`{dev[:10]}`) does not run: {_plain(r.why)}."]
         return [f"- Not searched: the saved input does not fail on the development branch (`{dev[:10]}`)."]
     if r.status == "unstable":
         return ["- **No commit named:** the saved input does not fail every time on the same commit, so a search "
