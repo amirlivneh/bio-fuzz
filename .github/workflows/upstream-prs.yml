@@ -35,8 +35,8 @@ jobs:
       matrix: ${{ steps.m.outputs.matrix }}
       any: ${{ steps.m.outputs.any }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - run: pip install pyyaml
@@ -65,10 +65,10 @@ jobs:
       max-parallel: 3
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python || '3.12' }}  # project.yaml python:
       - name: Install PyTorch (CPU) and bio-fuzz
@@ -97,7 +97,7 @@ jobs:
             --upstream-commit ${{ matrix.commit }}
       - name: Upload results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: pr-${{ matrix.project }}-${{ matrix.pr }}
           path: out/${{ matrix.project }}/*/report.json
@@ -116,12 +116,12 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - run: pip install pyyaml
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         continue-on-error: true
         with:
           name: pr-${{ matrix.project }}-${{ matrix.pr }}

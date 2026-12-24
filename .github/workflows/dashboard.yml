@@ -31,20 +31,20 @@ jobs:
       group: dashboard
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - run: pip install pyyaml
       - name: Download this run's fuzzing results (none when run by hand)
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         continue-on-error: true
         with:
           pattern: fuzz-*
           path: artifacts
       - name: Restore the previous site
         id: restore
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: site
           key: dashboard-site-${{ github.run_id }}-${{ github.run_attempt }}
@@ -85,7 +85,7 @@ jobs:
           python dashboard/build.py --artifacts artifacts --site site --repo "${{ github.repository }}"
           cat dashboard-summary.md >> "$GITHUB_STEP_SUMMARY"
       - name: Save the site for the next run
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: site
           key: dashboard-site-${{ github.run_id }}-${{ github.run_attempt }}
@@ -98,13 +98,13 @@ jobs:
             --jq '.actions_caches[] | select(.key != "'"$keep"'") | .id' |
             while read -r id; do gh api -X DELETE "repos/${{ github.repository }}/actions/caches/$id" || true; done
       - name: Keep the history as an artifact too
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dashboard-history
           path: site/history.json
           retention-days: 90
           overwrite: true
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: site
 
@@ -122,6 +122,6 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
       - run: |
           echo "Dashboard: ${{ steps.deployment.outputs.page_url }}" >> "$GITHUB_STEP_SUMMARY"

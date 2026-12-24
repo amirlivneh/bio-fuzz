@@ -58,8 +58,8 @@ jobs:
       matrix: ${{ steps.m.outputs.matrix }}
       projects: ${{ steps.m.outputs.projects }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - run: pip install -e .
@@ -91,9 +91,9 @@ jobs:
       FILE_ISSUES: ${{ github.event_name == 'schedule' || inputs.file_issues }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python || '3.12' }}  # project.yaml python:
 
@@ -109,7 +109,7 @@ jobs:
             | jq -r '.install[]' | while read -r cmd; do echo "+ $cmd"; bash -ec "$cmd"; done
 
       - name: Restore corpus
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: corpus/${{ matrix.project }}/${{ matrix.target }}
           key: ${{ env.CACHE_PREFIX }}${{ github.run_id }}-${{ github.run_attempt }}
@@ -151,7 +151,7 @@ jobs:
 
       - name: Save corpus
         if: always() && hashFiles(format('corpus/{0}/{1}/*', matrix.project, matrix.target)) != ''
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: corpus/${{ matrix.project }}/${{ matrix.target }}
           key: ${{ env.CACHE_PREFIX }}${{ github.run_id }}-${{ github.run_attempt }}
@@ -176,7 +176,7 @@ jobs:
 
       - name: Upload results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: fuzz-${{ matrix.project }}-${{ matrix.target }}
           path: out/${{ matrix.project }}/${{ matrix.target }}
@@ -209,8 +209,8 @@ jobs:
       FILE_ISSUES: ${{ github.event_name == 'schedule' || inputs.file_issues }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python || '3.12' }}
       - name: Install PyTorch (CPU) and bio-fuzz
@@ -219,7 +219,7 @@ jobs:
           python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
           python -m pip install -e .
       - name: Download this run's corpora
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         continue-on-error: true
         with:
           pattern: fuzz-${{ matrix.project }}-*
@@ -242,7 +242,7 @@ jobs:
             --repo "${{ github.repository }}" --run-url "$RUN_URL"
       - name: Upload the comparison
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: readiness-${{ matrix.project }}
           path: out/${{ matrix.project }}/regression
