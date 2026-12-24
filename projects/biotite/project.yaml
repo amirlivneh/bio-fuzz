@@ -11,6 +11,11 @@ install:
   - git -C upstream/biotite checkout --quiet FETCH_HEAD
   - pip install ./upstream/biotite
   - pip install biopython scipy rdkit  # the independent references that the checks compare with
+  # plots draws with Matplotlib (plasmid maps and RNA drawings need NetworkX). interfaces hands structures to MolViewSpec, OpenMM and PyMOL,
+  # and reads them back with those packages. databases answers the requests of the `requests` package inside the harness.
+  - pip install matplotlib networkx requests molviewspec jsonschema openmm pymol-open-source-whl
+  # PyMOL needs the OpenGL library of the system, also without a window.
+  - 'python -c "import pymol" 2>/dev/null || sudo apt-get install --yes --quiet libgl1'
   # A build from source has no copy of the Chemical Component Dictionary, which only the released wheels
   # hold. Every version of Biotite under test reads this one copy, see btgen.py.
   - 'pip download --quiet --no-deps --only-binary=biotite --dest upstream/biotite-wheel biotite==2.0.0'

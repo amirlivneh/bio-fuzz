@@ -38,6 +38,17 @@ def use_ccd() -> None:
         info.set_ccd_path(path)
 
 
+def mode_seeds(modes: int, each: int = 8, size: int = 400) -> list[bytes]:
+    """Starting inputs for a harness whose first draw picks one of ``modes`` modes.
+
+    ``Params`` reads integers from the end of the input, and an input that runs out of bytes gives the
+    lowest value of every later draw. Without long inputs to start from, the fuzzer spends a short run
+    on inputs of a few bytes, which decode to the smallest case of the first mode.
+    """
+    rng = np.random.default_rng(0)
+    return [rng.integers(0, 256, size // (1 + k % 3), dtype=np.uint8).tobytes() + bytes([mode]) for mode in range(modes) for k in range(each)]
+
+
 def letters(p, alphabet: str, lo: int, hi: int) -> str:
     n = p.int(lo, hi)
     style = p.int(0, 3)
