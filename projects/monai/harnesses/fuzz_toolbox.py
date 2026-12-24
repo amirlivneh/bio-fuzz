@@ -1,0 +1,418 @@
+#!/usr/bin/env python3
+"""Fuzz MONAI helpers that no other target runs: slides at a requested pixel size, the pictures of
+transforms for the documentation, and geometry helpers.
+
+The last byte of the input picks the mode:
+
+1. ``mpp``: a small pyramid TIFF with a known pixel size per level (microns per pixel, "mpp").
+   ``get_wsi_at_mpp`` must return the stored level when the requested pixel size is the size of a level,
+   and an image of the matching size otherwise; a slide of one color keeps its color. ``get_data(mpp=...)``
+   must read the closest level and refuse a pixel size that no level has.
+2. ``docs``: ``create_transform_im`` (it draws an image before and after a transform) with several
+   transforms: a readable PNG appears; ``get_images`` returns the middle slices; ``update_docstring`` adds
+   the image lines once and only once.
+3. ``distance``: ``distance_transform_edt`` against SciPy per channel, with pixel spacing, index output,
+   output arrays that the caller provides, and the documented refusals.
+4. ``geometry``: ``resize_center`` against a direct model, ``get_marching_cubes_surface`` on a ball,
+   ``map_and_generate_sampling_centers`` (every crop must fit in the image), ``attach_hook`` and
+   ``check_applied_operations``.
+"""
+
+import os
+import shutil
+import tempfile
+import warnings
+
+from biofuzz import harness
+import numpy as np
+
+with harness.instrumented_imports("monai"):
+    import matplotlib
+
+    matplotlib.use("Agg")
+    from PIL import Image
+    from scipy import ndimage
+    import tifffile
+    import torch
+
+    from monai.data import MetaTensor, WSIReader
+    from monai.transforms import (
+        Flip,
+        Flipd,
+        RandFlip,
+        RandGaussianNoise,
+        RandRotate90d,
+        RandSpatialCropSamples,
+        Rotate90,
+        ScaleIntensity,
+        SpatialPad,
+        ThresholdIntensityd,
+    )
+    from monai.transforms import utils_create_transform_ims as doc_images
+    from monai.transforms.utils import (
+        attach_hook,
+        check_applied_operations,
+        distance_transform_edt,
+        get_marching_cubes_surface,
+        map_and_generate_sampling_centers,
+        resize_center,
+    )
+    from monai.utils.enums import TraceKeys
+
+warnings.filterwarnings("ignore")
+torch.set_num_threads(1)
+MODES = ["mpp", "docs", "distance", "geometry"]
+TMP = tempfile.mkdtemp(prefix="biofuzz-toolbox-")
+
+
+def check(cond, summary, name, expected=None, got=None, why=None):
+    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=why)
+
+
+def mode_mpp(p):
+    why = "Pathology models are trained at one pixel size. A slide that is read at another size, or with other content, gives wrong predictions."
+    height, width = p.pick([48, 64, 96]), p.pick([48, 80, 96])
+    levels = p.int(1, 3)
+    base_mpp = p.pick([0.25, 0.5, 1.0])
+    flat = p.int(0, 3) == 0
+    rng = np.random.default_rng(p.int(0, 255))
+    if flat:
+        base = np.broadcast_to(rng.integers(0, 256, 3, dtype=np.uint8), (height, width, 3)).copy()
+    else:
+        rows, columns = np.mgrid[0:height, 0:width]
+        base = np.stack([(rows * 255 // height), (columns * 255 // width), ((rows + columns) * 255 // (height + width))], -1).astype(np.uint8)
+    pyramid = [base[:: 2**i, :: 2**i] for i in range(levels)]
+    path = os.path.join(TMP, "slide.tif")
+    with tifffile.TiffWriter(path) as tif:
+        for i, level in enumerate(pyramid):
+            size = base_mpp * 2**i
+            tif.write(np.ascontiguousarray(level), tile=(16, 16), photometric="rgb", subfiletype=1 if i else 0, resolution=(1e4 / size, 1e4 / size), resolutionunit="CENTIMETER")
+    at_level = p.int(0, levels - 1)
+    factor = p.pick([1.0, 1.0, 1.5, 3.0, 0.5, 1.03, 1.2, 6.0])
+    wanted = base_mpp * 2**at_level * factor
+    case = p.pick(["whole", "whole", "get_data", "refused"])
+    harness.feature("mpp", f"{case} x{factor}")
+    harness.note("slide", dict(height=height, width=width, levels=levels, mpp_of_level_0=base_mpp, one_color=flat))
+    harness.note("request", dict(mpp=wanted, case=case))
+    reader = WSIReader(backend="tifffile")
+    wsi = reader.read(path)
+    try:
+        if case == "refused":
+            with harness.rejects(ValueError) as r:
+                reader.get_data(wsi, mpp=base_mpp * 2**levels * 4)
+            check(not r.ok, "get_data accepts a pixel size that no level of the slide has", "mpp: unknown pixel size is refused", "ValueError", "an image", why)
+            with harness.rejects(ValueError) as r:
+                reader.get_data(wsi, mpp=base_mpp, level=0)
+            check(not r.ok, "get_data accepts a level together with a pixel size", "mpp: level and mpp together are refused", "ValueError", "an image", why)
+            return
+        if case == "get_data":
+            with harness.rejects(strict=True) as r:
+                data, meta = reader.get_data(wsi, mpp=base_mpp * 2**at_level)
+            if r.ok:
+                want = np.moveaxis(pyramid[at_level], -1, 0)
+                check(data.shape == want.shape and np.array_equal(np.asarray(data), want), "get_data with the pixel size of a level returns other pixels than that level",
+                      "mpp: get_data reads the level of the pixel size", want.shape, tuple(data.shape), why)
+            return
+        with harness.rejects(strict=True) as r:
+            image = reader.get_wsi_at_mpp(wsi, wanted)
+        if not r.ok:
+            return
+        image = np.asarray(image)
+        pixels = np.moveaxis(image, 0, -1)  # the reader puts the color channels first
+        want_shape = (int(np.round(height * base_mpp / wanted)), int(np.round(width * base_mpp / wanted)))
+        if factor == 1.0:
+            check(pixels.shape == pyramid[at_level].shape and np.array_equal(pixels, pyramid[at_level]), "get_wsi_at_mpp with the pixel size of a level returns other pixels than that level",
+                  "mpp: the pixel size of a level gives that level", pyramid[at_level].shape, pixels.shape, why)
+            return
+        if factor == 1.03:  # inside the default tolerance of 5%: the level is returned as it is
+            check(pixels.shape == pyramid[at_level].shape, "get_wsi_at_mpp resizes a level whose pixel size is within the tolerance", "mpp: tolerance", pyramid[at_level].shape, pixels.shape, why)
+            return
+        check(all(abs(a - b) <= 1 for a, b in zip(pixels.shape[:2], want_shape)), "get_wsi_at_mpp returns an image whose size does not match the requested pixel size",
+              "mpp: image size follows the pixel size", want_shape, pixels.shape[:2], why)
+        if flat:
+            check(np.array_equal(pixels, np.broadcast_to(base[0, 0], pixels.shape)), "A slide of one color changes its color when it is read at another pixel size", "mpp: one color stays",
+                  base[0, 0].tolist(), pixels.reshape(-1, 3)[0].tolist(), why)
+        else:
+            check(np.abs(pixels.reshape(-1, 3).mean(0) - base.reshape(-1, 3).mean(0)).max() < 12, "The mean color of a smooth slide changes when it is read at another pixel size",
+                  "mpp: mean color stays", base.reshape(-1, 3).mean(0).round(1).tolist(), pixels.reshape(-1, 3).mean(0).round(1).tolist(), why)
+    finally:
+        wsi.close()
+
+
+def mode_docs(p):
+    why = "These helpers make the example pictures in MONAI's documentation of transforms."
+    out = os.path.join(TMP, "doc-images")
+    shutil.rmtree(out, ignore_errors=True)
+    os.makedirs(os.path.join(out, "transforms"))
+    os.environ["MONAI_DOC_IMAGES"] = out
+    size = (p.pick([8, 12]), p.pick([8, 10]), p.pick([6, 8]))
+    rng = np.random.default_rng(p.int(0, 255))
+    data = {"image": torch.as_tensor(rng.random((1, *size), dtype=np.float32)), "label": torch.as_tensor((rng.random((1, *size)) > 0.5).astype(np.float32))}
+    keys = ["image", "label"]
+    choices = {
+        "Flip": (Flip, dict(spatial_axis=p.int(0, 1)), {}),
+        "Flipd": (Flipd, dict(keys=keys, spatial_axis=1), {}),
+        "Rotate90": (Rotate90, dict(spatial_axes=(0, 1)), {}),
+        "RandFlip": (RandFlip, dict(prob=1, spatial_axis=0), {}),
+        "RandRotate90d": (RandRotate90d, dict(keys=keys, prob=1), {}),
+        "ScaleIntensity": (ScaleIntensity, dict(minv=0.0, maxv=float(p.int(1, 4))), dict(colorbar=True)),
+        "RandGaussianNoise": (RandGaussianNoise, dict(prob=1, std=0.1), {}),
+        "SpatialPad": (SpatialPad, dict(spatial_size=[s + 4 for s in size], mode="constant"), {}),
+        "ThresholdIntensityd": (ThresholdIntensityd, dict(keys=["image"], threshold=0.5, above=p.bool()), {}),
+        "RandSpatialCropSamples": (RandSpatialCropSamples, dict(roi_size=(4, 4, 4), num_samples=4, random_size=False), {}),
+        "post": (Flip, dict(spatial_axis=0), dict(is_post=True)),
+    }
+    name = p.pick(sorted(choices))
+    transform, arguments, extra = choices[name]
+    ndim = p.pick([3, 3, 2]) if name not in ("SpatialPad", "RandSpatialCropSamples") else 3
+    harness.feature("docs", name)
+    harness.note("call", dict(transform=transform.__name__, arguments=str(arguments), ndim=ndim, size=size, **extra))
+    with harness.rejects(strict=True) as r:
+        doc_images.create_transform_im(transform, arguments, data, ndim=ndim, update_doc=False, seed=p.int(0, 9), **extra)
+    if r.ok:
+        file = os.path.join(out, "transforms", transform.__name__ + ".png")
+        ok = os.path.exists(file)
+        if ok:
+            with Image.open(file) as picture:
+                ok = picture.size[0] > 10 and picture.size[1] > 10
+        check(ok, "create_transform_im does not write a readable picture", "docs: a picture is written", "a PNG file", "no readable file", why)
+    # The middle slices that the picture shows.
+    volume = data["image"]
+    with harness.rejects(strict=True) as r:
+        slices, shape_text = doc_images.get_images(volume.clone())
+    if r.ok:
+        want = [volume[0][size[0] // 2], volume[0][:, size[1] // 2], volume[0][:, :, size[2] // 2]]
+        check(len(slices) == 3 and all(np.array_equal(np.asarray(a), np.asarray(b)) for a, b in zip(slices, want)), "get_images does not return the three middle slices of a volume",
+              "docs: middle slices", None, None, why)
+        check(shape_text == str(volume[0].shape), "get_images describes another size than the volume has", "docs: size text", str(volume[0].shape), shape_text, why)
+    # The pointer to the picture in the documentation file.
+    title = p.pick(["Flip", "RandFlipd", "Rotate90"])
+    present = p.int(0, 4) != 0
+    lines = ["Transforms\n", "==========\n", "\n"] + ([f"`{title}`\n", '"' * (len(title) + 2) + "\n", f".. autoclass:: {title}\n", "    :members:\n"] if present else ["`Other`\n", "x\n", "y\n"])
+    rst = os.path.join(TMP, "transforms.rst")
+    with open(rst, "w") as f:
+        f.writelines(lines)
+    with harness.rejects(RuntimeError) as r:
+        doc_images.update_docstring(rst, title)
+    check(r.ok == present, "update_docstring does not refuse a transform that the documentation does not have, or refuses one that it has", "docs: unknown transform is refused",
+          present, r.ok, why)
+    if r.ok:
+        once = open(rst).readlines()
+        doc_images.update_docstring(rst, title)
+        twice = open(rst).readlines()
+        check(len(once) == len(lines) + 2 and f"{title}.png" in once[5], "update_docstring does not add the image lines after the title of the transform", "docs: image lines are added",
+              len(lines) + 2, len(once), why)
+        check(once == twice, "update_docstring adds the image lines a second time", "docs: image lines are added once", len(once), len(twice), why)
+
+
+def mode_distance(p):
+    why = "Distance maps drive boundary losses and surface metrics. A wrong distance gives a wrong loss or a wrong metric."
+    spatial = [p.int(1, 7) for _ in range(p.pick([2, 2, 3]))]
+    channels = p.int(1, 3)
+    rng = np.random.default_rng(p.int(0, 255))
+    mask = rng.random((channels, *spatial)) < p.pick([0.2, 0.5, 0.9, 1.0, 0.0])
+    sampling = p.pick([None, None, 2.0, "per axis"])
+    if sampling == "per axis":
+        sampling = [float(p.pick([0.5, 1.0, 3.0])) for _ in spatial]
+    as_tensor = p.bool()
+    case = p.pick(["distances", "distances", "indices", "both", "own arrays", "neither", "wrong rank", "wrong dtype"])
+    harness.feature("distance", case)
+    harness.note("call", dict(shape=mask.shape, sampling=sampling, tensor=as_tensor, case=case, mask=mask.astype(int).tolist()))
+    image = torch.as_tensor(mask) if as_tensor else mask
+    want_distance = np.stack([ndimage.distance_transform_edt(m, sampling=sampling) for m in mask])
+    want_index = np.stack([ndimage.distance_transform_edt(m, sampling=sampling, return_distances=False, return_indices=True) for m in mask])
+    if case == "neither":
+        with harness.rejects(RuntimeError) as r:
+            distance_transform_edt(image, return_distances=False, return_indices=False)
+        check(not r.ok, "distance_transform_edt returns without anything to compute", "distance: nothing asked is refused", "RuntimeError", "a result", why)
+        return
+    if case == "wrong rank":
+        with harness.rejects(RuntimeError) as r:
+            distance_transform_edt(image[0, 0] if len(spatial) == 2 else image[None, None])
+        check(not r.ok, "distance_transform_edt accepts an image without a channel axis or with too many axes", "distance: wrong rank is refused", "RuntimeError", "a result", why)
+        return
+    if case == "wrong dtype":
+        with harness.rejects(TypeError) as r:
+            distance_transform_edt(mask, distances=np.zeros(mask.shape, dtype=np.float32))
+        check(not r.ok, "distance_transform_edt accepts an output array of the wrong type", "distance: wrong output type is refused", "TypeError", "a result", why)
+        return
+    with harness.rejects(strict=True) as r:
+        if case == "distances":
+            got = distance_transform_edt(image, sampling=sampling)
+        elif case == "indices":
+            got = distance_transform_edt(image, sampling=sampling, return_distances=False, return_indices=True)
+        elif case == "both":
+            got = distance_transform_edt(image, sampling=sampling, return_indices=True)
+        else:
+            own_distance = np.zeros(mask.shape, dtype=np.float64)
+            own_index = np.zeros((channels, len(spatial), *spatial), dtype=np.int32)
+            got = distance_transform_edt(mask, sampling=sampling, return_indices=True, distances=own_distance, indices=own_index)
+    if not r.ok:
+        return
+    if case == "own arrays":
+        check(got is None, "distance_transform_edt returns a value when the caller provides both output arrays", "distance: own arrays, no return value", None, type(got).__name__, why)
+        check(np.allclose(own_distance, want_distance) and np.array_equal(own_index, want_index), "distance_transform_edt fills the caller's arrays with other values than SciPy gives",
+              "distance: own arrays hold SciPy's values", want_distance.tolist(), own_distance.tolist(), why)
+        return
+    if case in ("distances", "indices"):
+        want = want_distance if case == "distances" else want_index
+        check(isinstance(got, torch.Tensor) == as_tensor, "distance_transform_edt returns another container type than it received", "distance: container type", as_tensor, type(got).__name__, why)
+        got = np.asarray(got)
+        check(got.shape == want.shape and np.allclose(got, want, atol=1e-5), "distance_transform_edt differs from SciPy's result per channel", f"distance: {case} equal SciPy's",
+              want.tolist(), got.tolist(), why)
+        return
+    check(len(got) == 2, "distance_transform_edt with return_indices does not return distances and indices", "distance: two results", 2, len(got), why)
+    check(np.allclose(np.asarray(got[0]), want_distance, atol=1e-5) and np.array_equal(np.asarray(got[1]), want_index), "distance_transform_edt differs from SciPy's result per channel",
+          "distance: both equal SciPy's", want_distance.tolist(), np.asarray(got[0]).tolist(), why)
+
+
+def centered(image, dims, fill):
+    """The centered crop or pad of ``resize_center``, written directly: the middle element stays the middle element."""
+    out = np.full(dims, fill, image.dtype)
+    for index in np.ndindex(*dims):
+        source = tuple(j - d // 2 + s // 2 for j, d, s in zip(index, dims, image.shape))
+        if all(0 <= k < s for k, s in zip(source, image.shape)):
+            out[index] = image[source]
+    return out
+
+
+def mode_geometry(p):
+    part = p.pick(["resize_center", "surface", "centers", "hooks"])
+    harness.feature("geometry", part)
+    rng = np.random.default_rng(p.int(0, 255))
+    if part == "resize_center":
+        shape = [p.int(1, 6) for _ in range(p.int(1, 3))]
+        dims = [p.pick([None, 1, 2, 3, 4, 5, 7]) for _ in shape]
+        image = rng.integers(1, 100, shape).astype(np.float32)
+        fill = float(p.pick([0, -1, 7]))
+        harness.note("resize_center", dict(shape=shape, dims=dims, fill=fill))
+        with harness.rejects(strict=True) as r:
+            got = resize_center(image, *dims, fill_value=fill, inplace=False)
+            view = resize_center(image, *dims, inplace=True)
+        if not r.ok:
+            return
+        final = [d or s for d, s in zip(dims, shape)]
+        want = centered(image, final, fill)
+        check(got.shape == want.shape and np.array_equal(got, want), "resize_center does not keep the middle of the image in the middle of the result", "geometry: resize_center",
+              want.tolist(), got.tolist(), "A centered crop or pad that is off by one shifts the image against its label.")
+        crop = [min(d, s) for d, s in zip(final, shape)]
+        check(list(view.shape) == crop, "resize_center in place returns another size than the part of the image that fits", "geometry: resize_center in place", crop, list(view.shape))
+        return
+    if part == "surface":
+        n = p.pick([8, 10, 12])
+        radius = p.pick([2.0, 3.0, 3.5])
+        spacing = p.pick([None, 1.0, 2.0, (1.0, 2.0, 0.5)])
+        grid = np.mgrid[0:n, 0:n, 0:n] - (n - 1) / 2
+        ball = (np.sqrt((grid**2).sum(0)) <= radius).astype(np.float32)
+        kind = p.pick(["array", "tensor", "meta", "masked", "flat", "wrong mask", "wrong method"])
+        harness.note("surface", dict(size=n, radius=radius, spacing=spacing, kind=kind))
+        why = "The surface mesh gives surface distances and exported shapes."
+        if kind == "flat":
+            with harness.rejects(ValueError) as r:
+                get_marching_cubes_surface(ball[0])
+            check(not r.ok, "get_marching_cubes_surface accepts a 2D image", "geometry: surface needs 3D", "ValueError", "a mesh", why)
+            return
+        if kind == "wrong mask":
+            with harness.rejects(ValueError) as r:
+                get_marching_cubes_surface(ball, mask=np.ones((n, n, n + 1), dtype=bool))
+            check(not r.ok, "get_marching_cubes_surface accepts a mask of another shape", "geometry: surface mask shape", "ValueError", "a mesh", why)
+            return
+        if kind == "wrong method":
+            with harness.rejects(ValueError) as r:
+                get_marching_cubes_surface(ball, method="cubes")
+            check(not r.ok, "get_marching_cubes_surface accepts an unknown method", "geometry: surface method", "ValueError", "a mesh", why)
+            return
+        volume = ball if kind in ("array", "masked") else torch.as_tensor(ball)
+        if kind == "meta":
+            volume = MetaTensor(torch.as_tensor(ball), affine=torch.diag(torch.tensor([2.0, 1.0, 3.0, 1.0])))
+        mask = (grid[0] <= 0) if kind == "masked" else None
+        with harness.rejects(strict=True) as r:
+            vertices, faces, normals, values = get_marching_cubes_surface(volume, spacing=spacing, mask=mask, method=p.pick(["lewiner", "lorensen"]))
+        if not r.ok:
+            return
+        check(isinstance(vertices, torch.Tensor) == (kind in ("tensor", "meta")), "get_marching_cubes_surface returns another container type than it received", "geometry: surface container",
+              kind, type(vertices).__name__, why)
+        scale = np.array([1.0, 1.0, 1.0] if spacing is None else np.broadcast_to(spacing, 3), dtype=float)
+        if kind == "meta" and spacing is None:
+            scale = np.array([2.0, 1.0, 3.0])
+        points = np.asarray(vertices) / scale - (n - 1) / 2
+        distance = np.sqrt((points**2).sum(1))
+        check(len(points) > 0 and distance.min() >= radius - 1.01 and distance.max() <= radius + 1.01, "The surface of a ball is not at the radius of the ball", "geometry: surface of a ball",
+              radius, (float(distance.min()), float(distance.max())), why)
+        faces = np.asarray(faces)
+        check(faces.min() >= 0 and faces.max() < len(points) and len(np.asarray(normals)) == len(points) == len(np.asarray(values)), "The faces of the surface name vertices that do not exist",
+              "geometry: surface faces", len(points), int(faces.max()), why)
+        if kind == "masked":
+            check(points[:, 0].max() <= 0.01, "The surface leaves the mask", "geometry: surface stays in the mask", "x <= 0", float(points[:, 0].max()), why)
+        return
+    if part == "centers":
+        spatial = [p.int(4, 9) for _ in range(p.pick([2, 3]))]
+        classes = p.int(2, 3)
+        label = rng.integers(0, classes, (1, *spatial))
+        size = [p.int(1, s) for s in spatial]
+        count = p.int(1, 5)
+        one_hot = p.bool()
+        as_meta = p.bool()
+        given = np.eye(classes, dtype=np.int64)[label[0]].transpose(-1, *range(len(spatial))) if one_hot else label
+        given = MetaTensor(torch.as_tensor(given)) if as_meta else given
+        ratios = p.pick([None, None, [1] * classes, [0] + [1] * (classes - 1)])
+        harness.note("centers", dict(spatial=spatial, size=size, count=count, classes=classes, one_hot=one_hot, meta=as_meta, ratios=ratios))
+        with harness.rejects(strict=True) as r:
+            centers = map_and_generate_sampling_centers(given, size, count, num_classes=None if one_hot else classes, ratios=ratios, rand_state=np.random.RandomState(p.int(0, 99)),
+                                                        max_samples_per_class=p.pick([None, 3]))
+        if not r.ok:
+            return
+        check(len(centers) == count, "map_and_generate_sampling_centers returns another number of centers than requested", "geometry: number of centers", count, len(centers))
+        fits = all(0 <= int(c) - k // 2 and int(c) - k // 2 + k <= s for center in centers for c, k, s in zip(center, size, spatial))
+        check(fits, "A crop around a sampling center does not fit in the image", "geometry: crops fit", dict(spatial=spatial, size=size), [[int(c) for c in center] for center in centers],
+              "A crop that leaves the image fails, or gives a patch of another size, in training.")
+        return
+    calls = []
+    mode = p.pick(["pre", "post", "other"])
+
+    def function(inst, data):
+        calls.append("function")
+        return data + [1]
+
+    def hook(inst, data):
+        calls.append("hook")
+        return data + [2]
+
+    if mode == "other":
+        with harness.rejects(ValueError) as r:
+            attach_hook(function, hook, mode="around")
+        check(not r.ok, "attach_hook accepts an unknown mode", "geometry: hook mode", "ValueError", "a function")
+    else:
+        result = attach_hook(function, hook, mode=mode)(None, [])
+        want = (["hook", "function"], [2, 1]) if mode == "pre" else (["function", "hook"], [1, 2])
+        check((calls, result) == want, "attach_hook runs the hook on the wrong side of the function", "geometry: hook order", want, (calls, result))
+    reasons = [p.pick([None, "moved", ["a", "b"], "absent"]) for _ in range(p.int(0, 4))]
+    entries = [({TraceKeys.STATUSES: {"pending_during_apply": reason}} if reason != "absent" else {"class": "Flip"}) for reason in reasons]
+    nested = [entries[:1], entries[1:]] if p.bool() else entries
+    want = []
+    for reason in reasons:
+        want += [] if reason == "absent" else ["nothing"] if reason is None else reason if isinstance(reason, list) else [reason]
+    harness.note("statuses", dict(reasons=reasons, nested=nested is not entries))
+    got = check_applied_operations(nested, "pending_during_apply", "nothing")
+    check(got == want, "check_applied_operations does not list the recorded reasons in order", "geometry: recorded reasons", want, got)
+
+
+RUN = {"mpp": mode_mpp, "docs": mode_docs, "distance": mode_distance, "geometry": mode_geometry}
+
+
+def test_one_input(data: bytes) -> None:
+    p = harness.Params(data)
+    mode = p.pick(MODES)
+    harness.note("mode", mode)
+    harness.feature("mode", mode)
+    RUN[mode](p)
+
+
+def seeds():
+    """Per mode, inputs of several lengths: the last byte picks the mode."""
+    fills = [bytes(48)] + [bytes((23 * j + 37 * k + j * k) % 256 for j in range(40 + 8 * (k % 4))) for k in range(16)]
+    return [fill + bytes([m]) for m in range(len(MODES)) for fill in fills]
+
+
+if __name__ == "__main__":
+    harness.run(test_one_input, about=__doc__, seeds=seeds)

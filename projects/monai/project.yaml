@@ -38,4 +38,5 @@ targets:
   prompts: {timeout: 60}  # builds small VISTA3D and SwinUNETR networks
   federated: {timeout: 60}
   parts: {timeout: 60}
+  toolbox: {timeout: 60}  # the first picture loads Matplotlib fonts
 known_issues: []
