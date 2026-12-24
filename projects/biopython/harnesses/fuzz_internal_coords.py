@@ -407,7 +407,10 @@ def test_one_input(data: bytes) -> None:
 
 
 def seeds():
-    return [bytes([j * 31 % 256] * (8 + 6 * j)) + bytes([j % 9, i]) for i in range(3) for j in range(18)]
+    short = [bytes([j * 31 % 256] * (8 + 6 * j)) + bytes([j % 9]) for j in range(18)]
+    # Long inputs with mixed bytes: every option of a mode gets a seed, not only its default.
+    mixed = [bytes((j * 53 + k * (2 * j + 7) + (k * k) % 11) % 256 for k in range(60 + 30 * j)) + bytes([j % 9]) for j in range(9)]
+    return [fill + bytes([i]) for i in range(3) for fill in short + mixed]
 
 
 if __name__ == "__main__":
