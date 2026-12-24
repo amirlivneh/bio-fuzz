@@ -38,7 +38,7 @@ V2_KEYS = {"X_pca": "pca", "PCs": "pca", "X_umap": "umap", "X_tsne": "tsne", "X_
 
 def key(name):
     """Where a result is stored: the 2.0 preview preset uses shorter keys (``obsm['pca']``)."""
-    if sc.settings.preset.value == "scanpy-v1":
+    if scgen.preset() == "scanpy-v1":
         return name
     if name.startswith("X_draw_graph_"):
         return "graph_" + name.removeprefix("X_draw_graph_")
@@ -233,12 +233,12 @@ def test_one_input(data: bytes) -> None:
     harness.code(*lines, "adata.X = adata.X.log1p() if sp.issparse(adata.X) else np.log1p(adata.X)", f"sc.settings.preset = {preset!r}",
                  imports=scgen.IMPORTS)
     harness.note("data", f"{adata.n_obs} cells x {adata.n_vars} genes, {type(adata.X).__name__}")
-    old = sc.settings.preset
-    sc.settings.preset = preset
+    old = scgen.preset()
+    scgen.use_preset(preset)
     try:
         fn(p, adata) if fn is pca else fn(p, adata, preset)
     finally:
-        sc.settings.preset = old
+        scgen.use_preset(old)
 
 
 if __name__ == "__main__":

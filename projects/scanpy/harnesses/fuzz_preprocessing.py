@@ -197,7 +197,7 @@ def qc(p, adata, X):
     top = tuple(t for t in top if t <= adata.n_vars)
     qc_mask = np.array([p.bool() for _ in range(adata.n_vars)])
     adata.var["mt"] = qc_mask
-    qc_key = "mt" if sc.settings.preset.value == "scanpy-v1" else "var.mt"
+    qc_key = "mt" if scgen.preset() == "scanpy-v1" else "var.mt"
     log1p = harness.setting("log1p", p.bool(), True)
     harness.code(f"adata.var['mt'] = {qc_mask.tolist()!r}", f"obs, var = sc.pp.calculate_qc_metrics(adata, qc_vars=[{qc_key!r}], percent_top={top!r}, log1p={log1p}, inplace=False)")
     with harness.rejects(strict=True) as r:
@@ -302,7 +302,7 @@ def sampling(p, adata, X):
 def regress(p, adata, X):
     cov = np.array([p.float(-10, 10) for _ in range(adata.n_obs)])
     adata.obs["cov"] = cov
-    key = "cov" if sc.settings.preset.value == "scanpy-v1" else "obs.cov"
+    key = "cov" if scgen.preset() == "scanpy-v1" else "obs.cov"
     harness.code(f"adata.obs['cov'] = {cov.tolist()!r}", f"b = sc.pp.regress_out(adata, {key!r}, copy=True)")
     with harness.rejects(strict=True) as r:
         out = sc.pp.regress_out(adata, key, copy=True)
@@ -333,12 +333,12 @@ def test_one_input(data: bytes) -> None:
     harness.code(f"sc.settings.preset = {preset!r}")
     harness.note("data", f"{adata.n_obs} cells x {adata.n_vars} genes, {type(adata.X).__name__} {scgen.dense(adata.X).dtype}")
     X = scgen.dense(adata.X).copy()
-    old = sc.settings.preset
-    sc.settings.preset = preset
+    old = scgen.preset()
+    scgen.use_preset(preset)
     try:
         fn(p, adata, X)
     finally:
-        sc.settings.preset = old
+        scgen.use_preset(old)
 
 
 if __name__ == "__main__":

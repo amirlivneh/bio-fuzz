@@ -1,0 +1,86 @@
+# Find the upstream commit that introduced each open issue's bug, and write it into the issue.
+#
+# Older upstream commits replay the issue's saved input with the same Python and dependencies, until one
+# commit fails and the one before it passes (biofuzz/bisect.py, docs/how-it-works.md). An issue that has
+# an answer is skipped, so a run continues where the last one stopped.
+#
+# Called by continuous-fuzzing after every run. Run it by hand (Actions -> bisect -> Run workflow) to
+# search now; more shards search a large backlog faster.
+
+name: bisect
+
+on:
+  workflow_call:
+    inputs:
+      projects:
+        description: JSON list of {project, commit, python}
+        type: string
+        default: ""
+  workflow_dispatch:
+    inputs:
+      shards:
+        description: Jobs per project
+        default: "1"
+      project:
+        description: Only this project (empty = all)
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e .
+      - id: m
+        env:
+          PROJECTS: ${{ inputs.projects }}
+          PROJECT: ${{ inputs.project }}
+          SHARDS: ${{ inputs.shards || '1' }}
+        run: |
+          if [ -z "$PROJECTS" ]; then
+            PROJECTS=$(biofuzz matrix --resolve ${PROJECT:+--project "$PROJECT"} | jq -c '[.include[] | {project, commit, python}] | unique')
+          fi
+          echo "matrix=$(echo "$PROJECTS" | jq -c --argjson n "$SHARDS" '[.[] as $p | range(1; $n + 1) | $p + {shard: "\(.)/\($n)"}]')" >> "$GITHUB_OUTPUT"
+
+  search:
+    name: bisect ${{ matrix.project }} ${{ matrix.shard }}
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      issues: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python || '3.12' }}
+      - name: Make room for the environments of older versions
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+      - name: Install PyTorch (CPU) and bio-fuzz
+        run: |
+          python -m pip install --upgrade pip uv
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -e .
+      - name: Install ${{ matrix.project }} at ${{ matrix.commit }}
+        run: |
+          biofuzz show projects/${{ matrix.project }} --commit ${{ matrix.commit }} \
+            | jq -r '.install[]' | while read -r cmd; do echo "+ $cmd"; bash -ec "$cmd"; done
+      - name: Find the commit that introduced each bug
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          biofuzz bisect projects/${{ matrix.project }} --repo "${{ github.repository }}" \
+            --upstream-commit ${{ matrix.commit }} --shard ${{ matrix.shard }} --seconds 7200

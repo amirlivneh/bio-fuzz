@@ -18,6 +18,7 @@ anndata refuses to write with a message is skipped; anything else that differs a
 trip is a finding: a researcher's saved data changed on disk.
 """
 
+import contextlib
 import os
 import shutil
 import tempfile
@@ -58,12 +59,14 @@ def _settings(p):
 
 
 def _compat(p):
-    return p.pick([None, ad.WriteCompat.V0_13, ad.WriteCompat.V0_14, ad.WriteFeatures(0), ad.WriteFeatures.ACCESSOR,
-                   ad.WriteFeatures.INDEXED_KEYS])
+    # Built after the draw: versions without these classes can still run the inputs that do not use them.
+    pick = p.pick([lambda: None, lambda: ad.WriteCompat.V0_13, lambda: ad.WriteCompat.V0_14, lambda: ad.WriteFeatures(0),
+                   lambda: ad.WriteFeatures.ACCESSOR, lambda: ad.WriteFeatures.INDEXED_KEYS])
+    return pick()
 
 
 def _src(v):
-    if isinstance(v, (ad.WriteCompat, ad.WriteFeatures)):
+    if type(v).__name__ in ("WriteCompat", "WriteFeatures"):
         return f"ad.{type(v).__name__}({v.value!r})"
     return repr(v)
 
@@ -215,7 +218,7 @@ def test_one_input(data: bytes) -> None:
     if settings:
         harness.note("anndata.settings", settings)
         harness.code(f"ad.settings.override(**{settings!r}).__enter__()")
-    with ad.settings.override(**settings):
+    with ad.settings.override(**settings) if settings else contextlib.nullcontext():
         mode(p, adata, path)
 
 

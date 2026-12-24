@@ -14,6 +14,25 @@ import scipy.sparse as sp
 
 IMPORTS = ["import numpy as np", "import pandas as pd", "import scipy.sparse as sp", "import anndata as ad", "import scanpy as sc"]
 
+
+
+def preset() -> str:
+    """The settings preset in use. Versions before 1.13 have no presets and behave as "scanpy-v1"."""
+    import scanpy as sc
+
+    return sc.settings.preset.value if hasattr(sc.settings, "preset") else "scanpy-v1"
+
+
+def use_preset(name: str) -> None:
+    """Set the preset. Without presets, "scanpy-v1" needs nothing and any other one is an error."""
+    import scanpy as sc
+
+    if name != preset() or hasattr(sc.settings, "preset"):
+        if not hasattr(sc.settings, "preset"):
+            raise AttributeError("type object 'settings' has no attribute 'preset'")
+        sc.settings.preset = name
+
+
 BUILDER = '''def make_counts(seed, n, m, dist, density, edits, storage, dtype):
     rng = np.random.default_rng(seed)
     if dist == "poisson":

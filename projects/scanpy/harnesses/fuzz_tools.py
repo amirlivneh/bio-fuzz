@@ -44,7 +44,7 @@ def close(a, b, rtol=1e-4, atol=1e-6):
 
 
 def v1():
-    return sc.settings.preset.value == "scanpy-v1"
+    return scgen.preset() == "scanpy-v1"
 
 
 def aggregate(p, adata):
@@ -299,12 +299,12 @@ def test_one_input(data: bytes) -> None:
         lines += ["adata.X = adata.X.log1p() if sp.issparse(adata.X) else np.log1p(adata.X)", "adata.uns['log1p'] = {'base': None}"]
     harness.code(*lines, f"sc.settings.preset = {preset!r}", imports=scgen.IMPORTS)
     harness.note("data", f"{adata.n_obs} cells x {adata.n_vars} genes, {type(adata.X).__name__}, groups {adata.obs['group'].value_counts().to_dict()}")
-    old = sc.settings.preset
-    sc.settings.preset = preset
+    old = scgen.preset()
+    scgen.use_preset(preset)
     try:
         fn(p, adata)
     finally:
-        sc.settings.preset = old
+        scgen.use_preset(old)
 
 
 if __name__ == "__main__":

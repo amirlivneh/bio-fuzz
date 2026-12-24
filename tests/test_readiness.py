@@ -89,3 +89,17 @@ def test_behavior_change_issue_counts_as_passing_once_the_versions_agree(monkeyp
 def test_behavior_change_issue_is_left_alone_when_the_release_is_not_deterministic(monkeypatch):
     _, calls = _behavior_issue(monkeypatch, [2.0], again_values=[5.0])
     assert all(method == "GET" for method, _, _ in calls)
+
+
+def test_a_replay_stopped_by_the_time_limit_is_a_hang_and_a_patient_one_waits_longer(tmp_path):
+    import sys
+    from pathlib import Path
+
+    from biofuzz.project import Project
+
+    (tmp_path / "harnesses").mkdir()
+    (tmp_path / "harnesses" / "fuzz_slow.py").write_text(
+        "import time\nfrom biofuzz import harness\n\ndef test_one_input(data):\n    time.sleep(2)\n\nharness.run(test_one_input)\n")
+    project = Project(name="demo", path=tmp_path, packages=["demo"], target_options={"slow": {"timeout": 1}})
+    assert readiness.replay(Path(sys.executable), project, "slow", b"x")["finding"]["signature"] == "hang"
+    assert readiness.replay(Path(sys.executable), project, "slow", b"x", patient=True) == {"status": "passes"}

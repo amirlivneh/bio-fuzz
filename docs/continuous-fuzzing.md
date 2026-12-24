@@ -9,6 +9,10 @@ the latest commit of its default branch, restores the target's corpus from the *
 saves the corpus under a new cache key and prunes older ones. A manual run can pick a project and
 the fuzzing time.
 
+The `bisect` job ([bisect.yml](../.github/workflows/bisect.yml)) then looks for the upstream commit that
+introduced each open issue's bug, for up to 2 hours per project. It skips issues that have an answer. Run
+the `bisect` workflow by hand to search now, with more shards for a large backlog.
+
 The `dashboard` job ([dashboard.yml](../.github/workflows/dashboard.yml)) then appends the run to
 `history.json` and rebuilds the [dashboard](https://amirlivneh.github.io/bio-fuzz/), including
 line-by-line coverage reports per target, and deploys it with GitHub Pages (Settings → Pages →

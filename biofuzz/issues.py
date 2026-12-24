@@ -52,6 +52,7 @@ EVIDENCE_LABELS = {
 }
 _PRIO_RE = re.compile(r"<!-- biofuzz-priority: (\w+) -->")
 _READY_RE = re.compile(r"<!-- biofuzz-readiness:start -->.*?<!-- biofuzz-readiness:end -->", re.DOTALL)
+_BISECT_RE = re.compile(r"<!-- biofuzz-bisect:start (\w*) -->.*?<!-- biofuzz-bisect:end -->", re.DOTALL)
 _ORDER = ["low", "mid", "high"]
 BEHAVIOR_CHANGE = "behavior change: "  # how the signature of such a finding starts
 CLOSE_AFTER_PASSES = 3  # passing runs in a row before an issue is closed as fixed
@@ -466,6 +467,9 @@ def file_issues(report: dict, api: Api, run_url: str = "", dry_run: bool = False
             fs = _FIRST_SEEN_RE.search(old)
             new_body = body(report, f, run_url, first_seen=fs.group(1) if fs else "", hits=hits,
                             readiness=ready.group(0) if ready else "")
+            introduced = _BISECT_RE.search(old)  # still true; a reopened issue below is searched again
+            if introduced:
+                new_body = new_body.replace("\n### Reproduce", "\n" + introduced.group(0) + "\n\n### Reproduce", 1)
             if not dry_run:  # the title follows the layout (readable summaries, "rejects the input")
                 api("PATCH", f"issues/{num}", {"title": title(project, f)})
         else:
@@ -616,6 +620,32 @@ def token_from_env() -> str:
     return os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or ""
 
 
+def bisect_block(lines: list[str], fingerprint: str) -> str:
+    """The *Introduced by* section. ``fingerprint`` says which input and method it is about, see :mod:`biofuzz.bisect`."""
+    return "\n".join([f"<!-- biofuzz-bisect:start {fingerprint} -->", "### Introduced by", "", *lines, "",
+                      "<!-- biofuzz-bisect:end -->"])
+
+
+def bisect_fingerprint(issue: dict) -> str:
+    m = _BISECT_RE.search(issue.get("body") or "")
+    return m.group(1) if m else ""
+
+
+def update_bisect(api: Api, issue: dict, block: str, dry_run: bool = False, log=print) -> None:
+    """Write the *Introduced by* section. The issue is read again first, because a search takes long."""
+    num = issue["number"]
+    old = (issue if dry_run else api("GET", f"issues/{num}", None) or issue).get("body") or ""
+    if _BISECT_RE.search(old):
+        new = _BISECT_RE.sub(lambda _: block, old, count=1)
+    else:
+        new = old.replace("\n### Reproduce", "\n" + block + "\n\n### Reproduce", 1)
+    if new != old:
+        log(f"#{num}: \"Introduced by\" updated")
+        if not dry_run:
+            api("PATCH", f"issues/{num}", {"body": new})
+    issue["body"] = new
+
+
 def update_readiness(api: Api, issue: dict, block: str, add_labels: list[str], drop_labels: list[str],
                      raise_priority: bool, dry_run: bool = False, log=print) -> None:
     """Write the Upstream status block, set the evidence labels, and raise priority on a regression.
@@ -623,7 +653,9 @@ def update_readiness(api: Api, issue: dict, block: str, add_labels: list[str], d
     Priority is raised one step only when the label still equals the one bio-fuzz recorded in the
     body, i.e. nobody changed it by hand.
     """
-    num, old = issue["number"], issue.get("body") or ""
+    num = issue["number"]
+    # The replays took a while: read the issue again, so that nothing written meanwhile is lost.
+    old = (issue if dry_run else api("GET", f"issues/{num}", None) or issue).get("body") or ""
     new = _READY_RE.sub(lambda _: block, old, count=1) if _READY_RE.search(old) else old.replace(
         "\n### Reproduce", "\n" + block + "\n\n### Reproduce", 1)
     labels = {lbl["name"] if isinstance(lbl, dict) else lbl for lbl in issue.get("labels", [])}

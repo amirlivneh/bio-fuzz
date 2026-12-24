@@ -39,7 +39,8 @@ block it: a failure is recorded once per signature and fuzzing continues.
 Each new finding opens one issue in this repository (never upstream) with a plain statement of the
 problem, why it matters, the input in readable form, a standalone reproducer, and a priority label.
 An **Upstream status** block says which releases are affected, whether it is a regression, and
-links related upstream issues.
+links related upstream issues. An **Introduced by** section names the upstream commit that caused the bug,
+or says that a dependency did or that the bug is as old as the code.
 
 Not filed: errors a project most likely raises on purpose, findings that do not reproduce when
 their input is replayed alone, and crashes in the harness itself.

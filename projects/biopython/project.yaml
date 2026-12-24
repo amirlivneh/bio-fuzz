@@ -12,6 +12,8 @@ install:
   - git -C upstream/biopython checkout --quiet FETCH_HEAD
   - pip install ./upstream/biopython
   - pip install reportlab  # the graphics target draws with it
+# How `biofuzz bisect` compiles the C modules of an older commit, in a checkout of it.
+build_native: python -m pip install --quiet setuptools && python setup.py --quiet build_ext --inplace
 # The file-parser targets take whole files as input, so they need longer inputs than the default.
 targets:
   seqio_files: {max_len: 16384}

@@ -31,6 +31,7 @@ from .project import Project
 
 _VERSION_RE = re.compile(r"^v?(\d+)\.(\d+)(?:\.(\d+))?$")
 RTOL, ATOL = 1e-3, 1e-5
+PATIENCE = 4  # times the time limit, for a replay of a finding that is not a hang
 
 
 def release_tags(repo: str, count: int = 3) -> list[str]:
@@ -48,6 +49,21 @@ def release_tags(repo: str, count: int = 3) -> list[str]:
     return [newest[k][1] for k in sorted(newest)][-count:]
 
 
+def child_env(parent: Path, env_dir: Path) -> str:
+    """Create a virtual environment that also sees every package of ``parent``. Returns an error, or ""."""
+    res = subprocess.run([str(parent), "-m", "venv", "--system-site-packages", str(env_dir)], capture_output=True, text=True)
+    if res.returncode != 0:
+        return res.stderr[-500:] or "venv failed"
+    # When the parent is itself a virtual environment, --system-site-packages skips its packages: pass them on.
+    code = "import json, site, sys; print(json.dumps([sys.prefix != sys.base_prefix, site.getsitepackages()]))"
+    nested, dirs = json.loads(subprocess.run([str(parent), "-c", code], capture_output=True, text=True, check=True).stdout)
+    if nested:
+        own = subprocess.run([str(env_dir / "bin" / "python"), "-c", "import site; print(site.getsitepackages()[0])"],
+                             capture_output=True, text=True, check=True).stdout.strip()
+        Path(own, "zz-biofuzz-parent.pth").write_text("".join(f"import site; site.addsitedir({d!r})\n" for d in dirs))
+    return ""
+
+
 def build_env(project: Project, ref: str, root: Path, log=print) -> Path | None:
     """A virtual environment with the project installed at ``ref``; returns its python, or None.
 
@@ -59,18 +75,10 @@ def build_env(project: Project, ref: str, root: Path, log=print) -> Path | None:
     if (env_dir / "ok").exists():
         return python
     env_dir.mkdir(parents=True, exist_ok=True)
-    res = subprocess.run([sys.executable, "-m", "venv", "--system-site-packages", str(env_dir / "venv")],
-                         capture_output=True, text=True)
-    if res.returncode != 0:
-        log(f"could not create an environment for {ref}: {res.stderr[-500:]}")
+    error = child_env(Path(sys.executable), env_dir / "venv")
+    if error:
+        log(f"could not create an environment for {ref}: {error}")
         return None
-    if sys.prefix != sys.base_prefix:  # bio-fuzz itself runs in a virtual environment: pass its packages on
-        import site
-
-        probe = subprocess.run([str(python), "-c", "import site; print(site.getsitepackages()[0])"],
-                               capture_output=True, text=True)
-        Path(probe.stdout.strip(), "zz-biofuzz-parent.pth").write_text(
-            "".join(f"import site; site.addsitedir({d!r})\n" for d in site.getsitepackages()))
     env = dict(os.environ, VIRTUAL_ENV=str(env_dir / "venv"), PIP_DISABLE_PIP_VERSION_CHECK="1")
     env["PATH"] = f"{env_dir / 'venv' / 'bin'}{os.pathsep}{env.get('PATH', '')}"
     env.pop("PYTHONPATH", None)
@@ -83,16 +91,29 @@ def build_env(project: Project, ref: str, root: Path, log=print) -> Path | None:
     return python
 
 
-def replay(python: Path, project: Project, target: str, data: bytes) -> dict:
-    """Run one input in an environment. status: fails (finding in ``finding``), passes, untestable."""
+def _extend(env: dict, extra: dict | None) -> None:
+    for key, value in (extra or {}).items():
+        env[key] = os.pathsep.join(filter(None, [value, env.get(key, "")])) if key == "PYTHONPATH" else value
+
+
+def replay(python: Path, project: Project, target: str, data: bytes, runner: list[str] | None = None,
+           extra_env: dict | None = None, patient: bool = False) -> dict:
+    """Run one input in an environment. status: fails (finding in ``finding``), passes, untestable.
+
+    ``runner`` is what python runs before the harness's path, see :mod:`biofuzz.shim`.
+    ``patient`` is for a finding that is not about time: the first replay on a new version can spend longer
+    than the usual limit on compiling (Numba), and must not be mistaken for a hang."""
     unit = int(project.option(target, "timeout", 25))
     env = campaign._env(project, target, None)
     env["BIOFUZZ_HANG_SECONDS"] = str(unit)
+    if patient:
+        env["BIOFUZZ_REPLAY_SCALE"] = str(PATIENCE)
+    _extend(env, extra_env)
     with tempfile.NamedTemporaryFile(suffix=".bin", delete=False) as fh:
         fh.write(data)
     try:
-        res = subprocess.run([str(python), str(project.harness(target)), "--finding", fh.name], env=env,
-                             capture_output=True, text=True, errors="replace", timeout=unit * 3 + 120)
+        res = subprocess.run([str(python), *(runner or []), str(project.harness(target)), "--finding", fh.name], env=env,
+                             capture_output=True, text=True, errors="replace", timeout=unit * (PATIENCE if patient else 1) * 3 + 120)
     except subprocess.TimeoutExpired:
         return {"status": "fails", "finding": {"signature": "hang", "kind": "hang"}}
     finally:
@@ -105,6 +126,8 @@ def replay(python: Path, project: Project, target: str, data: bytes) -> dict:
             return {"status": "fails", "finding": json.loads(out[out.rindex("\n{\n") + 1:] if "\n{\n" in out else out)}
         except ValueError:
             pass
+        if "Hang sample" in res.stderr or "Timeout (" in res.stderr:  # stopped by harness._sample_hang
+            return {"status": "fails", "finding": {"signature": "hang", "kind": "hang"}}
     if res.returncode in harness.OOM_EXITS:
         return {"status": "fails", "finding": {"signature": "out of memory", "kind": "out-of-memory"}}
     if res.returncode < 0 or res.returncode > 1 and "Traceback" not in res.stderr:
@@ -190,11 +213,12 @@ def check_issues(project: Project, api, envs: dict[str, Path], dev_commit: str, 
             issues.mark_reproduction(api, issue, differs, where, dry_run=dry_run, log=log)
             done += 1
             continue
-        results = [(tag, replay(envs[tag], project, target, data)) for tag in tags if tag in envs]
+        patient = not signature.startswith("hang")
+        results = [(tag, replay(envs[tag], project, target, data, patient=patient)) for tag in tags if tag in envs]
         finding = {"signature": signature, "message": issue.get("title", "").split("] ", 1)[-1],
                    "exception": (re.match(r"(\w+) in ", signature) or [None, ""])[1]}
         related = issues.related_upstream(api, project.repo, finding)
-        dev_result = replay(envs[dev_commit], project, target, data) if dev_commit in envs else None
+        dev_result = replay(envs[dev_commit], project, target, data, patient=patient) if dev_commit in envs else None
         lines, labels, regression = status_lines(signature, dev_commit, results, related, dev_result)
         drop = [lbl for lbl in ("affects-release", "regression") if lbl not in labels]
         issues.update_readiness(api, issue, issues.readiness_block(lines), labels, drop, regression,
@@ -206,9 +230,11 @@ def check_issues(project: Project, api, envs: dict[str, Path], dev_commit: str, 
 # --------------------------------------------------------------------------- regression oracle
 
 
-def digest(python: Path, project: Project, target: str, corpus: Path, seconds: int) -> dict[str, dict] | None:
+def digest(python: Path, project: Project, target: str, corpus: Path, seconds: int,
+           extra_env: dict | None = None) -> dict[str, dict] | None:
     """Run the corpus in one environment; {input sha1: record}. None when the harness cannot run."""
     env = campaign._env(project, target, None)
+    _extend(env, extra_env)
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "digest.jsonl"
         env["BIOFUZZ_DIGEST_FILE"] = str(out)

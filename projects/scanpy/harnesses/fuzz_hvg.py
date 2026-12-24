@@ -224,12 +224,12 @@ def test_one_input(data: bytes) -> None:
     adata, lines = scgen.adata(p, groups=False, min_n=3, min_m=3)
     harness.code(*lines, f"sc.settings.preset = {preset!r}", imports=scgen.IMPORTS)
     harness.note("data", f"{adata.n_obs} cells x {adata.n_vars} genes, {type(adata.X).__name__}")
-    old = sc.settings.preset
-    sc.settings.preset = preset
+    old = scgen.preset()
+    scgen.use_preset(preset)
     try:
         fn(p, adata, preset)
     finally:
-        sc.settings.preset = old
+        scgen.use_preset(old)
 
 
 if __name__ == "__main__":

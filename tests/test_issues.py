@@ -229,3 +229,20 @@ def test_hang_moves_to_its_stable_frame_and_duplicates_close():
     close_duplicate(gh, second, first, log=quiet)
     assert second["state"] == "closed" and second["state_reason"] == "not_planned"
     assert existing_issues(gh)[issue_signature(first)]["number"] == first["number"]
+
+
+def test_the_introducing_commit_is_kept_by_later_hits_and_searched_again_after_a_reopen():
+    from biofuzz.issues import bisect_block, bisect_fingerprint, update_bisect
+
+    gh = FakeGitHub()
+    file_issues(_report(), gh, log=quiet)
+    issue = gh.issues[0]
+    update_bisect(lambda m, p, b=None: gh(m, p, b) if m != "GET" else issue, issue, bisect_block(["- found"], "abc"), log=quiet)
+    file_issues(_report(), gh, log=quiet)
+    assert "- found" in gh.issues[0]["body"] and bisect_fingerprint(gh.issues[0]) == "abc"
+    gh.issues[0]["body"] = gh.issues[0]["body"].replace("biofuzz-format: 2", "biofuzz-format: 1")
+    file_issues(_report(), gh, log=quiet)  # an older layout is rewritten
+    assert "biofuzz-format: 2" in gh.issues[0]["body"] and bisect_fingerprint(gh.issues[0]) == "abc"
+    gh.issues[0].update(state="closed", state_reason="completed")
+    file_issues(_report(), gh, log=quiet)
+    assert gh.issues[0]["state"] == "open" and not bisect_fingerprint(gh.issues[0])

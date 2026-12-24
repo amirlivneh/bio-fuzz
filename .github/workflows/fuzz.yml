@@ -8,7 +8,8 @@
 #   5. open, update or reopen one GitHub issue per finding signature (with a priority label);
 #   6. save the grown corpus under a new cache key and prune older ones;
 # then, per project, replay every open issue on the latest releases and compare the latest release
-# with the development branch on the corpora (readiness), and finally append the run to the
+# with the development branch on the corpora (readiness), find the upstream commit that introduced each
+# new issue's bug (bisect), and finally append the run to the
 # dashboard and publish it with GitHub Pages (dashboard.yml).
 #
 # Fuzzing is back to back: the last job of each run starts the next run. The 6-hour schedule is only
@@ -248,6 +249,19 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # Which upstream commit introduced each bug (bisect.yml). It runs after readiness, because both write
+  # to the issues. Each issue is searched once, so later runs spend time on new issues only.
+  bisect:
+    name: Bisect
+    needs: [plan, fuzz, readiness]
+    if: always() && !cancelled() && needs.plan.result == 'success' && (github.event_name == 'schedule' || inputs.file_issues)
+    uses: ./.github/workflows/bisect.yml
+    with:
+      projects: ${{ needs.plan.outputs.projects }}
+    permissions:
+      contents: read
+      issues: write
+
   dashboard:
     name: Update dashboard
     needs: [fuzz, readiness]
@@ -262,7 +276,7 @@ jobs:
 
   next:
     name: Start the next run
-    needs: [dashboard]
+    needs: [dashboard, bisect]
     # Not after a cancelled run, and not from a run that was started with chain switched off.
     if: always() && !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.chain)
     runs-on: ubuntu-latest

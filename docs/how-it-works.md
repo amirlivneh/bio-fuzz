@@ -112,6 +112,39 @@ answers into an **Upstream status** block at the top of each open issue:
   issue (set `regression: false` on a target to skip it). Such an issue closes once its saved input
   gives the same value on both versions.
 
+## Which commit introduced the bug?
+
+The `bisect` job replays the saved input of each open issue on older upstream commits, down to one commit
+that fails and the commit before it that passes. The issue's **Introduced by** section names that commit.
+Only the project's source changes between the replays. Python, all dependencies, the harness and the input
+stay the same, so the difference comes from that commit. Both commits are replayed three times.
+
+The section says so when there is no single commit to blame:
+
+| The issue says | What it means |
+| --- | --- |
+| **Introduced by** a commit | It fails and the commit before it passes. A merge is followed into its branch. |
+| **Present since the code was added** | The commit before it does not have the function that the input uses. |
+| **As old as the parameter** | The input sets a parameter that the commit before it does not have. |
+| **First commit that can run this input** | The commit before it lacks some other API that the input uses. |
+| **First commit with this failure** | The commit before it stops earlier on this input, with another error. |
+| **Caused by a dependency** | The development branch passes with an older release of the named package. |
+| **Introduced by one of N commits** | The commits in between do not run, so bio-fuzz lists them and does not guess. |
+| **No introducing commit found** | Every commit that runs fails. The oldest one is named. |
+| **No commit named** | The input does not fail every time. |
+
+Harnesses are written for the development branch. On an older commit, `biofuzz/shim.py` finds functions that
+have moved, and a missing function stops the replay only if the input uses it. A version that rejects the input
+does not count as one that passes. When old commits do not run with today's packages, the search goes on with
+the Python and the packages of that time.
+
+Each issue is searched once, and again when its saved input changes or it is reopened. To search by hand:
+
+```sh
+pip install uv
+biofuzz bisect projects/monai --repo OWNER/NAME --issue 82 --dry-run
+```
+
 New issues start as `triage: needs-triage`; move them by hand to `triage: confirmed`,
 `upstream-candidate`, `reported-upstream` or `fixed-upstream`. Other labels: `default-settings`,
 `validation-error`, `upstream-pr`.

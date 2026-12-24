@@ -120,8 +120,8 @@ def test_one_input(data: bytes) -> None:
     harness.note("data", f"{adata.n_obs} cells x {adata.n_vars} genes, groups {adata.obs['group'].value_counts().to_dict()}")
     harness.note("rank_genes_groups", kw)
     harness.code(f"sc.tl.rank_genes_groups(adata, {groupby!r}, **{kw!r})", "res = adata.uns['rank_genes_groups']")
-    old = sc.settings.preset
-    sc.settings.preset = preset
+    old = scgen.preset()
+    scgen.use_preset(preset)
     try:
         with harness.rejects(strict=True) as r:
             sc.tl.rank_genes_groups(adata, groupby, **kw)
@@ -224,7 +224,7 @@ def test_one_input(data: bytes) -> None:
                 harness.check(not bad, "filter_rank_genes_groups keeps genes that fail its thresholds", check="filter_rank_genes_groups thresholds",
                               expected=f"in >= {mif}, out <= {mof}", got="; ".join(bad)[:1500])
     finally:
-        sc.settings.preset = old
+        scgen.use_preset(old)
 
 
 if __name__ == "__main__":

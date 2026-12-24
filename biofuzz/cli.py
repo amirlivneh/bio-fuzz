@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import collections
 import importlib.metadata
 import json
 import os
@@ -14,7 +15,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import campaign, issues, readiness
+from . import bisect, campaign, issues, readiness
 from .project import all_projects, load_project
 
 
@@ -269,6 +270,18 @@ def cmd_readiness(a) -> int:
     return 0
 
 
+def cmd_bisect(a) -> int:
+    """The upstream commit that introduced each open issue's bug, written into the issue."""
+    project = load_project(a.project)
+    dev = a.upstream_commit or _resolve(project.repo, project.branch)
+    print(f"{project.name}: development branch {dev[:10]}", flush=True)
+    done = bisect.run(project, _api(a), dev, Path(a.work), Path(sys.executable), seconds=a.seconds, jobs=a.jobs,
+                      only=a.issue, shard=a.shard, again=a.again, dry_run=a.dry_run)
+    counts = collections.Counter(r.status for r in done.values())
+    print(f"{project.name}: {len(done)} issues searched: {dict(counts)}")
+    return 0
+
+
 def _merge_commit(api, number: int, tries: int = 5, wait: float = 3.0) -> str | None:
     """GitHub's test merge of a pull request into its base branch, or None if there is none.
 
@@ -396,6 +409,19 @@ def main(argv=None) -> int:
     s.add_argument("--no-issues", action="store_true")
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(fn=cmd_readiness)
+
+    s = sub.add_parser("bisect", help="find the upstream commit that introduced each open issue's bug")
+    s.add_argument("project")
+    s.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""), help="OWNER/NAME of the issue tracker")
+    s.add_argument("--upstream-commit", default="", help="development-branch commit (default: the newest)")
+    s.add_argument("--issue", type=int, action="append", help="only this issue (repeatable; default: all without a result)")
+    s.add_argument("--shard", default="", help="I/N: only every Nth issue, for a search split over N jobs")
+    s.add_argument("--again", action="store_true", help="search again for issues that have a result")
+    s.add_argument("--seconds", type=float, default=5400, help="stop after this long; the next run continues")
+    s.add_argument("--jobs", type=int, default=2, help="issues searched at the same time")
+    s.add_argument("--work", default="out/bisect", help="where the project's history and environments are kept")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_bisect)
 
     s = sub.add_parser("prs", help="GitHub Actions matrix of open upstream pull requests to fuzz")
     s.add_argument("--root", default="projects")
