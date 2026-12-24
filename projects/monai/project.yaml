@@ -35,4 +35,5 @@ targets:
   generative: {timeout: 60}  # samples from small diffusion models and transformers
   extras: {timeout: 60}  # the first FCN input builds a ResNet-50
   integrations: {timeout: 90}  # the first MLflow input creates the SQLite store; ONNX export of a network takes about a second
+  prompts: {timeout: 60}  # builds small VISTA3D and SwinUNETR networks
 known_issues: []
