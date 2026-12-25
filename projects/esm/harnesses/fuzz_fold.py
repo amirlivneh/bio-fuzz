@@ -45,7 +45,7 @@ from biofuzz import harness
 with harness.instrumented_imports("esm"):
     import foldgen  # noqa: E402 - imports esm in an order that avoids its import cycle
     from esm.models.esmfold2.config import EsmFold2Config
-    from esm.models.esmfold2.layers import NUM_RES_TYPES, compute_lm_hidden_states
+    from esm.models.esmfold2.layers import NUM_RES_TYPES, compute_lm_hidden_states, maybe_apply_msa_column_masking, maybe_subsample_msa
     from esm.models.esmfold2.processor import ESMFold2InputBuilder
     from esm.models.esmfold2.protein_utils import prepare_protein_features
     from esm.utils.msa.msa import MSA
@@ -561,7 +561,57 @@ def shortcuts(p, model):
                               check="seed argument", expected=a.numpy(), got=b.numpy(), why=WHY)
 
 
-FUNCTIONS = [repeat, chunking, modes, batching, decoding, reload, protein, shortcuts]
+def msa_training(p, model):
+    """The two alignment steps of training: a random subset of rows, and masked columns. Both keep the query row."""
+    batch, depth, length = p.int(1, 2), p.int(1, 8), p.int(1, 5)
+    msa = torch.arange(batch * depth * length).reshape(batch, depth, length)
+    mask = torch.ones(batch, depth, length, dtype=torch.bool)
+    deleted = msa.float() / 10
+    max_depth = p.pick([1, 2, 3, 2, None, 8])
+    enabled = p.int(0, 3) != 0
+    without = p.bool()
+    torch.manual_seed(p.int(0, 50))
+    harness.code("from esm.models.esmfold2.layers import maybe_subsample_msa, maybe_apply_msa_column_masking",
+                 f"msa = torch.arange({batch * depth * length}).reshape({batch}, {depth}, {length})",
+                 f"print(maybe_subsample_msa(msa, None, None, None, max_depth={max_depth}, enabled={enabled})[0])")
+    with harness.rejects(strict=True) as r:
+        out = maybe_subsample_msa(msa, None if without else mask, None if without else deleted > 1, None if without else deleted, max_depth=max_depth, enabled=enabled)
+    if not r.ok:
+        return
+    why = "The first row of an alignment is the sequence that is folded. A step that drops or reorders it trains the model on another protein."
+    if not enabled or max_depth is None or depth <= max(1, max_depth):
+        harness.check(out[0] is msa, "maybe_subsample_msa changes an alignment that is small enough, or while it is switched off", check="msa subsample: untouched", why=why)
+    else:
+        kept = out[0][0, :, 0] // length  # the row number of each kept row
+        rows = kept.tolist()
+        harness.check(out[0].shape == (batch, max_depth, length) and rows[0] == 0 and rows == sorted(set(rows)) and all(0 <= x < depth for x in rows),
+                      "maybe_subsample_msa does not keep the query row and max_depth different rows in their order", check="msa subsample: rows", expected=f"{max_depth} rows, first is 0",
+                      got=rows, why=why)
+        harness.check(torch.equal(out[0], msa[:, kept]), "maybe_subsample_msa does not take whole rows of the alignment", check="msa subsample: whole rows", why=why)
+        if not without:
+            harness.check(torch.equal(out[1], mask[:, kept]) and torch.equal(out[2], (deleted > 1)[:, kept]) and torch.equal(out[3], deleted[:, kept]),
+                          "maybe_subsample_msa takes other rows of the mask or the deletion values than of the alignment", check="msa subsample: same rows everywhere", why=why)
+        else:
+            harness.check(out[1] is None and out[2] is None and out[3] is None, "maybe_subsample_msa invents a mask or deletion values", check="msa subsample: missing parts stay missing", why=why)
+    rate = p.pick([0.0, 0.3, 1.0, -1.0, 0.7])
+    with harness.rejects(strict=True) as r:
+        masked = maybe_apply_msa_column_masking(mask, rate)
+        nothing = maybe_apply_msa_column_masking(None, rate)
+    if not r.ok:
+        return
+    harness.check(nothing is None, "maybe_apply_msa_column_masking invents a mask", check="msa column mask: no mask", why=why)
+    if rate <= 0 or depth <= 1:
+        harness.check(masked is mask, "maybe_apply_msa_column_masking changes the mask although nothing should be masked", check="msa column mask: untouched", why=why)
+        return
+    harness.check(bool(masked[:, 0].all()), "maybe_apply_msa_column_masking masks a position of the query row", check="msa column mask: query kept", why=why)
+    below = masked[:, 1:]
+    harness.check(bool((below == below[:, :1]).all()), "maybe_apply_msa_column_masking masks a column in some rows only", check="msa column mask: whole columns", got=below.int().tolist(), why=why)
+    if rate >= 1.0:
+        harness.check(not bool(below.any()), "maybe_apply_msa_column_masking with rate 1 leaves a column of the other rows visible", check="msa column mask: rate 1", why=why)
+    harness.check(bool(mask.all()), "maybe_apply_msa_column_masking changes the mask it was given", check="msa column mask: input unchanged", why=why)
+
+
+FUNCTIONS = [repeat, chunking, modes, batching, decoding, reload, protein, shortcuts, msa_training]
 
 
 def test_one_input(data: bytes) -> None:
