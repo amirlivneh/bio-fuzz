@@ -30,6 +30,9 @@ Every download reads a ``file://`` address inside the work folder. No request le
 11. ``nnunet_steps``: the steps of ``nnUNetV2Runner`` with stand-ins for nnunetv2 and for the training
     program: data set conversion, planning, started trainings, model comparison and prediction get
     the data set, folds, devices and folders that the caller gave.
+12. ``auto_runner``: the Auto3DSeg ``AutoRunner`` up to its first step (nothing is analysed or trained):
+    the folds it reads or assigns in a copy of the data list, the saved input, the step switches, the
+    device settings from the environment, the documented refusals and the setters.
 """
 
 import contextlib
@@ -1399,6 +1402,250 @@ def mode_nnunet_steps(p, seed, work):
         os.environ.update(kept_env)
 
 
+def mode_auto_runner(p, seed, work):
+    """``AutoRunner`` reads its input, assigns the cross validation folds and keeps the settings. No step is run."""
+    import json
+
+    import yaml
+
+    from monai.apps.auto3dseg import AutoRunner
+
+    why = ("AutoRunner drives a whole Auto3DSeg study from these settings. A wrong fold assignment validates a model on cases it trained on, and a lost setting "
+           "runs another study than the user asked for.")
+    count = p.pick([6, 5, 7, 8, 9, 10, 3, 0])
+    fold_kind = p.pick(["none", "none", "all", "some", "gap", "validation list", "no training key"])
+    training = [{"image": f"image_{k}.nii.gz", "label": f"label_{k}.nii.gz"} for k in range(count)]
+    datalist = {"training": training}
+    folds_in = p.int(1, 4)
+    if fold_kind in ("all", "some", "gap") and count:
+        for k, item in enumerate(training):
+            if fold_kind == "some" and k and p.bool():
+                continue
+            item["fold"] = p.pick([k % folds_in, str(k % folds_in), float(k % folds_in)])
+        if fold_kind == "gap":
+            training[-1]["fold"] = folds_in + 1 + p.int(0, 2)
+    elif fold_kind == "validation list":
+        shared = p.int(0, min(count, 2))
+        datalist["validation"] = [dict(training[k]) for k in range(shared)] + [{"image": f"val_{k}.nii.gz", "label": f"val_label_{k}.nii.gz"} for k in range(p.int(0, 3))]
+    elif fold_kind == "no training key":
+        datalist = {"testing": training}
+    source = os.path.join(work, "source")
+    os.makedirs(source)
+    list_path = os.path.join(source, "datalist.json")
+    with open(list_path, "w") as handle:
+        json.dump(datalist, handle)
+    run_dir = os.path.join(work, "study")
+    config = {"dataroot": source, "datalist": list_path, "modality": p.pick(["CT", "MRI"])}
+    asked_folds = p.pick([None] * 7 + [1, 2, 3, 0])
+    if asked_folds is not None:
+        config["num_fold"] = asked_folds
+    flags = {name: p.bool() for name in ["analyze", "algo_gen", "train", "ensemble", "not_use_cache", "allow_skip"] if p.int(0, 4) == 0}
+    config.update(flags)
+    extras = {}
+    if p.int(0, 3) == 0:
+        extras["algos"] = p.pick([["segresnet"], ["dints", "swinunetr"], "segresnet2d"])
+    if p.int(0, 4) == 0:
+        extras["sigmoid"] = p.bool()
+    backend = p.pick(["nni"] * 8 + ["NNI", "optuna"])
+    if backend != "nni":
+        extras["hpo_backend"] = backend
+    config.update(extras)
+    problem = p.pick(["none"] * 9 + ["missing key", "missing list file", "not a config"])
+    if problem == "missing key":
+        del config[p.pick(["dataroot", "datalist", "modality"])]
+    elif problem == "missing list file":
+        config["datalist"] = os.path.join(source, "absent.json")
+    given_as = p.pick(["dict", "file", "default file"])
+    in_config_dir = p.bool()
+    if in_config_dir:
+        config["work_dir"] = os.path.join(work, "from_config")
+    final_dir = config.get("work_dir", run_dir)
+    if problem == "not a config":
+        given = p.pick([os.path.join(work, "absent.yaml"), 5])
+    elif given_as == "dict":
+        given = dict(config)
+    else:
+        os.makedirs(run_dir, exist_ok=True)
+        given = os.path.join(run_dir, "input.yaml") if given_as == "default file" else os.path.join(work, "my_input.yaml")
+        with open(given, "w") as handle:
+            yaml.safe_dump(config, handle)
+        if given_as == "default file":
+            given = None
+    seeded_cache = given_as != "dict" and problem == "none" and not in_config_dir and p.bool()
+    if seeded_cache:  # only the analysis part of the cache; the other parts would load saved algorithm objects
+        stats = os.path.join(run_dir, "datastats.yaml")
+        with_stats = p.bool()
+        if with_stats:
+            with open(stats, "w") as handle:
+                handle.write("stats: 1\n")
+        with open(os.path.join(run_dir, "cache.yaml"), "w") as handle:
+            yaml.safe_dump({"analyze": True, "datastats": stats}, handle)
+    env_devices = p.pick([None, None, "0", "0,1,3"])
+    env_nodes = p.pick([None, "2"])
+    arg_analyze = p.pick([None, True, False])
+    harness.note("auto runner", dict(datalist=datalist, config={k: v for k, v in config.items() if k not in ("dataroot", "datalist", "work_dir")}, given_as=given_as, problem=problem,
+                                     work_dir_in_config=in_config_dir, cache=seeded_cache, CUDA_VISIBLE_DEVICES=env_devices, NUM_NODES=env_nodes, analyze=arg_analyze))
+    harness.code("# datalist.json holds the data list of the note; input holds dataroot, datalist, modality and the other settings of the note",
+                 f"runner = AutoRunner(work_dir='study', input=input, analyze={arg_analyze})", "runner.num_fold, json.load(open(runner.datalist_filename))",
+                 imports=["from monai.apps.auto3dseg import AutoRunner", "import json"])
+    names = ["CUDA_VISIBLE_DEVICES", "NUM_NODES", "MN_START_METHOD", "CMD_PREFIX"]
+    saved = {name: os.environ.pop(name, None) for name in names}
+    if env_devices is not None:
+        os.environ["CUDA_VISIBLE_DEVICES"] = env_devices
+    if env_nodes is not None:
+        os.environ["NUM_NODES"] = env_nodes
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with harness.rejects(ValueError, NotImplementedError) as r:
+                runner = AutoRunner(work_dir=run_dir, input=given, analyze=arg_analyze)
+    finally:
+        for name in names:
+            os.environ.pop(name, None)
+            if saved[name] is not None:
+                os.environ[name] = saved[name]
+    # the result that the documentation promises
+    folds = [int(d["fold"]) for d in datalist.get("training", []) if "fold" in d]
+    refuse = None
+    if problem != "none":
+        refuse = problem
+    elif "training" not in datalist:
+        refuse = "no training key"
+    elif folds:
+        max_fold = max(folds) + 1
+        if len(set(folds)) != max_fold:
+            refuse = "folds with a gap"
+    elif datalist.get("validation"):
+        max_fold = 1
+    else:
+        max_fold = asked_folds if asked_folds is not None else 5
+        if not 2 <= max_fold <= count:
+            refuse = "fold count out of range"
+    if refuse is None:
+        num_fold = asked_folds if asked_folds is not None else max_fold
+        if num_fold <= 0 or num_fold > max_fold:
+            refuse = "asked fold count out of range"
+        elif backend.lower() != "nni":
+            refuse = "other HPO backend"
+    if refuse is not None:
+        check(not r.ok, f"AutoRunner accepts an input that it documents as refused ({refuse})", "auto runner: refusals", refuse, "accepted")
+        return
+    check(r.ok, "AutoRunner refuses a valid input", "auto runner: accepts", "accepted", str(r.error))
+    check((runner.max_fold, runner.num_fold) == (max_fold, num_fold), "AutoRunner takes another number of folds than the data list and the input give", "auto runner: fold count",
+          (max_fold, num_fold), (runner.max_fold, runner.num_fold), why)
+    check(runner.work_dir == os.path.abspath(final_dir) and runner.datalist_filename == os.path.join(os.path.abspath(final_dir), "datalist.json"),
+          "AutoRunner works in another folder than the input names (work_dir in the input wins over the argument)", "auto runner: work folder", final_dir, runner.work_dir, why)
+    with open(runner.datalist_filename) as handle:
+        used = json.load(handle)
+    with open(list_path) as handle:
+        check(json.load(handle) == datalist, "AutoRunner changes the data list of the user; it promises to work on a copy", "auto runner: source list untouched", "unchanged", "changed", why)
+    got_folds = [d.get("fold") for d in used["training"]]
+    if folds:
+        check(used == datalist, "AutoRunner changes a data list that already has folds", "auto runner: given folds stay", datalist["training"], used["training"], why)
+    elif datalist.get("validation"):
+        val_labels = {d["label"] for d in datalist["validation"]}
+        want = {d["label"]: 0 if d["label"] in val_labels else 1 for d in training}
+        want.update({label: 0 for label in val_labels})
+        got = {d["label"]: d.get("fold") for d in used["training"]}
+        check(got == want and len(used["training"]) == len(want), "With a validation list, AutoRunner does not put exactly the validation cases in fold 0 and the other cases in fold 1",
+              "auto runner: validation list becomes fold 0", want, got, why)
+    else:
+        sizes = [got_folds.count(k) for k in range(max_fold)]
+        check(sorted(set(got_folds)) == list(range(max_fold)) and max(sizes) - min(sizes) <= 1 and [d["label"] for d in used["training"]] == [d["label"] for d in training],
+              "The folds that AutoRunner generates do not split the cases evenly into the asked number of folds", "auto runner: generated folds", f"{max_fold} folds of equal size", got_folds,
+              why)
+    with open(os.path.join(runner.work_dir, "input.yaml")) as handle:
+        saved_input = yaml.safe_load(handle)
+    want_input = dict(config, datalist=runner.datalist_filename)
+    check(saved_input == want_input, "The input that AutoRunner saves for a later run differs from the given input (apart from the data list path)", "auto runner: saved input", want_input,
+          saved_input, why)
+    cache_analyze = bool(seeded_cache and with_stats and not flags.get("not_use_cache", False)) if seeded_cache else False
+    if seeded_cache and "not_use_cache" in flags:
+        cache_analyze = False  # the flag from the input is read after the cache; skip the claim for this mix
+        want_flags = None
+    else:
+        want_flags = dict(analyze=(not cache_analyze) if arg_analyze is None else arg_analyze, algo_gen=True, train=None, ensemble=True, not_use_cache=False, allow_skip=True)
+        want_flags.update(flags)
+        got_flags = {name: getattr(runner, name) for name in want_flags}
+        check(got_flags == want_flags, "AutoRunner holds other step switches than the input, the arguments and the cache give", "auto runner: step switches", want_flags, got_flags, why)
+    devices = {"CUDA_VISIBLE_DEVICES": env_devices if env_devices is not None else "", "n_devices": len(env_devices.split(",")) if env_devices is not None else 0,
+               "NUM_NODES": int(env_nodes) if env_nodes else 1, "MN_START_METHOD": "bcprun", "CMD_PREFIX": ""}
+    check(runner.device_setting == devices, "AutoRunner reads other device settings than the environment gives", "auto runner: devices from the environment", devices, runner.device_setting,
+          why)
+    check(runner.algos == extras.get("algos") and runner.kwargs == ({"sigmoid": extras["sigmoid"]} if "sigmoid" in extras else {}) and runner.dataroot == source,
+          "AutoRunner does not take the algorithms, the sigmoid switch or the data folder from the input", "auto runner: input values", [extras.get("algos"), extras.get("sigmoid")],
+          [runner.algos, runner.kwargs], why)
+    # the setters
+    for _ in range(p.int(1, 4)):
+        what = p.pick(["folds", "devices", "ensemble", "save", "params", "search", "gpu"])
+        harness.feature("auto runner setter", what)
+        if what == "folds":
+            n = p.int(-1, 6)
+            with harness.rejects(ValueError) as r:
+                back = runner.set_num_fold(n)
+            check(r.ok == (0 < n <= max_fold), "set_num_fold accepts a fold count outside 1 to the number of folds in the data list, or refuses one inside", "auto runner: set_num_fold",
+                  0 < n <= max_fold, r.ok, why)
+            if r.ok:
+                num_fold = n
+                check(back is runner, "A setter does not return the runner", "auto runner: setters chain", "the runner", type(back).__name__, why)
+            check(runner.num_fold == num_fold, "set_num_fold leaves another fold count than the last accepted one", "auto runner: fold count after set", num_fold, runner.num_fold, why)
+        elif what == "devices":
+            given_devices = p.pick([[0, 2], (1,), "0,1,2", [], "3"])
+            nodes, prefix = p.pick([None, 1, 4]), p.pick([None, "python ", "torchrun --nnodes=1 --nproc_per_node=2 "])
+            runner.set_device_info(cuda_visible_devices=given_devices, num_nodes=nodes, mn_start_method=p.pick([None, "srun"]), cmd_prefix=prefix)
+            text = given_devices if isinstance(given_devices, str) else ",".join(str(x) for x in given_devices)
+            got = runner.device_setting
+            check(got["CUDA_VISIBLE_DEVICES"] == text and got["n_devices"] == (len(text.split(",")) if isinstance(given_devices, str) else len(given_devices))
+                  and got["NUM_NODES"] == (nodes or 1) and got["CMD_PREFIX"] == (prefix or "") and got["MN_START_METHOD"] in ("bcprun", "srun"),
+                  "set_device_info keeps other devices, nodes or command prefix than given", "auto runner: set_device_info", [text, nodes, prefix], got, why)
+        elif what == "ensemble":
+            name = p.pick(["AlgoEnsembleBestN", "AlgoEnsembleBestByFold", "AlgoEnsembleBest", "best"])
+            before = dict(runner.kwargs)
+            with harness.rejects(ValueError) as r:
+                runner.set_ensemble_method(name, n_best=3)
+            ok = name in ("AlgoEnsembleBestN", "AlgoEnsembleBestByFold")
+            check(r.ok == ok and (not ok or (runner.ensemble_method_name == name and runner.kwargs == dict(before, n_best=3))), "set_ensemble_method accepts an unknown method, or loses the method or its arguments",
+                  "auto runner: set_ensemble_method", ok, [r.ok, runner.ensemble_method_name], why)
+        elif what == "save":
+            good = p.bool()
+            args = {"output_postfix": "seg", "resample": False} if good else {"output_postfix": "seg", "no_such_argument": 1}
+            before = dict(runner.kwargs)
+            with harness.rejects(ValueError) as r:
+                runner.set_image_save_transform(**args)
+            check(r.ok == good and runner.kwargs == (dict(before, **args) if good else before), "set_image_save_transform accepts an argument that SaveImage does not have, or loses a valid one",
+                  "auto runner: set_image_save_transform", good, [r.ok, runner.kwargs], why)
+        elif what == "params":
+            params = {"num_epochs": p.int(1, 9), "nested": {"a": [1, 2]}}
+            runner.set_training_params(params).set_prediction_params(params).set_analyze_params(params if p.bool() else None)
+            follow = p.bool()
+            runner.set_hpo_params(None if follow else {"maxTrialNumber": 2})
+            params["nested"]["a"].append(3)  # a later change of the caller's dict must not reach the runner
+            check(runner.train_params == {"num_epochs": params["num_epochs"], "nested": {"a": [1, 2]}} and runner.pred_params == runner.train_params
+                  and runner.analyze_params in (runner.train_params, {"do_ccp": False, "device": "cuda"})
+                  and runner.hpo_params == (runner.train_params if follow else {"maxTrialNumber": 2}),
+                  "The parameter setters keep other values than given, or share the dictionary of the caller", "auto runner: parameter setters", params["num_epochs"],
+                  [runner.train_params, runner.pred_params, runner.analyze_params, runner.hpo_params], why)
+        elif what == "search":
+            sizes = [p.int(0, 4) for _ in range(p.int(0, 3))]
+            broken = p.int(0, 4) == 0 and bool(sizes)
+            space = {f"param_{k}": {"_type": "choice", "_value": list(range(n))} for k, n in enumerate(sizes)}
+            if broken:
+                space["param_0"] = {"_type": "choice"}
+            with harness.rejects(ValueError) as r:
+                runner.set_nni_search_space(space)
+            total = int(np.prod(sizes)) if sizes else 1
+            check(r.ok != broken and (broken or (runner.hpo_tasks == total and runner.search_space == space)), "set_nni_search_space counts another number of value combinations, or accepts an entry without values",
+                  "auto runner: search space size", None if broken else total, [r.ok, runner.hpo_tasks], why)
+        else:
+            specs = p.pick([None, {"universal": {"num_trials": 2}}])
+            switch = p.bool()
+            before = dict(runner.gpu_customization_specs)
+            runner.set_gpu_customization(switch, specs)
+            check(runner.gpu_customization is switch and runner.gpu_customization_specs == (specs if specs is not None else before), "set_gpu_customization keeps other values than given",
+                  "auto runner: set_gpu_customization", [switch, specs], [runner.gpu_customization, runner.gpu_customization_specs], why)
+
+
+MODES.append("auto_runner")
 MODES.append("tcia")
 MODES.append("nnunet")
 MODES.append("nnunet_runner")
