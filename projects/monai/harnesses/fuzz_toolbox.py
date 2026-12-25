@@ -601,10 +601,133 @@ def mode_perceptual(p):
 logging.getLogger("dev_collate").setLevel(logging.CRITICAL + 1)  # the function reports each step at the critical level
 
 
+def profiling_ranges(p, rng):
+    """Range marks a call for the NVIDIA profiler. A stand-in records the marks, so no GPU is needed."""
+    import monai.utils.nvtx as nvtx_module
+    from monai.data import Dataset
+    from monai.transforms import Compose, Flip, ScaleIntensity
+    from monai.utils.nvtx import Range
+
+    events = []
+
+    class Recorder:
+        def rangePushA(self, name):
+            events.append(("push", name))
+
+        def rangePop(self):
+            events.append(("pop",))
+
+    kind = p.pick(["module", "transform", "dataset", "optimizer", "compose", "named methods", "context", "unknown", "error"])
+    name = p.pick([None, "stage"])
+    harness.note("profiling range", dict(kind=kind, name=name))
+    why = ("A profiling mark must not change what the marked object computes, and every opened range must be closed. An open range nests every later range under it, "
+           "so the profile shows wrong timings.")
+    old = nvtx_module._nvtx
+    nvtx_module._nvtx = Recorder()
+    Range.name_counter.clear()  # the counter is shared by all ranges of the process
+    x = torch.as_tensor(rng.random((1, 3, 4)), dtype=torch.float32)
+    harness.code(f"# kind {kind}, Range(name={name!r})", imports=["from monai.utils.nvtx import Range"])
+    try:
+        if kind == "module":
+            net = torch.nn.Linear(4, 2)
+            want = net(x)
+            first = Range(name)(net)
+            second = Range(name)(torch.nn.Linear(4, 2))
+            events.clear()
+            got = first(x)
+            label = name or "Linear"
+            check(first is net and torch.equal(got, want), "A network with a profiling range computes another output", "ranges: a marked network computes the same", None, None, why)
+            check(events == [("push", label), ("pop",)], "A call of a marked network does not open and close one range with its name", "ranges: one range per call", [("push", label), ("pop",)], events, why)
+            events.clear()
+            second(x)
+            check(events == [("push", name or "Linear_2"), ("pop",)], "The second marked object of a class does not get a numbered name", "ranges: repeated names are numbered",
+                  name or "Linear_2", events, why)
+        elif kind == "transform":
+            transform = ScaleIntensity(minv=0.0, maxv=2.0)
+            want = transform(x)
+            marked = Range(name)(transform)
+            events.clear()
+            got = marked(x)
+            check(isinstance(marked, ScaleIntensity) and torch.equal(torch.as_tensor(got), torch.as_tensor(want)), "A transform with a profiling range gives another result, or is no longer its class",
+                  "ranges: a marked transform computes the same", None, type(marked).__name__, why)
+            check(events == [("push", name or "ScaleIntensity"), ("pop",)], "A call of a marked transform does not open and close one range", "ranges: one range per transform call",
+                  name or "ScaleIntensity", events, why)
+        elif kind == "dataset":
+            data = [{"value": i} for i in range(p.int(1, 4))]
+            marked = Range(name)(Dataset(data))
+            events.clear()
+            got = [marked[i] for i in range(len(data))]
+            check(got == data and len(marked) == len(data), "A data set with a profiling range returns other items", "ranges: a marked data set returns the same items", data, got, why)
+            check(events == [("push", name or "Dataset"), ("pop",)] * len(data), "Reading an item of a marked data set does not open and close one range", "ranges: one range per item",
+                  len(data), events, why)
+        elif kind == "optimizer":
+            weight = torch.nn.Parameter(torch.ones(2))
+            optimizer = Range(name)(torch.optim.SGD([weight], lr=0.5))
+            weight.grad = torch.ones(2)
+            events.clear()
+            optimizer.step()
+            check(torch.allclose(weight.detach(), torch.full((2,), 0.5)) and events == [("push", name or "SGD"), ("pop",)], "A marked optimizer does not step, or does not mark its step",
+                  "ranges: a marked optimizer steps inside one range", [0.5, 0.5], (weight.tolist(), events), why)
+        elif kind == "compose":
+            chain = Compose([ScaleIntensity(minv=0.0, maxv=2.0), Flip(spatial_axis=0)])
+            want = chain(x)
+            marked = Range(recursive=True)(chain)
+            events.clear()
+            got = marked(x)
+            check(torch.equal(torch.as_tensor(got), torch.as_tensor(want)), "A chain of transforms with profiling ranges gives another result", "ranges: a marked chain computes the same", None, None, why)
+            names = [event[1] for event in events if event[0] == "push"]
+            check(names == ["Compose", "ScaleIntensity", "Flip"] and events[1:3] == [("push", "ScaleIntensity"), ("pop",)] and events[-1] == ("pop",) and len(events) == 6,
+                  "A recursive range does not mark the chain and each transform in it, in order", "ranges: recursive marks every transform", ["Compose", "ScaleIntensity", "Flip"], events, why)
+        elif kind == "named methods":
+            class Two:
+                def forward(self, value):
+                    return value + 1
+
+                def extra(self, value):
+                    return value * 2
+
+            methods = p.pick([("forward", "extra"), "extra", ("forward",)])
+            marked = Range(name or "two", methods=methods)(Two())
+            events.clear()
+            got = (marked.forward(1), marked.extra(3))
+            listed = (methods,) if isinstance(methods, str) else methods
+            label = name or "two"
+            want_events = [event for method in ("forward", "extra") if method in listed for event in ((("push", f"{label}.{method}" if len(listed) > 1 else label)), ("pop",))]
+            check(got == (2, 6) and events == want_events, "Ranges on named methods change a result, or carry other names than <name>.<method>", "ranges: named methods", want_events, (got, events), why)
+        elif kind == "context":
+            with Range(name):
+                inside = list(events)
+            label = name or "context_1"
+            check(inside == [("push", label)] and events == [("push", label), ("pop",)], "A range used in a with statement does not open on entry and close on exit", "ranges: with statement",
+                  [("push", label), ("pop",)], events, why)
+        elif kind == "unknown":
+            with harness.rejects(ValueError, strict=True) as r:
+                Range(name)(object())
+            check(not r.ok, "Range accepts an object that has no method to mark", "ranges: an object without a known method is refused", "ValueError", None, why)
+        else:
+            class Failing(torch.nn.Module):
+                def forward(self, value):
+                    raise KeyError("no such key")
+
+            marked = Range(name)(Failing())
+            events.clear()
+            try:
+                marked(x)
+            except KeyError:
+                pass
+            pushes, pops = sum(event[0] == "push" for event in events), sum(event[0] == "pop" for event in events)
+            harness.check(pushes == pops, "A profiling range stays open when the marked call raises an error", check="ranges: a failing call closes its range", expected=f"{pushes} closed ranges",
+                          got=f"{pops} closed ranges", why=why, priority=harness.LOW)
+    finally:
+        nvtx_module._nvtx = old
+
+
 def mode_odds(p):
-    part = p.pick(["collate", "collate", "command", "progress", "gather", "reorient", "reorient", "diagnostics"])
+    part = p.pick(["collate", "collate", "command", "progress", "gather", "reorient", "reorient", "diagnostics", "ranges"])
     harness.feature("odds", part)
     rng = np.random.default_rng(p.int(0, 255))
+    if part == "ranges":
+        return profiling_ranges(p, rng)
     if part == "collate":
         count = p.int(1, 4)
         kind = p.pick(["tensors", "arrays", "numbers", "texts", "dicts", "lists", "ragged tensors", "ragged lists", "objects"])
