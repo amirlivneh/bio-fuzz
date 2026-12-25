@@ -331,6 +331,31 @@ def check_chain(nd, channels, shape, affine, chain, seed, lazy):
         tl = Compose([getattr(monai.transforms, k)(**kw) for k, kw in chain], lazy=True,
                      overrides={"mode": "nearest", "padding_mode": "zeros"})
         lo = tl(MetaTensor(torch.from_numpy(values.copy()), affine=torch.from_numpy(affine)))
+        if seed % 4 == 0:  # the same run with its log: one line for each transform, and the same result
+            import io
+            import logging
+            import re
+
+            name = "fuzz_lazy_log"
+            text = io.StringIO()
+            handler = logging.StreamHandler(text)
+            logger = logging.getLogger(name)
+            level = logger.level
+            logger.addHandler(handler)
+            logger.setLevel(logging.INFO)
+            try:
+                logged = Compose([getattr(monai.transforms, k)(**kw) for k, kw in chain], lazy=True, overrides={"mode": "nearest", "padding_mode": "zeros"},
+                                 log_stats=name)(MetaTensor(torch.from_numpy(values.copy()), affine=torch.from_numpy(affine)))
+            finally:
+                logger.removeHandler(handler)
+                logger.setLevel(level)
+            upcoming = re.findall(r"pending: (\d+), upcoming '(\w+)'", text.getvalue())
+            check([n for _, n in upcoming] == [k for k, _ in chain] and all(int(c) <= i for i, (c, _) in enumerate(upcoming)),
+                  "The log of a lazy Compose does not name every transform once, in order, with the number of pending operations before it", check="lazy log",
+                  expected=[k for k, _ in chain], got=upcoming, why="The log is the documented way to see which transforms ran lazily.")
+            check(np.array_equal(logged.as_tensor().numpy(), lo.as_tensor().numpy()) and np.allclose(logged.affine.numpy(), lo.affine.numpy()),
+                  "A lazy Compose gives another result when its log is turned on", check="lazy log: same result", expected=lo.as_tensor().numpy(), got=logged.as_tensor().numpy(),
+                  why="Turning on a log must not change the data.")
         check(tuple(lo.shape) == tuple(out.shape), "Lazy resampling gives a different output shape than eager execution",
                       check="lazy shape", expected=tuple(out.shape), got=tuple(lo.shape),
                       why="Compose(lazy=True) is documented as an optimization that should not change results.")
