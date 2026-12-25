@@ -30,6 +30,7 @@ tokenizers read their small vocabulary files from the public model repository.
 """
 
 import contextlib
+import math
 import io
 from pathlib import Path
 
@@ -346,6 +347,16 @@ def generation(p, model):
     masks = sum(1 for x in prompt if x in ("_", None))
     if masks == 0:
         return
+    placed = p.int(0, 2) == 0
+    harness.feature("generate", "prompt has coordinates", placed)
+    if placed:
+        # With coordinates in the prompt, generate also reports how far the decoded structure is from them.
+        atoms = np.full((length, 37, 3), np.nan, dtype=np.float32)
+        atoms[:, :3] = backbone(p, length)
+        item = ESMProtein(**kwargs, coordinates=torch.tensor(atoms))
+        harness.code(f"atoms = np.full(({length}, 37, 3), np.nan, dtype=np.float32)",
+                     f"atoms[:, :3] = np.array({atoms[:, :3].tolist()!r}, dtype=np.float32)",
+                     f"protein = ESMProtein(**{kwargs!r}, coordinates=torch.tensor(atoms))")
     config = GenerationConfig(
         track=track,
         num_steps=harness.setting("num_steps", min(masks, p.pick([1, 2, 4, 8])), 1),
@@ -369,6 +380,14 @@ def generation(p, model):
         return
     harness.check(isinstance(out, ESMProtein), "generate returns an error for a valid prompt",
                   check="generate succeeds", expected="ESMProtein", got=repr(out)[:300], why=WHY)
+    if placed and isinstance(out, ESMProtein):
+        known = int(np.isfinite(atoms[:, :3]).all(axis=(1, 2)).sum())
+        value = None if out.crmsd is None else float(out.crmsd)
+        harness.note("crmsd", f"{value} over {known} residues with coordinates")
+        if known >= 3:
+            harness.check(value is not None and math.isfinite(value) and value >= 0,
+                          "generate reports no usable distance to the prompt structure",
+                          check="generate crmsd", expected="a finite number, 0 or more", got=value, why=WHY)
     got = getattr(out, track)
     harness.check(got is not None and len(got) == length, f"generate changes the length of the {track} track",
                   check="generate keeps the length", expected=length, got=None if got is None else len(got),
