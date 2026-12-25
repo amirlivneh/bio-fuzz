@@ -385,6 +385,50 @@ def mode_heatmap(p, seed, work):
             return
         check(close(torch.as_tensor(np.asarray(res["map"])), got, 1e-5), "GenerateHeatmapd gives another heatmap than GenerateHeatmap for the same landmarks",
               "heatmap: dictionary form equals array form", got.tolist(), torch.as_tensor(np.asarray(res["map"])).tolist(), why)
+    if count and p.bool():
+        # Two keys at once: a place per key for the heatmap and for the visibility of each landmark, a shape per key, and world coordinates under a scaled, shifted reference image.
+        finite = bool(np.isfinite(points).all())
+        scale = [p.pick([1.0, 2.0, 0.5]) for _ in range(dims)]
+        shift = [float(p.int(-3, 3)) for _ in range(dims)]
+        affine = torch.eye(dims + 1, dtype=torch.float64)
+        for d in range(dims):
+            affine[d, d], affine[d, dims] = scale[d], shift[d]
+        world = p.bool() and finite and dims == 3  # world coordinates fail in 2-D: a known finding of the block above
+        other_shape = [p.int(1, 9) for _ in range(dims)]
+        shapes = p.pick(["one", "per key", "from the reference"])
+        names = p.pick([None, ["first map", "second map"]])
+        seen = p.pick([None, ["first seen", "second seen"]])
+        kw = dict(sigma=sigma_arg, truncated=truncated, normalize=normalize, dtype=dtype, heatmap_keys=names, visibility_keys=seen,
+                  spatial_shape={"one": shape, "per key": [shape, other_shape], "from the reference": None}[shapes],
+                  ref_image_keys=["image", "image"] if shapes == "from the reference" or world else None, coordinate_space=["world", "voxel"] if world else "voxel")
+        first = points.astype(np.float64) * np.asarray(scale) + np.asarray(shift) if world else points
+        first = torch.as_tensor(first, dtype=torch.float32) if as_tensor else np.asarray(first, dtype=np.float32)
+        ref = MetaTensor(torch.zeros([1, *shape]), affine=affine)
+        harness.note("two keys", {k: (str(v) if k == "dtype" else v) for k, v in kw.items()} | dict(affine=affine.tolist()))
+        with harness.rejects(strict=True) as r:
+            res = GenerateHeatmapd(keys=["first", "second"], **kw)({"first": first, "second": arg, "image": ref})
+        if not r.ok:
+            return
+        out_names = names or ["first_heatmap", "second_heatmap"]
+        check(all(k in res for k in out_names), "GenerateHeatmapd does not store a heatmap for each key", "heatmap: a place per key", out_names, sorted(str(k) for k in res), why)
+        second_shape = other_shape if shapes == "per key" else shape
+        check(tuple(np.asarray(res[out_names[1]]).shape) == (count, *second_shape), "GenerateHeatmapd gives the second key another shape than the one asked for it", "heatmap: a shape per key",
+              [count, *second_shape], list(np.asarray(res[out_names[1]]).shape), why)
+        if not world or all(sc in (1.0, 2.0) for sc in scale):  # a scale of 0.5 can move a landmark onto a half voxel, where float32 rounding decides the peak
+            check(close(torch.as_tensor(np.asarray(res[out_names[0]])), got, 1e-4), "GenerateHeatmapd gives another heatmap for world coordinates than for the same landmarks as voxels"
+                  if world else "GenerateHeatmapd with two keys gives another heatmap than GenerateHeatmap", "heatmap: world coordinates" if world else "heatmap: two keys equal the array form",
+                  got.tolist(), torch.as_tensor(np.asarray(res[out_names[0]])).tolist(), why)
+        if seen:
+            want_seen = [bool(np.isfinite(pt).all()) and all(0 <= c < sh for c, sh in zip(pt, second_shape)) for pt in points]
+            got_seen = res["second seen"]
+            check(isinstance(got_seen, torch.Tensor) == as_tensor and [bool(v) for v in got_seen] == want_seen, "The visibility of the landmarks differs from landmark inside the heatmap",
+                  "heatmap: visibility", want_seen, [bool(v) for v in got_seen], why)
+        try:
+            GenerateHeatmapd(keys=["first", "second"], sigma=sigma_arg, heatmap_keys=["a", "b", "c"], spatial_shape=shape)
+        except ValueError:
+            pass
+        else:
+            check(False, "GenerateHeatmapd accepts three heatmap keys for two keys", "heatmap: key count is checked", "ValueError", "a transform", why)
 
 
 def mode_points(p, seed, work):
