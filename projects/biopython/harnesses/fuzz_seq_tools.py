@@ -814,7 +814,62 @@ def mode_firstline(p):
                   (record.name, ann.get("topology"), ann.get("molecule_type")), (back.name, back.annotations.get("topology"), back.annotations.get("molecule_type")), HIGH, why)
 
 
-MODES = [mode_sff, mode_maf, mode_qual, mode_raw, mode_annot, mode_text, mode_firstline]
+def mode_direct(p):
+    """``record.format(fmt)`` builds the text without a file; it must be the text that ``SeqIO.write`` puts into a file."""
+    fmt = p.pick(["fasta", "fasta-2line", "tab", "qual", "fastq", "fastq-solexa", "fastq-illumina"])
+    harness.feature("direct", fmt)
+    records = []
+    lines = []
+    for i in range(p.int(1, 3)):
+        length = p.pick([0, 1, 5, 19, 20, 21, 59, 60, 61, 75, 130]) if p.bool() else p.int(1, 40)
+        seq = dna(p, length, length) if length else ""
+        rid = p.pick([f"r{i}", f"read_{i}/1", "id with space", "", f"r{i}"])
+        description = p.pick(["", f"{rid} second word", "a description", f"{rid}", "two\nlines", "tab\there", f"{rid}x not the id"])
+        rec = SeqRecord(Seq(seq), id=rid, name="name", description=description)
+        key = "solexa_quality" if fmt == "fastq-solexa" and p.bool() else "phred_quality"
+        top = 62 if fmt == "fastq-illumina" else 93
+        how = p.pick(["int", "int", "float", "large"])
+        if how == "int":
+            values = [p.int(0, top) for _ in range(length)]
+        elif how == "float":
+            values = [p.int(0, top * 10) / 10 for _ in range(length)]
+        else:
+            values = [p.pick([0, 9, 10, 99, 100, 1000]) for _ in range(length)]
+        if fmt not in ("fasta", "fasta-2line", "tab") or p.bool():
+            rec.letter_annotations[key] = values
+        records.append(rec)
+        lines.append(f"rec{i} = SeqRecord(Seq({seq!r}), id={rid!r}, description={description!r}); rec{i}.letter_annotations = {dict(rec.letter_annotations)!r}")
+    harness.note("format", fmt)
+    harness.code(*lines, f"records = [{', '.join(f'rec{i}' for i in range(len(records)))}]", "out = io.StringIO()", f"SeqIO.write(records, out, {fmt!r})",
+                 f"print(out.getvalue() == ''.join(r.format({fmt!r}) for r in records))", imports=["import io", "from Bio import SeqIO", "from Bio.Seq import Seq", "from Bio.SeqRecord import SeqRecord"])
+    out = io.StringIO()
+    with harness.rejects(strict=True) as written:
+        SeqIO.write(records, out, fmt)
+    with harness.rejects(strict=True) as direct:
+        texts = [rec.format(fmt) for rec in records]
+    check(written.ok == direct.ok, "record.format and SeqIO.write disagree on whether a record can be written", "direct: same refusals",
+          f"SeqIO.write: {'written' if written.ok else written.error}", f"format: {'text' if direct.ok else direct.error}", MID,
+          "Both are documented as the same output, so a record that one refuses and the other writes gives files that depend on the call used.")
+    if not (written.ok and direct.ok):
+        return
+    why = "record.format is documented as the text that SeqIO.write puts into a file."
+    if fmt == "qual":  # the two writers of QUAL break lines at other columns, so the values are compared
+        def tokens(text):
+            return [line.split() if not line.startswith(">") else line for line in text.splitlines() if line] and \
+                [(part.splitlines()[0], " ".join(part.splitlines()[1:]).split()) for part in text.split(">")[1:]]
+
+        check(tokens(out.getvalue()) == tokens("".join(texts)), "record.format('qual') gives other titles or quality values than SeqIO.write", "direct: same values",
+              tokens(out.getvalue()), tokens("".join(texts)), HIGH, why)
+        check(all(len(line) <= 60 for text in texts for line in text.splitlines()[1:]), "record.format('qual') writes a line of quality values longer than 60 characters",
+              "direct: line length", "<= 60", max((len(line) for text in texts for line in text.splitlines()[1:]), default=0), LOW, why)
+    else:
+        check(out.getvalue() == "".join(texts), f"record.format({fmt!r}) gives another text than SeqIO.write", "direct: same text", out.getvalue()[:600], "".join(texts)[:600], HIGH, why)
+    check(format(records[0], fmt) == texts[0] and f"{records[0]:{fmt}}" == texts[0], "format(record, fmt) gives another text than record.format(fmt)", "direct: format protocol",
+          texts[0][:300], format(records[0], fmt)[:300], MID, why)
+    check(format(records[0], "") == str(records[0]), "format(record, '') is not str(record)", "direct: empty format", str(records[0])[:200], format(records[0], "")[:200], LOW, why)
+
+
+MODES = [mode_sff, mode_maf, mode_qual, mode_raw, mode_annot, mode_text, mode_firstline, mode_direct]
 
 
 def test_one_input(data: bytes) -> None:
