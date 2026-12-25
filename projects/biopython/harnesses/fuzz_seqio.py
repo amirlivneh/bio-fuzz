@@ -187,10 +187,10 @@ def test_one_input(data: bytes) -> None:
     extra = p.pick(["none", "convert", "index", "dict"])
     harness.feature("extra", extra)
     if extra == "convert" and fmt in ("fastq", "fastq-illumina", "fastq-solexa", "genbank", "embl"):
-        target = p.pick(["fasta", "tab"] + ([f for f in ("fastq", "fastq-illumina") if f != fmt] if fmt.startswith("fastq") else
+        target = p.pick(["fasta", "tab"] + ([f for f in ("fastq", "fastq-illumina", "qual", "fastq-solexa") if f != fmt] if fmt.startswith("fastq") else
                                              [f for f in ("genbank", "embl") if f != fmt]))
         harness.note("convert to", target)
-        if target in QUAL_RANGE and fmt != "fastq-solexa":
+        if target in QUAL_RANGE and fmt != "fastq-solexa" and target != "fastq-solexa":
             lo, hi = QUAL_RANGE[target]
             if any(not lo <= q <= hi for v in shown for q in v["quality"]):
                 return
@@ -198,9 +198,12 @@ def test_one_input(data: bytes) -> None:
         first = write(records, fmt)
         SeqIO.convert(io.StringIO(first), fmt, out, target)
         slow = write(read(first, fmt), target)
-        harness.check(out.getvalue() == slow, f"SeqIO.convert from {fmt} to {target} gives a different file from reading "
-                      "and writing the records", check="convert equals read and write", expected=slow, got=out.getvalue(), why=WHY)
-        if target in QUAL_RANGE and fmt != "fastq-solexa":
+        fast = out.getvalue()
+        if target == "qual":  # the two writers break lines at different places; compare the records
+            fast, slow = ([view(r, "qual") for r in read(text, "qual")] for text in (fast, slow))
+        harness.check(fast == slow, f"SeqIO.convert from {fmt} to {target} gives a different file from reading "
+                      "and writing the records", check="convert equals read and write", expected=slow, got=fast, why=WHY)
+        if target in ("fastq", "fastq-illumina") and fmt != "fastq-solexa":
             conv = [view(r, target) for r in read(out.getvalue(), target)]
             want_q = [v["quality"] for v in shown]
             harness.check([v["quality"] for v in conv] == want_q and [v["seq"] for v in conv] == [v["seq"] for v in shown],
