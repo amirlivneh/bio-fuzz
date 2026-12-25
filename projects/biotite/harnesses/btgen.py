@@ -10,6 +10,7 @@ between the atoms, so two atoms that are far apart ask for tens of gigabytes.
 
 from __future__ import annotations
 
+import shutil
 import sys
 import warnings
 from pathlib import Path
@@ -35,7 +36,12 @@ def use_ccd() -> None:
     if path.exists():
         import biotite.structure.info as info
 
-        info.set_ccd_path(path)
+        if hasattr(info, "set_ccd_path"):
+            info.set_ccd_path(path)
+        else:  # older versions, replayed by `biofuzz bisect`, read it from their own folder only
+            own = Path(info.__file__).with_name(path.name)
+            if not own.exists():
+                shutil.copy(path, own)
 
 
 def mode_seeds(modes: int, each: int = 8, size: int = 400) -> list[bytes]:

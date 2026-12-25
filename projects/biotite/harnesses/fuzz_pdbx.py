@@ -106,7 +106,7 @@ def structure(p):
             harness.code("print(pdbx.get_structure(file, model=1, include_bonds=True).bonds)")
             got = {tuple(map(int, b[:2])) for b in pdbx.get_structure(again, model=1, include_bonds=True).bonds.as_array()}
             want = {tuple(map(int, b[:2])) for b in atoms.bonds.as_array()}
-            place = struc.get_all_residue_positions(first)
+            place = struc.get_residue_positions(first, np.arange(first.array_length()))
             inside = lambda s: {b for b in s if place[b[0]] == place[b[1]]}  # noqa: E731
             harness.check(want <= got, "A bond is lost in a PDBx round trip", check="round trip: bonds", expected=sorted(want), got=sorted(got), why=WHY)
             if inside(want):

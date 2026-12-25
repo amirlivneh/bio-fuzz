@@ -208,7 +208,8 @@ class History:
                 cache.mkdir(parents=True)
                 with tempfile.TemporaryDirectory(dir=self.root) as tmp:
                     self._export(commit, Path(tmp), ["."])
-                    env = dict(os.environ, PATH=f"{python.parent}{os.pathsep}{os.environ.get('PATH', '')}")
+                    env = dict(os.environ, PATH=f"{python.parent}{os.pathsep}{os.environ.get('PATH', '')}",
+                               PROJECT_DIR=str(self.project.path))
                     res = subprocess.run(["bash", "-ec", build], cwd=tmp, env=env, capture_output=True, text=True,
                                          errors="replace", stdin=subprocess.DEVNULL)
                     if res.returncode != 0:

@@ -21,8 +21,8 @@ install:
   - 'pip download --quiet --no-deps --only-binary=biotite --dest upstream/biotite-wheel biotite==2.0.0'
   - python -m zipfile -e upstream/biotite-wheel/biotite-2.0.0-*.whl upstream/biotite-wheel/files
   - python -c "import pathlib, shutil, sys; d = pathlib.Path(sys.prefix, 'share', 'biotite-ccd'); d.mkdir(parents=True, exist_ok=True); shutil.copy('upstream/biotite-wheel/files/biotite/structure/info/components.bcif', d)"
-# For `biofuzz bisect`: the Rust core is compiled once for each version of its source.
-build_native: python -m pip install --quiet setuptools setuptools-scm setuptools-rust numpy && SETUPTOOLS_SCM_PRETEND_VERSION=0.0.1 python setup.py --quiet build_rust --inplace --release
+# For `biofuzz bisect`: the Rust and Cython modules are compiled once for each version of their source.
+build_native: python -m pip install --quiet setuptools setuptools-rust cython numpy && python "$PROJECT_DIR/build_native.py"
 native_sources: [src/rust, Cargo.toml, Cargo.lock]
 # Per-target settings: see projects/chemprop/project.yaml for the list.
 targets:

@@ -122,7 +122,7 @@ def round_trip(p):
             harness.code("print(pdb.PDBFile.read('out.pdb').get_structure(model=1, include_bonds=True).bonds)")
             got = {tuple(map(int, b[:2])) for b in pdb.PDBFile.read(io.StringIO(text)).get_structure(model=1, include_bonds=True).bonds.as_array()}
             water = struc.filter_solvent(atoms)
-            place = struc.get_all_residue_positions(atoms)
+            place = struc.get_residue_positions(atoms, np.arange(atoms.array_length()))
             want = {(int(i), int(j)) for i, j, _ in atoms.bonds.as_array() if place[i] != place[j] or any(atoms.hetero[k] and not water[k] for k in (i, j))}
             harness.check(want <= got, "A bond of a hetero atom or between residues is lost in a PDB round trip", check="round trip: bonds", expected=sorted(want), got=sorted(got), why=WHY)
 
