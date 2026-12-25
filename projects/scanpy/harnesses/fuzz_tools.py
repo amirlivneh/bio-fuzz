@@ -99,11 +99,22 @@ def graph(adata, k):
 def leiden(p, adata):
     graph(adata, min(p.int(2, 10), adata.n_obs))
     kw = {"resolution": harness.setting("resolution", p.pick([1.0, 0.1, 0.5, 2.0, 5.0, 0.0]), 1.0)}
-    flavor = harness.setting("flavor", p.pick(["leidenalg", "igraph"]), "leidenalg")
+    flavor = harness.setting("flavor", p.pick(["leidenalg", "igraph", "networkit"]), "leidenalg")
     kw["flavor"] = flavor
     kw["n_iterations"] = harness.setting("n_iterations", p.pick([-1, 2, 1]), -1)
     if flavor == "igraph":
         kw["directed"] = False
+    if flavor == "networkit":
+        kw["n_jobs"] = 1  # NetworKit repeats a result bit for bit only on one thread (documented)
+        if p.bool():
+            kw["directed"] = False
+        refused = p.pick([None, None, None, {"directed": True}, {"partition_type": object}])
+        if refused:
+            harness.code(f"sc.tl.leiden(adata, flavor='networkit', copy=True, **{refused!r})")
+            with harness.rejects(ValueError) as r0:
+                sc.tl.leiden(adata, flavor="networkit", copy=True, **refused)
+            harness.check(not r0.ok, f"leiden with the networkit flavor accepts {next(iter(refused))}, which it documents as refused",
+                          check="leiden networkit refusal", expected="ValueError", got="clusters", priority=harness.LOW)
     kw["use_weights"] = harness.setting("use_weights", p.bool(), True)
     restrict = p.bool() and len(adata.obs["group"].cat.categories) > 1
     if restrict:
@@ -130,6 +141,11 @@ def leiden(p, adata):
         harness.check(not bad, "leiden returns a cluster that is not connected in the neighbor graph", check="leiden clusters connected",
                       expected="connected clusters (the Leiden algorithm guarantees it)", got="; ".join(bad),
                       why="A disconnected cluster lumps unrelated cells into one cell type.")
+    if flavor == "networkit" and not restrict:
+        names = sorted(map(int, lab.cat.categories))
+        harness.check(names == list(range(len(names))) and lab.nunique() == len(names),
+                      "leiden with the networkit flavor names its clusters with gaps, or keeps a cluster without cells", check="leiden networkit names",
+                      expected=list(range(lab.nunique())), got=names, priority=harness.LOW)
     out2 = sc.tl.leiden(adata, rng=seed, copy=True, **kw)
     harness.check(list(out2.obs[col]) == list(lab), "leiden gives different clusters for the same seed", check="leiden reproducible",
                   expected=list(lab), got=list(out2.obs[col]))

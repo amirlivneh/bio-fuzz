@@ -13,6 +13,8 @@ install:
   - pip install "scanpy[leiden,scanpy2,scrublet,dask] @ git+https://github.com/scverse/scanpy@{commit}" scikit-misc openpyxl
   # The libraries that the vs_scipy and vs_sklearn targets compare with. Scanpy needs them too.
   - pip install scikit-learn statsmodels networkx
+  # NetworKit: the third implementation that sc.tl.leiden can use (tools target).
+  - pip install networkit
   # The plots target draws with HoloViews (part of scanpy2) on the Bokeh and Matplotlib backends.
   - pip install bokeh matplotlib
 # Parameters that older versions know under another name, for `biofuzz bisect`.
