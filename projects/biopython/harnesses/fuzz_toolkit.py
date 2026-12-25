@@ -28,7 +28,9 @@ import gzip
 import io
 import math
 import os
+import re
 import shutil
+import sqlite3
 import tempfile
 
 from biofuzz import harness
@@ -367,6 +369,92 @@ def scop_shape(scop):
     return out
 
 
+class MySQLStandIn:
+    """An SQLite database behind the parts of the MySQLdb interface that ``Bio.SCOP`` uses.
+
+    ``Bio.SCOP`` writes SQL in the MySQL dialect: ``%s`` marks a value, an ``INDEX`` clause sits inside
+    ``CREATE TABLE``, and one value may come without a tuple around it.
+    """
+
+    def __init__(self):
+        self.db = sqlite3.connect(":memory:")
+
+    def cursor(self):
+        return self
+
+    def execute(self, sql, values=()):
+        sql = re.sub(r",\s*INDEX \(\w+\)", "", sql).replace("%s", "?")
+        if not isinstance(values, (tuple, list)):
+            values = (values,)
+        self.result = self.db.execute(sql, tuple(v if isinstance(v, (int, float, str, type(None))) else str(v) for v in values))
+
+    def fetchone(self):
+        return self.result.fetchone()
+
+    def fetchall(self):
+        return self.result.fetchall()
+
+
+def scop_database(p, scop, nodes):
+    """The same tree through the database backend: tables written by ``Scop``, then a ``Scop`` that reads nodes from them on demand."""
+    why = "The database backend is the fast way to use SCOP. It must give the same tree as the files."
+    harness.code("scop.write_hie_sql(db); scop.write_cla_sql(db); scop.write_des_sql(db)  # db: a MySQLdb connection", "lazy = Scop(db_handle=db)")
+    db = MySQLStandIn()
+    with harness.rejects(strict=True) as r:
+        scop.write_hie_sql(db)
+        scop.write_cla_sql(db)
+        scop.write_des_sql(db)
+        lazy = Scop(db_handle=db)
+    if not r.ok:
+        return
+    domains = {s: n for s, n in nodes.items() if n["type"] == "px"}
+    for _ in range(p.int(1, 4)):
+        sunid = p.pick(sorted(nodes))
+        node = nodes[sunid]
+        got = lazy.getNodeBySunid(sunid)
+        check(got is not None and (got.sunid, got.type, got.sccs, got.description) == (sunid, node["type"], node["sccs"], node["desc"]),
+              "A node read from the database has another type, sccs or description than the files give it", "scop database: node",
+              (sunid, node["type"], node["sccs"], node["desc"]), str(got), why=why)
+        if got is None:
+            continue
+        check([c.sunid for c in got.getChildren()] == node["children"] and (got.getParent().sunid if got.getParent() else None) == node["parent"],
+              "A node read from the database has another parent or other children than the files give it", "scop: database links",
+              (node["parent"], node["children"]), ((got.getParent().sunid if got.getParent() else None), [c.sunid for c in got.getChildren()]), why=why)
+    if domains:
+        sunid = p.pick(sorted(domains))
+        node = domains[sunid]
+        dom = lazy.getDomainBySid(node["sid"])
+        check(dom is not None and dom.sunid == sunid and str(dom.residues).endswith(str(Residues(node["residues"]))) and dom.residues.pdbid == node["pdb"],
+              "getDomainBySid on the database returns another domain or other residues than the files give", "scop database: domain by sid",
+              (sunid, node["residues"]), str(dom), why=why)
+        if dom is not None:
+            for level in LEVELS[:6]:
+                up = dom.getAscendent(level)
+                check(up is not None and up.sunid == node["path"][level], f"On the database, Domain.getAscendent gives another {level} node than the hierarchy holds",
+                      "scop database: ascendent", node["path"][level], up.sunid if up is not None else None, why=why)
+    start = p.pick(sorted(s for s, n in nodes.items() if n["type"] != "px"))
+    classes = None
+    for level in LEVELS:
+        if LEVELS.index(level) <= (LEVELS.index(nodes[start]["type"]) if nodes[start]["type"] in LEVELS else -1):
+            continue
+        layer = [start]
+        while layer and nodes[layer[0]]["type"] != level:
+            layer = [c for n in layer for c in nodes[n]["children"]]
+        got = sorted(n.sunid for n in lazy.getNodeBySunid(start).getDescendents(level))
+        if nodes[start]["type"] == "ro" and level == "cl":
+            classes = (sorted(layer), got)  # checked last: the other checks do not depend on it
+            continue
+        check(got == sorted(layer), f"On the database, getDescendents('{level}') gives other nodes than the hierarchy holds below the node", "scop database: descendents",
+              sorted(layer), got, why=why)
+    check(sorted(d.sunid for d in lazy.getDomains()) == sorted(domains), "On the database, getDomains does not list the domains of the tree", "scop database: domains",
+          sorted(domains), sorted(d.sunid for d in lazy.getDomains()), why=why)
+    check(lazy.getNodeBySunid(99999) is None and lazy.getDomainBySid("d9zzzz_") is None, "On the database, Scop returns a node for an unknown id",
+          "scop database: unknown id", priority=LOW)
+    if classes is not None:
+        check(classes[0] == classes[1], "On the database, getDescendents('cl') of the root does not list the classes", "scop database: classes of the root",
+              classes[0], classes[1], priority=MID, why=why)
+
+
 def mode_scop(p):
     if p.int(0, 3) == 0:
         return mode_raf(p)
@@ -418,6 +506,8 @@ def mode_scop(p):
     check(some.getDescendents(some.type) == [some] or some.type == "ro", "getDescendents of a node's own level is not the node itself", "scop: descendents of own level",
           priority=LOW)
     check(scop.getNodeBySunid(99999) is None and scop.getDomainBySid("d9zzzz_") is None, "Scop returns a node for an unknown id", "scop: unknown id", priority=LOW)
+    if p.int(0, 2) == 0:
+        scop_database(p, scop, nodes)
     harness.code("out = [io.StringIO() for _ in range(3)]", "scop.write_cla(out[0]); scop.write_des(out[1]); scop.write_hie(out[2])",
                  "again = Scop(*[io.StringIO(o.getvalue()) for o in out])")
     out = [io.StringIO(), io.StringIO(), io.StringIO()]
