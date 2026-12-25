@@ -650,7 +650,101 @@ def generated(p, adata):
                       expected="assert_equal passes", got=str(e)[:800], why="A copy or a file that differs from its source loses data.")
 
 
-MODES = [constructors, assignments, assignments, raw_access, categories, writeable, inspect, generated]
+def helper_tools(p, adata):
+    """The other tools of ``anndata.tests.helpers`` that packages use in their own tests: index makers,
+    Dask converters and the store that counts reads."""
+    from anndata.tests import helpers
+
+    why = "Other packages build their tests on these helpers. A helper that returns the wrong rows or counts makes those tests pass on wrong code."
+    part = p.pick(["subsets", "dask", "store"])
+    harness.feature("helper tools", part)
+    seed = p.int(0, 255)
+    if part == "subsets":
+        if adata.n_obs < 3 or not adata.obs_names.is_unique:
+            return
+        maker = p.pick(helpers._SUBSET_FUNCS)
+        harness.note("subset maker", maker.__name__)
+        harness.code(f"np.random.seed({seed})", f"index = helpers.{maker.__name__}(adata.obs_names)", "print(adata[index].shape)", imports=["from anndata.tests import helpers"])
+        np.random.seed(seed)
+        single = maker.__name__.startswith("single")
+        index = maker(adata.obs_names, min_size=1 if single else 2)
+        with harness.rejects(strict=True) as r:
+            view = adata[index]
+        if not r.ok:
+            return
+        rows = view.n_obs
+        low = 1 if single else 2
+        harness.check(low <= rows <= adata.n_obs and (rows == 1 or not single), "An index maker of anndata's test helpers selects fewer rows than its minimum, or more than exist",
+                      check=f"helper tools: index maker size ({maker.__name__})", expected=f"{low} to {adata.n_obs} rows", got=rows, why=why, priority=harness.LOW)
+        harness.check(set(view.obs_names) <= set(adata.obs_names) and view.obs_names.is_unique, "An index maker selects a row twice, or a row that does not exist",
+                      check="helper tools: index maker rows", expected="rows of the object, each once", got=list(view.obs_names)[:8], why=why, priority=harness.LOW)
+    elif part == "dask":
+        rng = np.random.default_rng(seed)
+        dense = rng.integers(0, 3, (p.int(1, 6), p.int(1, 5))).astype(np.float32)
+        source = p.pick([np.asarray, sp.csr_matrix, sp.csc_matrix, sp.csr_array])(dense)
+        convert = p.pick(["as_dense_dask_array", "as_sparse_dask_array", "as_sparse_dask_matrix"])
+        twice = p.bool()
+        harness.note("dask helper", dict(convert=convert, source=type(source).__name__, twice=twice))
+        harness.code(f"got = helpers.{convert}(source)  # source: {type(source).__name__} of shape {dense.shape}", imports=["from anndata.tests import helpers"])
+        with harness.rejects(strict=True) as r:
+            lazy = getattr(helpers, convert)(source)
+            if twice:  # a Dask array as the input takes another branch
+                lazy = helpers.as_dense_dask_array(lazy) if p.bool() else helpers.as_sparse_dask_array(lazy)
+            got = lazy.compute()
+        if not r.ok:
+            return
+        harness.check(lazy.shape == dense.shape and adgen.same_array(dense, adgen._dense(got)), "A Dask converter of anndata's test helpers changes the values or the shape",
+                      check=f"helper tools: {convert} keeps the values", expected=dense.tolist(), got=adgen._dense(got).tolist(), why=why, priority=harness.LOW)
+        harness.check(all(size <= (extent + 1) // 2 for sizes, extent in zip(lazy.chunks, dense.shape) for size in sizes) or twice,
+                      "A Dask converter does not split each axis into chunks of half its length", check="helper tools: chunks are half an axis", expected="half of each axis",
+                      got=lazy.chunks, why=why, priority=harness.LOW)
+    else:
+        import zarr
+        from zarr.storage import MemoryStore
+
+        if adata.isbacked or adata.n_obs == 0 or adata.n_vars == 0:
+            return
+        store = MemoryStore()
+        with harness.rejects(strict=True) as r:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                adata.write_zarr(store)
+        if not r.ok:
+            return
+        tracked = helpers.AccessTrackingStore(store)
+        keys = ["obs", "var", "X", "layers"]
+        tracked.initialize_key_trackers(keys)
+        read = p.pick(["obs", "var", "X"])
+        if read == "X" and adata.X is None:
+            read = "obs"
+        harness.code("store = MemoryStore(); adata.write_zarr(store)", "tracked = helpers.AccessTrackingStore(store)", f"tracked.initialize_key_trackers({keys!r})",
+                     f"ad.io.read_elem(zarr.open_group(tracked, mode='r')[{read!r}])", f"print({{k: tracked.get_access_count(k) for k in {keys!r}}})",
+                     imports=["import zarr", "from zarr.storage import MemoryStore", "from anndata.tests import helpers"])
+        with harness.rejects(strict=True) as r:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                ad.io.read_elem(zarr.open_group(tracked, mode="r")[read])
+        if not r.ok:
+            return
+        counts = {key: tracked.get_access_count(key) for key in keys}
+        others = [key for key in ("obs", "var", "X") if key != read]
+        harness.check(counts[read] > 0 and len(tracked.get_subkeys_accessed(read)) > 0 and len(tracked.get_accessed_keys(read)) == counts[read],
+                      "The counting store reports no read for the element that was read", check="helper tools: the read element is counted", expected="at least one read", got=counts, why=why,
+                      priority=harness.LOW)
+        # "var" is part of the path of X only through names such as "varm": compare exact prefixes
+        strays = {key: [k for k in tracked.get_accessed_keys(key) if k.split("/")[0] == key] for key in others}
+        harness.check(not any(strays.values()), "Reading one element also reads another element of the store", check="helper tools: other elements are not read", expected="no read",
+                      got={k: v[:3] for k, v in strays.items() if v}, why="A partial read that touches other elements downloads data that the user did not ask for.")
+        tracked.reset_key_trackers()
+        harness.check(all(tracked.get_access_count(key) == 0 for key in keys), "reset_key_trackers keeps old counts", check="helper tools: reset clears the counts", expected=0,
+                      got={key: tracked.get_access_count(key) for key in keys}, why=why, priority=harness.LOW)
+        with harness.rejects(KeyError, strict=True) as r:
+            tracked.get_access_count("never tracked")
+        harness.check(not r.ok, "The counting store returns a count for a key that it does not track", check="helper tools: an unknown key is refused", expected="KeyError", got="a count",
+                      why=why, priority=harness.LOW)
+
+
+MODES = [constructors, assignments, assignments, raw_access, categories, writeable, inspect, generated, helper_tools]
 
 
 def test_one_input(data: bytes) -> None:
