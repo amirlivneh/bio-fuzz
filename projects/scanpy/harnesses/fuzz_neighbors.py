@@ -154,6 +154,31 @@ def neighbors(p, adata, preset):
     harness.check(not diffs, "sc.pp.neighbors: " + (diffs[0].split(":")[0] if diffs else ""), check=f"neighbors {metric} {method}",
                   expected="brute-force nearest neighbors", got="; ".join(diffs)[:1500],
                   why="The neighbor graph decides the clusters and the embeddings; wrong neighbors merge or split cell types.")
+    # tail draw: the same graph from the stored distances
+    given = p.pick(["none", "sparse", "dense", "callable metric"])
+    rows = np.diff(D.tocsr().indptr)
+    if given == "none" or k > n or not np.all(rows == k - 1) or D.nnz == 0 or D.data.min() <= 0:
+        return
+    harness.feature("distances given", given)
+    other = adata.copy()
+    harness.code(f"sc.pp.neighbors(other, distances=adata.obsp['distances'], n_neighbors={k}, method={method!r})")
+    if given == "callable metric":
+        with harness.rejects(TypeError) as r:
+            sc.pp.neighbors(other, distances=D.copy(), n_neighbors=k, method=method, metric=lambda a, b: 0.0)
+        harness.check(not r.ok, "sc.pp.neighbors accepts a metric function together with given distances", check="neighbors: metric function with distances",
+                      expected="TypeError", got="a graph")
+        return
+    with harness.rejects(strict=True) as r:
+        sc.pp.neighbors(other, distances=D.copy() if given == "sparse" else D.toarray(), n_neighbors=k, method=method)
+    if not r.ok:
+        return
+    again = scgen.dense(other.obsp["connectivities"])
+    # Scanpy keeps n_neighbors - 1 distances per cell, so the graph may differ in weights from the first one.
+    fine = again.shape == Cd.shape and np.all(np.isfinite(again)) and again.min() >= -1e-9 and again.max() <= 1 + 1e-6 and close(again, again.T, atol=1e-6)
+    harness.check(fine, "sc.pp.neighbors builds a graph with invalid weights from valid given distances",
+                  check=f"neighbors: graph from given distances ({method})", expected="finite symmetric weights between 0 and 1",
+                  got=dict(finite=bool(np.all(np.isfinite(again))), shape=again.shape),
+                  why="Distances from another tool must give a usable graph; a NaN weight breaks clustering and embeddings.")
 
 
 def embeddings(p, adata, preset):
