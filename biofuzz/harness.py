@@ -1320,6 +1320,26 @@ def _replay(test_one_input: Callable[[bytes], None], roots: list[str]) -> None:
         os._exit(0)
 
 
+def mode_seeds(*counts: int, per: int = 4) -> list[bytes]:
+    """Starting inputs for a harness whose first draws select a mode.
+
+    ``counts`` holds the number of options of the first draw, of the second draw, and so on. The
+    result has ``per`` inputs of several sizes for each combination, so that a short run reaches
+    every mode at once. :class:`Params` reads its values from the end of an input, so the last
+    byte holds the first draw. Pass it as ``seeds=lambda: harness.mode_seeds(len(MODES))``.
+    """
+    import itertools
+    import random
+
+    out = []
+    for number, picks in enumerate(itertools.product(*(range(count) for count in counts))):
+        for index in range(per):
+            rng = random.Random(number * 1000 + index)
+            size = (24, 96, 256, 600)[index % 4]
+            out.append(bytes(rng.randrange(256) for _ in range(size)) + bytes(reversed(picks)))
+    return out
+
+
 def run(test_one_input: Callable[[bytes], None], about: str | None = None, *, seeds: Any = None,
         tokens: Any = None, time_limit: float = 0, separator: bytes = b"") -> None:
     """Entry point for a harness. See the module docstring for the modes.

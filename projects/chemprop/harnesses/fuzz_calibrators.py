@@ -306,4 +306,4 @@ def test_one_input(data: bytes) -> None:
 
 
 if __name__ == "__main__":
-    harness.run(test_one_input)
+    harness.run(test_one_input, seeds=lambda: harness.mode_seeds(len(KINDS)))

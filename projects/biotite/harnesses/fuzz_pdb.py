@@ -245,4 +245,4 @@ def altlocs(p):
 
 
 if __name__ == "__main__":
-    harness.run(test_one_input, about=__doc__)
+    harness.run(test_one_input, about=__doc__, seeds=lambda: btgen.mode_seeds(5))

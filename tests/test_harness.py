@@ -251,3 +251,12 @@ def test_a_call_of_a_deprecated_function_is_not_a_finding(monkeypatch):
         with pytest.raises(ZeroDivisionError):
             harness._wrap(lambda data: public.kept(), limit)(b"")
     assert private.old is old
+
+
+def test_mode_seeds_reach_every_combination_of_the_first_draws():
+    seen = set()
+    for blob in harness.mode_seeds(3, 5, per=2):
+        p = harness.Params(blob)
+        seen.add((p.pick("abc"), p.int(0, 4)))
+    assert len(seen) == 15
+
