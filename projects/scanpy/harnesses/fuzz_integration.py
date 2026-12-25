@@ -22,11 +22,13 @@ Each input draws count data with a batch column, the settings preset, and one of
    up to 1, and a cell that carries one clear hashtag is assigned to it.
 6. ``sc.pp.normalize_shifted_clr`` (``alpha``) vs ``log1p(4 * alpha * x)`` minus its row mean;
    dense equals sparse.
-7. The ``sc.external`` wrappers for scanorama, MAGIC, TriMap, PHATE and PhenoGraph, with small stand-ins
+7. The ``sc.external`` wrappers for scanorama, MAGIC, TriMap, PHATE, PhenoGraph, Wishbone, Palantir,
+   Harmony time series, SAM, pypairs and mnnpy, with small stand-ins
    for those packages (none is installed, and no input needs one): each wrapper hands the documented
    data and settings to the package, and stores the result at the documented place, in place or as a copy.
 """
 
+from importlib.machinery import ModuleSpec
 import sys
 import types
 import warnings
@@ -46,6 +48,7 @@ with harness.instrumented_imports("scanpy"):
     import scanpy.external as sce
     import scanpy.external.pp._magic as magic_wrapper
     import scanpy.external.tl._phenograph as phenograph_wrapper
+    import scanpy.external.tl._pypairs as pypairs_wrapper
 
 import scgen  # noqa: E402
 
@@ -474,16 +477,239 @@ def install_stand_ins():
         n = np.asarray(data).shape[0]
         return np.arange(n) % 3, sp.coo_matrix(np.eye(n)), 0.25
 
-    for name, members in (("scanorama", {"assemble": assemble}), ("magic", {"MAGIC": MAGIC}), ("trimap", {"TRIMAP": TRIMAP}), ("phate", {"PHATE": PHATE}),
-                          ("phenograph", {"cluster": cluster})):
+    def c_wishbone(data, **kw):
+        CALLS.append(("wishbone", dict(kw, data=np.array(data))))
+        n = data.shape[0]
+        return {"Trajectory": np.arange(n, dtype=float) * 3.0 + 5.0, "Branches": np.arange(n) % 3 + 1.0}
+
+    def run_diffusion_maps(df, **kw):
+        CALLS.append(("palantir diffusion", dict(kw, data=df)))
+        n = df.shape[0]
+        vectors = pd.DataFrame(np.arange(n * kw["n_components"], dtype=float).reshape(n, kw["n_components"]), index=getattr(df, "index", None))
+        return {"EigenVectors": vectors, "EigenValues": pd.Series(np.arange(kw["n_components"], dtype=float)), "T": sp.identity(n, format="csr") * 0.5}
+
+    def determine_multiscale_space(dm_res, n_eigs=None):
+        CALLS.append(("palantir multiscale", {"n_eigs": n_eigs}))
+        return dm_res["EigenVectors"].iloc[:, : n_eigs or 2] + 0.5
+
+    def run_magic_imputation(data, dm_res, n_steps=3):
+        CALLS.append(("palantir imputation", {"n_steps": n_steps}))
+        return data * 2.0
+
+    def run_palantir(ms_data, **kw):
+        CALLS.append(("palantir run", dict(kw, data=ms_data)))
+        return ("palantir result", kw["early_cell"])
+
+    def augmented_affinity_matrix(**kw):
+        CALLS.append(("harmony", kw))
+        n = kw["data_df"].shape[0]
+        return sp.identity(n, format="csr") * 2.0, sp.identity(n, format="csr")
+
+    def force_directed_layout(affinity, index):
+        return pd.DataFrame(np.arange(2.0 * len(index)).reshape(len(index), 2), index=index)
+
+    class SAM:
+        def __init__(self, counts, inplace):
+            CALLS.append(("sam", {"inplace": inplace}))
+            self.adata = counts if inplace else counts.copy()
+
+        def run(self, **kw):
+            CALLS.append(("sam run", kw))
+            self.adata.uns.update(nnm="graph", preprocess_args={"a": 1}, run_args=dict(kw), ranked_genes=list(self.adata.var_names))
+
+    def mnn_correct(*datas, **kw):
+        CALLS.append(("mnn", dict(kw, count=len(datas), normalization=sys.modules["mnnpy"].settings.normalization)))
+        return datas[0], ["pairs"], ["angles"]
+
+    def sandbag(**kw):
+        CALLS.append(("sandbag", kw))
+        return {"G1": [("a", "b")]}
+
+    def cyclone(**kw):
+        CALLS.append(("cyclone", kw))
+        return pd.DataFrame({"G1": [0.5]})
+
+    space = types.SimpleNamespace
+    modules = {
+        "scanorama": {"assemble": assemble}, "magic": {"MAGIC": MAGIC}, "trimap": {"TRIMAP": TRIMAP}, "phate": {"PHATE": PHATE}, "phenograph": {"cluster": cluster},
+        "wishbone": {}, "wishbone.core": {"wishbone": c_wishbone},
+        "palantir": {}, "palantir.utils": {"run_diffusion_maps": run_diffusion_maps, "determine_multiscale_space": determine_multiscale_space, "run_magic_imputation": run_magic_imputation},
+        "palantir.core": {"run_palantir": run_palantir},
+        "harmony": {"core": space(augmented_affinity_matrix=augmented_affinity_matrix), "plot": space(force_directed_layout=force_directed_layout)},
+        "samalg": {"SAM": SAM}, "mnnpy": {"settings": space(normalization=None), "mnn_correct": mnn_correct},
+        "pypairs": {"settings": space()}, "pypairs.pairs": {"sandbag": sandbag, "cyclone": cyclone},
+    }
+    for name, members in modules.items():
         module = types.ModuleType(name)
+        module.__spec__ = ModuleSpec(name, None)
         module.__dict__.update(members)
         sys.modules[name] = module
     # The wrappers ask the package metadata for the installed version; the stand-ins have none.
-    magic_wrapper.pkg_version = phenograph_wrapper.pkg_version = lambda name: Version("99.0")
+    magic_wrapper.pkg_version = phenograph_wrapper.pkg_version = pypairs_wrapper.pkg_version = lambda name: Version("99.0")
 
 
 install_stand_ins()
+
+
+def wrap_wishbone(p, adata, X0, pca, why):
+    n = adata.n_obs
+    adata.obsm["X_diffmap"] = pca
+    names = list(adata.obs_names)
+    start = p.pick([names[p.int(0, n - 1)], names[p.int(0, n - 1)], "no such cell"])
+    branch = p.bool()
+    components = p.pick([(1, 2, 3), (0, 1), [3]])
+    waypoints = p.pick(["few", "too many", "names", "names with a stranger"])
+    present = [names[i] for i in sorted({p.int(0, n - 1) for _ in range(3)})]
+    num = {"few": p.int(1, n), "too many": n + p.int(1, 5), "names": present, "names with a stranger": present + ["stranger"]}[waypoints]
+    harness.note("case", dict(start_cell=start, branch=branch, components=components, num_waypoints=num))
+    harness.code(f"sce.tl.wishbone(adata, {start!r}, branch={branch}, components={components!r}, num_waypoints={num!r})  # with a stand-in for wishbone.core.wishbone")
+    refused = start == "no such cell" or waypoints == "too many"
+    with harness.rejects(RuntimeError) as r:
+        sce.tl.wishbone(adata, start, branch=branch, components=components, num_waypoints=num)
+    harness.check(r.ok != refused, "sc.external.tl.wishbone accepts a start cell or a waypoint count that it documents as refused, or the reverse", check="wishbone: refusals",
+                  expected="RuntimeError" if refused else "accepted", got="accepted" if r.ok else repr(r.error))
+    if not r.ok:
+        return
+    sent = CALLS[0][1]
+    harness.check(sent["s"] == names.index(start) and close(sent["data"], pca[:, list(components)]) and sent["branch"] == branch,
+                  "sc.external.tl.wishbone passes another start cell or other diffusion components to the package", check="wishbone: start and components",
+                  expected=(names.index(start), list(components)), got=(sent["s"], sent["data"].shape), why=why)
+    want = np.arange(n) / max(n - 1, 1)
+    harness.check(close(adata.obs["trajectory_wishbone"], want) and ("branch_wishbone" in adata.obs) == branch, "sc.external.tl.wishbone does not store the trajectory scaled to 0 to 1, or the branches",
+                  check="wishbone: stored results", expected=want, got=adata.obs["trajectory_wishbone"].to_numpy(), why=why)
+    if isinstance(num, list):
+        harness.check(list(sent["num_waypoints"]) == present, "sc.external.tl.wishbone keeps only the waypoints that are not in the data, although it says that it removes those",
+                      check="wishbone: waypoints in the data are kept", expected=present, got=sent["num_waypoints"], priority=harness.MID,
+                      why="With one unknown name in the list, the trajectory is computed from that unknown name alone and every waypoint the user chose is dropped.")
+
+
+def wrap_palantir(p, adata, X0, pca, why):
+    n = adata.n_obs
+    names = list(adata.obs_names)
+    adata.obsm["X_pca"] = pca
+    adata.obsp["distances"] = sp.identity(n, format="csr") * 3.0
+    adata.obsp["mine"] = sp.identity(n, format="csr") * 7.0
+    kw = {"n_components": p.int(1, 4), "knn": p.int(2, 9), "use_adjacency_matrix": p.bool(), "distances_key": p.pick([None, "mine"]), "n_eigs": p.pick([None, 1]),
+          "impute_data": p.bool(), "n_steps": p.int(1, 4), "copy": p.bool()}
+    harness.note("case", kw)
+    harness.code(f"out = sce.tl.palantir(adata, **{kw!r})  # with stand-ins for palantir.utils")
+    with harness.rejects(strict=True) as r:
+        out = sce.tl.palantir(adata, **kw)
+    if not r.ok:
+        return
+    target = out if kw["copy"] else adata
+    harness.check((out is None) != kw["copy"] and ("X_palantir_multiscale" in adata.obsm) != kw["copy"], "sc.external.tl.palantir(copy=...) changes or returns the wrong object", check="palantir: copy", got=type(out).__name__)
+    sent = CALLS[0][1]["data"]
+    if kw["use_adjacency_matrix"]:
+        want = 7.0 if kw["distances_key"] else 3.0
+        harness.check(sp.issparse(sent) and sent[0, 0] == want, "sc.external.tl.palantir passes another distance matrix than distances_key names", check="palantir: input", expected=want, got=repr(sent), why=why)
+    else:
+        harness.check(isinstance(sent, pd.DataFrame) and list(sent.index) == names and close(sent.to_numpy(), pca), "sc.external.tl.palantir does not pass the PCA coordinates by cell name",
+                      check="palantir: input", why=why)
+    vectors = np.arange(n * kw["n_components"], dtype=float).reshape(n, kw["n_components"])
+    harness.check(close(target.obsm["X_palantir_diff_comp"], vectors) and close(target.uns["palantir_EigenValues"], np.arange(kw["n_components"]))
+                  and close(target.obsm["X_palantir_multiscale"], vectors[:, : kw["n_eigs"] or 2] + 0.5) and target.obsp["palantir_diff_op"][0, 0] == 0.5,
+                  "sc.external.tl.palantir stores the results under other keys than documented", check="palantir: stored results", got=(sorted(target.obsm), sorted(target.uns)), why=why)
+    harness.check(("palantir_imp" in target.layers) == kw["impute_data"] and (not kw["impute_data"] or close(scgen.dense(target.layers["palantir_imp"]), X0 * 2.0)),
+                  "sc.external.tl.palantir does not store the imputed data as a layer when asked", check="palantir: imputation", got=sorted(map(str, target.layers)), why=why)
+    early = names[p.int(0, n - 1)]
+    result = sce.tl.palantir_results(target, early, knn=kw["knn"], num_waypoints=5)
+    sent = CALLS[-1][1]
+    harness.check(result == ("palantir result", early) and list(sent["data"].index) == names and close(sent["data"].to_numpy(), target.obsm["X_palantir_multiscale"]) and sent["knn"] == kw["knn"],
+                  "sc.external.tl.palantir_results does not pass the multiscale space by cell name", check="palantir: results call", got=result, why=why)
+
+
+def wrap_harmony(p, adata, X0, pca, why):
+    n = adata.n_obs
+    times = [f"t{p.int(0, 3)}" for _ in range(n)]
+    categorical = p.int(0, 4) > 0
+    adata.obs["time"] = pd.Categorical(times) if categorical else times
+    copy = p.bool()
+    kw = {"n_neighbors": p.int(2, 9), "n_components": p.pick([None, 3])}
+    harness.note("case", dict(times=times, categorical=categorical, copy=copy, **kw))
+    harness.code(f"adata.obs['time'] = {'pd.Categorical(' if categorical else '('}{times!r})", f"out = sce.tl.harmony_timeseries(adata, 'time', copy={copy}, **{kw!r})  # with a stand-in for harmony")
+    with harness.rejects(ValueError) as r:
+        out = sce.tl.harmony_timeseries(adata, "time", copy=copy, **kw)
+    harness.check(r.ok == categorical, "sc.external.tl.harmony_timeseries accepts a time column that is not categorical, or refuses a categorical one", check="harmony time series: refusals",
+                  expected="accepted" if categorical else "ValueError", got="accepted" if r.ok else repr(r.error))
+    if not r.ok:
+        return
+    target = out if copy else adata
+    harness.check((out is None) != copy and ("X_harmony" in adata.obsm) != copy, "sc.external.tl.harmony_timeseries(copy=...) changes or returns the wrong object", check="harmony time series: copy", got=type(out).__name__)
+    levels = sorted(set(times))
+    pairs = [[a, b] for a, b in zip(levels, levels[1:])]
+    got = np.asarray(target.uns["harmony_timepoint_connections"]).tolist()
+    harness.check(got == pairs and target.uns["harmony_timepoint_var"] == "time", "sc.external.tl.harmony_timeseries does not connect each time point with the next one", check="harmony time series: connections",
+                  expected=pairs, got=got, why=why)
+    harness.check(close(target.obsm["X_harmony"], np.arange(2.0 * n).reshape(n, 2)) and target.obsp["harmony_aff"][0, 0] == 1.0 and target.obsp["harmony_aff_aug"][0, 0] == 2.0,
+                  "sc.external.tl.harmony_timeseries stores the layout or the two affinity matrices under the wrong keys", check="harmony time series: stored results", got=sorted(target.obsp), why=why)
+    sent = CALLS[0][1]
+    harness.check(sent["n_neighbors"] == kw["n_neighbors"] and sent["pc_components"] == kw["n_components"] and close(sent["data_df"].to_numpy(), X0), "sc.external.tl.harmony_timeseries passes other data or settings to the package",
+                  check="harmony time series: settings", got={k: v for k, v in sent.items() if k in ("n_neighbors", "pc_components")})
+
+
+def wrap_sam(p, adata, X0, pca, why):
+    inplace = p.bool()
+    kw = {"max_iter": p.int(1, 9), "k": p.int(2, 9), "weight_pcs": p.bool(), "n_pcs": p.pick([None, 5]), "standardization": p.pick(["Normalizer", "StandardScaler", "None"])}
+    harness.note("case", dict(inplace=inplace, **kw))
+    harness.code(f"out = sce.tl.sam(adata, inplace={inplace}, **{kw!r})  # with a stand-in for samalg.SAM")
+    with harness.rejects(strict=True) as r:
+        out = sce.tl.sam(adata, inplace=inplace, **kw)
+    if not r.ok:
+        return
+    holder = out.adata if inplace else out[1]
+    harness.check((inplace and holder is adata) or (not inplace and isinstance(out, tuple) and holder is not adata and "sam" not in adata.uns),
+                  "sc.external.tl.sam(inplace=...) returns or changes the wrong object", check="sam: inplace", got=type(out).__name__)
+    sam_uns = holder.uns.get("sam", {})
+    harness.check(sorted(sam_uns) == ["nnm", "preprocess_args", "ranked_genes", "run_args"] and not [k for k in ("nnm", "preprocess_args", "run_args", "ranked_genes") if k in holder.uns],
+                  "sc.external.tl.sam does not move its four results under uns['sam']", check="sam: results under one key", got=(sorted(sam_uns), sorted(holder.uns)), why=why)
+    sent = CALLS[1][1]
+    want = {"max_iter": kw["max_iter"], "k": kw["k"], "weight_PCs": kw["weight_pcs"], "npcs": kw["n_pcs"], "preprocessing": kw["standardization"]}
+    harness.check(all(sent[k] == v for k, v in want.items()), "sc.external.tl.sam passes other settings to SAM", check="sam: settings", expected=want, got=sent)
+
+
+def wrap_mnn(p, adata, X0, pca, why):
+    count = p.int(1, 3)
+    half = adata.n_obs // 2
+    datas = [adata[:half].copy(), adata[half:].copy(), adata.copy()][:count]
+    jobs = p.pick([1, 2, 4])
+    kw = {"k": p.int(2, 30), "batch_key": p.pick(["batch", "sample"]), "svd_dim": p.pick([None, 3])}
+    harness.note("case", dict(objects=count, n_jobs=jobs, **kw))
+    harness.code(f"out = sce.pp.mnn_correct(*parts, n_jobs={jobs}, **{kw!r})  # {count} objects, with a stand-in for mnnpy.mnn_correct")
+    with harness.rejects(strict=True) as r:
+        out = sce.pp.mnn_correct(*datas, n_jobs=jobs, **kw)
+    if not r.ok:
+        return
+    if count < 2:
+        harness.check(not CALLS and out[0][0] is datas[0] and out[1:] == ([], []), "sc.external.pp.mnn_correct of one object does not return it unchanged", check="mnn: one object", got=repr(out)[:200])
+        return
+    sent = CALLS[0][1]
+    harness.check(sent["count"] == count and all(sent[k] == v for k, v in kw.items()) and sent["normalization"] == ("single" if jobs < 2 else "parallel"),
+                  "sc.external.pp.mnn_correct passes other objects or settings to mnnpy", check="mnn: settings", expected=dict(kw, normalization="single" if jobs < 2 else "parallel"),
+                  got={k: v for k, v in sent.items() if k != "var_index"})
+    harness.check(out[0] is datas[0] and out[1] == ["pairs"] and out[2] == ["angles"], "sc.external.pp.mnn_correct does not return the three results of mnnpy", check="mnn: returned values", got=repr(out)[:200])
+
+
+def wrap_pypairs(p, adata, X0, pca, why):
+    genes = [str(g) for g in adata.var_names[:2]]
+    if p.bool():
+        kw = {"annotation": {"G1": [0, 1]}, "fraction": p.pick([0.65, 0.5]), "filter_genes": p.pick([None, genes])}
+        harness.code(f"out = sce.tl.sandbag(adata, **{kw!r})  # with a stand-in for pypairs.pairs.sandbag")
+        out = sce.tl.sandbag(adata, **kw)
+        sent = CALLS[0][1]
+        ok = out == {"G1": [("a", "b")]} and sent["data"] is adata and all(sent[k] == v for k, v in kw.items())
+    else:
+        kw = {"marker_pairs": {"G1": [("a", "b")]}, "iterations": p.int(1, 50), "min_iter": p.int(1, 9), "min_pairs": p.int(1, 9)}
+        harness.code(f"out = sce.tl.cyclone(adata, **{kw!r})  # with a stand-in for pypairs.pairs.cyclone")
+        out = sce.tl.cyclone(adata, **kw)
+        sent = CALLS[0][1]
+        ok = isinstance(out, pd.DataFrame) and sent["data"] is adata and all(sent[k] == v for k, v in kw.items())
+    harness.check(ok, "A pypairs wrapper passes other data or settings to the package, or returns another result", check="pypairs: call and result", expected=kw, got={k: v for k, v in sent.items() if k != "data"})
+    settings = sys.modules["pypairs"].settings
+    harness.check(settings.n_jobs == sc.settings.n_jobs and settings.verbosity == sc.settings.verbosity, "A pypairs wrapper does not hand the Scanpy settings to pypairs", check="pypairs: settings")
+
+
+MORE_WRAPPERS = {"wishbone": wrap_wishbone, "palantir": wrap_palantir, "harmony": wrap_harmony, "sam": wrap_sam, "mnn": wrap_mnn, "pypairs": wrap_pypairs}
 
 
 def wrappers(p, adata):
@@ -491,11 +717,14 @@ def wrappers(p, adata):
     rng = np.random.default_rng(p.int(0, 999))
     pca_key = "X_pca" if v1() else "pca"
     pca = np.round(rng.normal(size=(n, 4)), 3)
-    which = p.pick(["scanorama", "magic", "trimap", "phate", "phenograph"])
+    which = p.pick(["scanorama", "magic", "trimap", "phate", "phenograph", "wishbone", "palantir", "harmony", "sam", "mnn", "pypairs"])
     harness.feature("wrapper", which)
     why = "A wrapper that stores a result at the wrong cells or under another key gives later steps wrong data without an error."
     X0 = scgen.dense(adata.X).astype(float)
     CALLS.clear()
+    if which in MORE_WRAPPERS:
+        MORE_WRAPPERS[which](p, adata, X0, pca, why)
+        return
     if which == "scanorama":
         basis, adjusted = p.pick([("X_pca", "X_scanorama"), ("emb", "fixed")])
         adata.obsm[basis] = pca
