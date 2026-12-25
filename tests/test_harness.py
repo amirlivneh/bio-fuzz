@@ -235,6 +235,14 @@ def test_a_call_of_a_deprecated_function_is_not_a_finding(monkeypatch):
     public, private = types.ModuleType("someproject.api"), types.ModuleType("someproject._old")
     public.old = private.old = old
     public.kept = kept
+
+    class Placeholder:
+        """What a project leaves in place of an optional package that is not installed."""
+
+        def __getattr__(self, name):
+            raise ImportError(name)
+
+    public.missing = Placeholder()
     monkeypatch.setitem(sys.modules, public.__name__, public)
     monkeypatch.setitem(sys.modules, private.__name__, private)
     harness._skip_deprecated(["someproject"])

@@ -753,7 +753,11 @@ def _skip_deprecated(packages: Iterable[str]) -> None:
         if parts[0] not in packages or any(p.startswith("_") for p in parts):
             continue
         for name, value in list(vars(module).items()):
-            if getattr(value, "__deprecated__", None) and callable(value) and not isinstance(value, type):
+            try:
+                marked = getattr(value, "__deprecated__", None)
+            except Exception:  # noqa: BLE001 - a placeholder for a missing optional package raises on every attribute
+                continue
+            if marked and callable(value) and not isinstance(value, type):
                 setattr(module, name, stub(f"{module_name}.{name}"))
 
 
