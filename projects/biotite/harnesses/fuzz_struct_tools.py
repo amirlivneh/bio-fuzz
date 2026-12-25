@@ -89,6 +89,15 @@ def hbonds(p):
     cross = sorted(map(tuple, struc.hbond(atoms, first, ~first, cutoff_dist=dist, cutoff_angle=angle).tolist()))
     want = [x for x in got if first[x[0]] != first[x[2]] and first[x[0]] == first[x[1]]]
     harness.check(cross == want, "hbond between two selections differs from the bonds of the whole structure", check="hbond: selections", expected=want, got=cross, why=WHY)
+    if p.bool() and (atoms.element == "H").any():
+        bare = atoms.copy()
+        bare.bonds = None
+        harness.code("bare = atoms.copy()", "bare.bonds = None", f"print({call.format('bare')})")
+        with harness.rejects(strict=True) as r:
+            by_distance = rows(bare)
+        if r.ok:
+            harness.check(by_distance == got, "hbond finds other bonds when the hydrogens are found by distance instead of the bond list", check="hbond: without a bond list",
+                          expected=got[:12], got=by_distance[:12], why=WHY)
 
 
 def pairs(p):
@@ -197,6 +206,24 @@ def surface(p):
         again = struc.sasa(atoms[shuffled], vdw_radii=radii, ignore_ions=ions, point_number=300)
         harness.check(np.allclose(area[shuffled], again, atol=1.5, equal_nan=True), "sasa depends on the order of the atoms", check="sasa: atom order", why=WHY)
         harness.check(not (area < 0).any(), "sasa gives a negative area", check="sasa: negative", got=float(np.nanmin(area)), why=WHY)
+    if not p.bool():
+        return
+    starts = struc.get_residue_starts(atoms, add_exclusive_stop=True)
+    if len(starts) < 3:
+        return
+    cut = int(starts[p.int(1, len(starts) - 2)])
+    first, second = atoms[:cut], atoms[cut:]
+    options = {"vdw_radii": radii, "point_density": p.pick([15.0, 5.0]), "interface_distance": p.pick([8.0, 4.0, 12.0]), "band_width": p.pick([1.5, 0.0])}
+    harness.code(f"first, second = atoms[:{cut}], atoms[{cut}:]", f"print(struc.shape_complementarity(first, second, **{options!r}), struc.shape_complementarity(second, first, **{options!r}))")
+    with harness.rejects(KeyError, ValueError) as r:
+        one = struc.shape_complementarity(first, second, **options)
+        other = struc.shape_complementarity(second, first, **options)
+    if not r.ok:
+        return
+    why = "Shape complementarity scores how well two molecules fit. It ranks docking models and designed binders."
+    harness.check(np.isnan(one) or -1.0 - 1e-6 <= one <= 1.0 + 1e-6, "shape_complementarity is outside -1 to 1", check="shape complementarity: range", expected="-1 to 1", got=float(one), why=why)
+    harness.check((np.isnan(one) and np.isnan(other)) or abs(one - other) <= 1e-6, "shape_complementarity depends on which molecule is given first",
+                  check="shape complementarity: order of the molecules", expected=float(one), got=float(other), why=why)
 
 
 def sequence(p):
