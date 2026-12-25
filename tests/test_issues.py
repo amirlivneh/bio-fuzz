@@ -269,3 +269,16 @@ def test_readiness_and_bisect_keep_each_others_labels():
     issue["body"] = issue["body"].replace("**Introduced by** [", "**First commit that can run this input:** [")
     sync_origin_labels(api, issue, log=quiet)
     assert [c[1].rsplit("/", 1)[-1] for c in calls[-2:]] == ["culprit-found", "regression"] and calls[-1][0] == "DELETE"
+
+
+def test_a_new_hit_replaces_a_saved_input_that_stopped_failing():
+    gh = FakeGitHub()
+    file_issues(_report(input_b64="AAAA"), gh, log=quiet)
+    issue = gh.issues[0]
+    for _ in range(2):
+        mark_reproduction(gh, issue, False, "c1", log=quiet)
+    file_issues(_report(commit="def456", input_b64="BBBB"), gh, log=quiet)
+    assert "biofuzz-input: BBBB" in issue["body"] and "biofuzz-passes" not in issue["body"]
+    assert "[`abc123`]" in issue["body"].split("First seen")[1].split("\n")[0]
+    assert STALE_LABEL not in issue["labels"]
+    assert mark_reproduction(gh, issue, False, "c2", log=quiet) != "closed as fixed"

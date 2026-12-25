@@ -544,13 +544,20 @@ def file_issues(report: dict, api: Api, run_url: str = "", dry_run: bool = False
         ready = _READY_RE.search(old)
         how_match = _FOUND_RE.search(old)  # about the first time; a later run cannot tell it again
         how = how_match.group(0) if how_match else ""
-        if (not fmt or int(fmt.group(1)) < FORMAT_VERSION) and issue_signature(issue) == sig:  # older layout: rewrite, keeping first seen
+        # The bug is still there but the saved input stopped failing, often because the harness now reads its
+        # bytes differently. Without the new input, verify-issues would close the issue as fixed.
+        stale = issue["state"] == "open" and bool(_PASSES_RE.search(old))
+        # Older layout or stale input: rewrite, keeping first seen.
+        if stale or (not fmt or int(fmt.group(1)) < FORMAT_VERSION) and issue_signature(issue) == sig:
             fs = _FIRST_SEEN_RE.search(old)
             new_body = body(report, f, run_url, first_seen=fs.group(1) if fs else "", hits=hits,
                             readiness=ready.group(0) if ready else "", how_found=how)
             introduced = _BISECT_RE.search(old)  # still true; a reopened issue below is searched again
             if introduced:
                 new_body = new_body.replace("\n### Reproduce", "\n" + introduced.group(0) + "\n\n### Reproduce", 1)
+            new_body += "".join("\n" + m.group(0).strip() for m in _VARIANT_RE.finditer(old))
+            if stale and STALE_LABEL in _label_names(issue) and not dry_run:
+                api("DELETE", f"issues/{num}/labels/{urllib.parse.quote(STALE_LABEL)}", None)
             if not dry_run:  # the title follows the layout (readable summaries, "rejects the input")
                 api("PATCH", f"issues/{num}", {"title": title(project, f)})
         else:
