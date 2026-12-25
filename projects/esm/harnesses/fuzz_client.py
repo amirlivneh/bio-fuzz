@@ -2243,7 +2243,45 @@ def sagemaker(p):
         close(forge_client)
 
 
-FUNCTIONS = [values, esm3, sampling, esmc, folding, errors, batch, parallel, handles, refusals, proteins, task_handles, sagemaker]
+def factories(p):
+    """The functions of ``esm.sdk`` that build a client: the model family, the address, the token and the timeout reach the client."""
+    import esm.sdk as sdk
+
+    kind = p.pick(["client", "esmc_client", "esmfold2_client", "parallel_executor"])
+    harness.feature("factory", kind)
+    if kind == "parallel_executor":
+        attempts, progress = p.int(1, 12), p.bool()
+        harness.code(f"executor = sdk.parallel_executor(max_attempts={attempts}, show_progress={progress})", imports=["import esm.sdk as sdk"])
+        executor = sdk.parallel_executor(max_attempts=attempts, show_progress=progress)
+        harness.check(isinstance(executor, ForgeParallelExecutor) and executor.max_attempts == attempts and executor.show_progress == progress,
+                      "parallel_executor builds an executor with other settings than it was given", check="factory executor settings",
+                      expected=dict(max_attempts=attempts, show_progress=progress),
+                      got=dict(max_attempts=getattr(executor, "max_attempts", None), show_progress=getattr(executor, "show_progress", None)), why=WHY)
+        return
+    family = {"client": "esm3", "esmc_client": "esmc", "esmfold2_client": "esmfold2"}[kind]
+    model = p.pick([f"{family}-open", f"{family}.1-fast", f"{family}-300m-2024-12", "esm3-sm-open-v1", "esmc-600m-2024-12", "esmfold2", "other-model", ""])
+    token = p.pick(["token", "key-123", ""])
+    timeout = p.pick([125, None, 7])
+    address = p.pick([URL, "http://second.invalid"])
+    harness.code(f"made = sdk.{kind}(model={model!r}, url={address!r}, token={token!r}, request_timeout={timeout})", imports=["import esm.sdk as sdk"])
+    with harness.rejects(ValueError, RuntimeError, strict=True) as r:
+        made = getattr(sdk, kind)(model=model, url=address, token=token, request_timeout=timeout)
+    if model.startswith(family) and not token:
+        harness.check(not r.ok and isinstance(r.error, RuntimeError), f"esm.sdk.{kind} builds a client without a token", check="factory needs a token", expected="RuntimeError",
+                      got="a client" if r.ok else repr(r.error), why="A client without a token fails at the first request with an error of the server instead.")
+        return
+    harness.check(r.ok == model.startswith(family), f"esm.sdk.{kind} does not refuse exactly a model of another family", check="factory model family",
+                  expected=model.startswith(family), got=r.ok, why="A client for another model family sends requests that the server answers with another kind of result.")
+    if not r.ok:
+        return
+    want_type = {"client": ESM3ForgeInferenceClient, "esmc_client": ESMCForgeInferenceClient, "esmfold2_client": SequenceStructureForgeInferenceClient}[kind]
+    got = dict(type=type(made).__name__, model=made.model, url=made.url, token=made.token, request_timeout=made.request_timeout)
+    want = dict(type=want_type.__name__, model=model, url=address, token=token, request_timeout=timeout)
+    harness.check(got == want, f"esm.sdk.{kind} builds a client with another model, address, token or timeout than it was given", check="factory client settings",
+                  expected=want, got=got, why="The request then goes to another server, with another key, or waits for another time than the caller chose.")
+
+
+FUNCTIONS = [values, esm3, sampling, esmc, folding, errors, batch, parallel, handles, refusals, proteins, task_handles, sagemaker, factories]
 
 
 def test_one_input(data: bytes) -> None:
