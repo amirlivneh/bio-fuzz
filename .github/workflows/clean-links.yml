@@ -1,6 +1,6 @@
 # Rewrite the upstream links of existing issues and comments, so that they add no "mentioned this" entry to
 # upstream pull requests, issues and commits (biofuzz/links.py). New texts get such links when they are
-# written. Run this by hand after an older version of bio-fuzz, or a person, wrote plain links.
+# written. It also removes the "Possibly related upstream" list of older issues. Run this by hand after an older version of bio-fuzz, or a person, wrote plain links.
 
 name: clean-links
 

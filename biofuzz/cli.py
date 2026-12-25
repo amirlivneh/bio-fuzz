@@ -290,7 +290,7 @@ def _unpack_corpora(artifacts: Path, dest: Path) -> None:
 
 
 def cmd_readiness(a) -> int:
-    """Releases affected, regression range and related upstream issues for every open issue; then
+    """Releases affected and regression range for every open issue; then
     the regression oracle (latest release against the development branch on each corpus)."""
     project = load_project(a.project)
     dev = a.upstream_commit or _resolve(project.repo, project.branch)
@@ -398,7 +398,7 @@ def main(argv=None) -> int:
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(fn=cmd_file_issues)
 
-    s = sub.add_parser("readiness", help="releases affected, regression range, related upstream issues; regression oracle")
+    s = sub.add_parser("readiness", help="releases affected, regression range; regression oracle")
     s.add_argument("project")
     s.add_argument("--repo", required=True)
     s.add_argument("--upstream-commit", default="")
@@ -425,7 +425,7 @@ def main(argv=None) -> int:
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(fn=cmd_bisect)
 
-    s = sub.add_parser("clean-links", help="rewrite the upstream links of existing issues so that they leave no trace upstream")
+    s = sub.add_parser("clean-links", help="rewrite the upstream links of existing issues so that they leave no trace upstream, and drop retired sections")
     s.add_argument("--repo", required=True)
     s.add_argument("--pause", type=float, default=5.0, help="seconds between two edits")
     s.add_argument("--dry-run", action="store_true")

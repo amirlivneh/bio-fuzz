@@ -5,13 +5,13 @@ For one project this module
 * builds an isolated environment for the development branch and for each of the latest releases
   (git tags), with the project's own install commands;
 * replays the saved input of every open issue in each environment and writes the result into the
-  issue's *Upstream status* block: which releases are affected, whether an earlier release gives
-  the right answer (a regression), and which upstream issues look related;
+  issue's *Upstream status* block: which releases are affected, and whether an earlier release
+  gives the right answer (a regression);
 * runs each target's corpus on the latest release and on the development branch and reports
   values that changed (the regression oracle). No hand-written reference is needed: the last
   release is the reference.
 
-Nothing here talks to the upstream repository except read-only searches.
+Nothing here writes to the upstream repository.
 """
 
 from __future__ import annotations
@@ -153,7 +153,7 @@ def _same_bug(signature: str, result: dict) -> str:
     return "other"
 
 
-def status_lines(signature: str, dev: str, results: list[tuple[str, dict]], related: list[dict] | None,
+def status_lines(signature: str, dev: str, results: list[tuple[str, dict]],
                  dev_result: dict | None = None, never_worked: bool = False) -> tuple[list[str], list[str], bool]:
     """Markdown for the Upstream status block, evidence labels, and whether it is a regression.
 
@@ -165,7 +165,7 @@ def status_lines(signature: str, dev: str, results: list[tuple[str, dict]], rela
     """
     if dev_result is not None and _same_bug(signature, dev_result) != "fails":
         return ([f"- Does not reproduce on the development branch (`{dev[:10]}`) from the saved input, so releases "
-                 "were not compared.", *issues._related_lines(related)], [], False)
+                 "were not compared."], [], False)
     states = [(tag, _same_bug(signature, r)) for tag, r in results]
     words = {"fails": "fails the same way", "passes": "passes", "other": "fails differently (inconclusive)",
              "untestable": "could not be tested (the harness does not run on this version)"}
@@ -195,7 +195,6 @@ def status_lines(signature: str, dev: str, results: list[tuple[str, dict]], rela
         elif all(st == "fails" for _, st in states):
             lines.append(f"- Not a recent regression: fails in every release tested, back to {states[0][0]}.")
         lines.append("- Releases tested: " + "; ".join(f"{tag}: {words[st]}" for tag, st in states) + ".")
-    lines += issues._related_lines(related)
     return lines, labels, regression
 
 
@@ -223,11 +222,8 @@ def check_issues(project: Project, api, envs: dict[str, Path], dev_commit: str, 
             continue
         patient = not signature.startswith("hang")
         results = [(tag, replay(envs[tag], project, target, data, patient=patient)) for tag in tags if tag in envs]
-        finding = {"signature": signature, "message": issue.get("title", "").split("] ", 1)[-1],
-                   "exception": (re.match(r"(\w+) in ", signature) or [None, ""])[1]}
-        related = issues.related_upstream(api, project.repo, finding)
         dev_result = replay(envs[dev_commit], project, target, data, patient=patient) if dev_commit in envs else None
-        lines, labels, regression = status_lines(signature, dev_commit, results, related, dev_result,
+        lines, labels, regression = status_lines(signature, dev_commit, results, dev_result,
                                                   issues.never_worked(issue["body"]))
         drop = [lbl for lbl in ("affects-release", "regression") if lbl not in labels]
         issues.update_readiness(api, issue, issues.readiness_block(lines), labels, drop, regression,

@@ -40,8 +40,8 @@ block it: a failure is recorded once per bug and fuzzing continues.
 
 Each new finding opens one issue in this repository (never upstream) with a plain statement of the
 problem, why it matters, the input in readable form, a standalone reproducer, and a priority label.
-An **Upstream status** block says which releases are affected, whether it is a regression, and
-links related upstream issues. An **Introduced by** section names the upstream commit that caused the bug,
+An **Upstream status** block says which releases are affected and whether it is a
+regression. An **Introduced by** section names the upstream commit that caused the bug,
 or says that a dependency did or that the bug is as old as the code. A **How it was found** section says whether
 the test showed the bug at once or only after many inputs.
 

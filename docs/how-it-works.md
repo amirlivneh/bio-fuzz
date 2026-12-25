@@ -177,8 +177,6 @@ answers into an **Upstream status** block at the top of each open issue:
   (label `affects-release`).
 * **Is it a regression?** If an older release passes, the issue names the range of releases in
   which it broke (label `regression`, see below).
-* **Is it already known?** Open and closed upstream issues and pull requests that mention the
-  failing function or message are linked.
 * **Did behavior change silently?** The whole corpus is run on the latest release and on the
   development branch, and every checked output is compared; a difference that remains when the input
   runs alone opens a `behavior-change` issue (set `regression: false` on a target to skip it). Such an issue closes once its saved input
@@ -246,7 +244,7 @@ can also say that:
 `biofuzz bisect --issue` accepts the number of a closed issue too.
 
 New issues start as `triage: needs-triage`; move them by hand to `triage: confirmed`,
-`upstream-candidate`, `reported-upstream` or `fixed-upstream`. Other labels: `default-settings`,
+`upstream-candidate`, `reported-upstream` or `fixed-upstream`. Another label is
 `validation-error`.
 
 ## No traces on upstream pages
@@ -255,6 +253,6 @@ GitHub adds a "mentioned this" entry to an upstream pull request, issue or commi
 it. bio-fuzz therefore links to `redirect.github.com`, which opens the same page and adds no entry.
 `biofuzz/links.py` applies this to every text that bio-fuzz sends to GitHub. Use such links in comments that
 you write by hand too. The `clean-links` workflow (Actions -> clean-links -> Run workflow) rewrites the issues
-and comments that exist already. An entry that is on an upstream page stays there
+and comments that exist already. It also removes the "Possibly related upstream" list that older issues have. An entry that is on an upstream page stays there
 when the link is edited. To remove it, file a copy of the issue with the `refile-issues` workflow, then delete
 the original by hand. bio-fuzz does not fuzz open upstream pull requests.

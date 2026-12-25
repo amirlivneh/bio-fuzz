@@ -34,6 +34,13 @@ def test_the_pull_request_an_issue_was_found_on_is_removed():
     assert links.clean(text, OWN) == "> Found by [bio-fuzz](https://github.com/amirlivneh/bio-fuzz) while fuzzing Demo's `io` target. Kind: x"
 
 
+def test_the_list_of_possibly_related_upstream_issues_is_removed():
+    text = ("- Releases tested: 1.0: passes.\n- Possibly related upstream (found by search, not checked by a person):\n"
+            "  - [#4](https://redirect.github.com/org/demo/issues/4) (open) A title\n  - [#5](https://redirect.github.com/org/demo/pull/5) (closed) B\n"
+            "\n<!-- biofuzz-readiness:end -->\n")
+    assert links.clean(text, OWN) == "- Releases tested: 1.0: passes.\n\n<!-- biofuzz-readiness:end -->\n"
+
+
 def test_the_api_sends_no_plain_upstream_link(monkeypatch):
     sent = []
 
@@ -43,12 +50,11 @@ def test_the_api_sends_no_plain_upstream_link(monkeypatch):
         def read(self): return b"{}"
 
     monkeypatch.setattr(issues.urllib.request, "urlopen", lambda req, timeout: sent.append(json.loads(req.data)) or Answer())
-    related = [{"number": 4, "title": "Like org/demo#3", "url": "https://github.com/org/demo/pull/4", "state": "open"}]
     report = {"project": "demo", "repo": "https://github.com/org/demo", "upstream_commit": SHA}
     finding = {"target": "io", "kind": "wrong-result", "signature": "s", "summary": "Wrong, see https://github.com/org/demo/issues/1"}
-    issues.github_api(OWN, "")("POST", "issues", {"title": "t", "body": issues.body(report, finding, "https://ci/1", related=related)})
+    issues.github_api(OWN, "")("POST", "issues", {"title": "t", "body": issues.body(report, finding, "https://ci/1")})
     text = sent[0]["body"]
-    assert text.count("https://redirect.github.com/org/demo/") == 6
+    assert text.count("https://redirect.github.com/org/demo/") == 4
     assert not re.search(r"//github\.com/org/demo/|org/demo#\d", text)
 
 

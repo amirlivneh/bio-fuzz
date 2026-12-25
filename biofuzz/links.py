@@ -57,9 +57,14 @@ _WHILE_FUZZING_PR = re.compile(r"while fuzzing upstream pull request \[#\d+\]\([
                                r"it has not been seen on the development branch")
 
 
+# The upstream issues that a search returned for an old issue. Most had nothing to do with the bug.
+_POSSIBLY_RELATED = re.compile(r"^- Possibly related upstream \(found by search[^\n]*\n(?:  - \[#\d+\][^\n]*(?:\n|\Z))*", re.MULTILINE)
+
+
 def clean(text: str, own: str) -> str:
-    """``quiet``, and without the pull request that an old issue was found on."""
-    return quiet(_WHILE_FUZZING_PR.sub(r"while fuzzing \1", text), own)
+    """``quiet``, and without what bio-fuzz no longer writes: the pull request that an old issue was found on
+    and the list of possibly related upstream issues."""
+    return quiet(_POSSIBLY_RELATED.sub("", _WHILE_FUZZING_PR.sub(r"while fuzzing \1", text)), own)
 
 
 def clean_all(api, own: str, pause: float = 5.0, dry_run: bool = False, log=print) -> int:

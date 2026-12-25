@@ -14,8 +14,8 @@ key are kept as hidden markers in the issue body, so later runs find the issue a
   hand is kept: bio-fuzz only moves a priority label it set itself.
 
 Every issue carries an *Upstream status* block that answers what a maintainer asks first: which
-releases are affected, since when, whether default settings are enough, and which upstream issues
-look related. ``biofuzz readiness`` (see :mod:`biofuzz.readiness`) keeps that block current.
+releases are affected, since when, and whether default settings are enough. ``biofuzz readiness`` (see
+:mod:`biofuzz.readiness`) keeps that block current.
 Triage moves by hand through the ``triage:`` labels: needs-triage, confirmed,
 upstream-candidate, reported-upstream, fixed-upstream.
 
@@ -51,7 +51,6 @@ EVIDENCE_LABELS = {
     "affects-release": ("0e8a16", "Reproduces on the latest release, not only the development branch"),
     "regression": ("d93f0b", "It used to work: an earlier version gives the right answer"),
     "culprit-found": ("1d76db", "The one upstream commit that the bug comes from is named"),
-    "default-settings": ("5319e7", "Fails with every setting at its default"),
     "validation-error": ("bfdadc", "The project rejects the input on purpose; a defect only if the input is documented as valid"),
     "behavior-change": ("f9d0c4", "A result differs between the latest release and the development branch"),
 }
@@ -106,8 +105,6 @@ def evidence_labels(finding: dict) -> list[str]:
     out = []
     if finding.get("validation"):
         out.append("validation-error")
-    if finding.get("settings") and not finding.get("non_default"):
-        out.append("default-settings")
     if finding.get("kind") == "behavior-change":
         out.append("behavior-change")
     return out
@@ -128,45 +125,6 @@ def _settings_lines(finding: dict) -> list[str]:
 def readiness_block(lines: list[str]) -> str:
     return "\n".join(["<!-- biofuzz-readiness:start -->", "### Upstream status", "", *lines, "",
                       "<!-- biofuzz-readiness:end -->"])
-
-
-def related_upstream(api: Api, upstream_repo: str, finding: dict, limit: int = 5) -> list[dict]:
-    """Upstream issues and pull requests that mention the failing function or the error message."""
-    m = re.match(r"https://github\.com/([^/]+/[^/.]+)", upstream_repo or "")
-    if not m:
-        return []
-    where = _where(finding)
-    func = where.rsplit(":", 1)[-1] if where else ""
-    words = [w for w in re.findall(r"[A-Za-z_]{4,}", _first_line(finding.get("message") or finding.get("summary") or "", 200))
-             if w not in ("with", "that", "this", "from", "must", "have", "should")][:6]
-    queries = []
-    if func and not func.startswith("test_one_input"):
-        queries.append(f'"{func}" {finding.get("exception") or ""}'.strip())
-    if words:
-        queries.append(" ".join(words))
-    found: dict[int, dict] = {}
-    for q in queries:
-        try:
-            url = "https://api.github.com/search/issues?per_page=5&q=" + urllib.parse.quote(f"repo:{m.group(1)} {q}")
-            res = api("GET", url, None) or {}
-        except Exception:  # noqa: BLE001 - search is best effort (rate limits, network)
-            continue
-        for item in (res.get("items") or [])[:5]:
-            found.setdefault(item["number"], {"number": item["number"], "title": item["title"][:100],
-                                              "url": item["html_url"], "state": item["state"]})
-    return list(found.values())[:limit]
-
-
-def _related_lines(related: list[dict] | None) -> list[str]:
-    if related is None:
-        return ["- Related upstream issues: not searched yet."]
-    if not related:
-        return ["- Related upstream issues: none found by searching for the function and the message."]
-    out = ["- Possibly related upstream (found by search, not checked by a person):"]
-    for r in related:
-        text = r["title"].replace("@", "@\u200b")  # never notify people named in upstream titles
-        out.append(f"  - [#{r['number']}]({links.upstream(r['url'])}) ({r['state']}) {text}")
-    return out
 
 
 WHY = {
@@ -265,7 +223,7 @@ def _seen(report: dict, run_url: str) -> str:
 
 
 def body(report: dict, finding: dict, run_url: str, first_seen: str = "", hits: int | None = None,
-         readiness: str = "", related: list[dict] | None = None, how_found: str = "",
+         readiness: str = "", how_found: str = "",
          lookalikes: list[int] | None = None) -> str:
     project, target, kind = report["project"], finding["target"], finding["kind"]
     prio = priority(finding)
@@ -328,8 +286,7 @@ def body(report: dict, finding: dict, run_url: str, first_seen: str = "", hits: 
     if how_found:
         lines += ["", how_found.rstrip()]
     lines += ["", readiness or readiness_block([
-        "- Releases affected: not checked yet (the next `readiness` run replays this input on the latest releases).",
-        *_related_lines(related)])]
+        "- Releases affected: not checked yet (the next `readiness` run replays this input on the latest releases)."])]
 
     lines += ["", "### Reproduce", ""]
     for name, text in (finding.get("files") or {}).items():
@@ -567,8 +524,7 @@ def file_issues(report: dict, api: Api, run_url: str = "", dry_run: bool = False
             if not dry_run:
                 labels = [LABEL, f"project: {project}", f"priority: {priority(f)}", "triage: needs-triage",
                           *evidence_labels(f), *found_label]
-                related = related_upstream(api, report.get("repo", ""), f)
-                text = body(report, f, run_url, related=related, how_found=how, lookalikes=tracker.lookalikes(project, f))
+                text = body(report, f, run_url, how_found=how, lookalikes=tracker.lookalikes(project, f))
                 new = api("POST", "issues", {"title": title(project, f), "body": add_variants(text, f["target"], f.get("variants") or {}),
                                              "labels": labels})
                 tracker.add(new)
