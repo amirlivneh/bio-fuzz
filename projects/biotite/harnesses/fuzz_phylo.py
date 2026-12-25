@@ -79,7 +79,8 @@ def clustering(p):
     check_tree(tree, n, "upgma")
     got = np.asarray(phylo.get_leaf_distances(tree))
     condensed = squareform(d, checks=False)
-    if len(set(np.round(condensed, 6))) == len(condensed):  # with equal distances several trees are right
+    # with equal distances several trees are right, and Biotite computes with 32-bit floats
+    if n == 2 or np.min(np.diff(np.sort(condensed))) > 1e-3:
         z = linkage(condensed, "average")
         heights = np.sort(z[:, 2])
         if n == 2 or np.min(np.diff(heights)) > 1e-3:
