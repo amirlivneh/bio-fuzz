@@ -13,6 +13,8 @@ install:
   - git -C upstream/esm fetch --quiet origin {commit}
   - git -C upstream/esm checkout --quiet FETCH_HEAD
   - pip install -e upstream/esm
+  # DockQ: the assembly target (ProteinComplex.dockq runs the DockQ program). ESM's pyproject.toml pins this revision.
+  - pip install "DockQ @ git+https://github.com/nrontsis/DockQ.git@ba4df5adaad7c77fd60851d0b7b05f2b77061ba2"
   # The ESMFold2 featurizer reads every residue and ligand from the Chemical Component
   # Dictionary (about 400 MB). Downloading it here keeps it out of the fuzzing time.
   - python -c "from huggingface_hub import hf_hub_download; hf_hub_download('biohub/ESMFold2', 'ccd.pkl', revision='8f063b19d1884c0d6ab5906426b0a4134892bafb')"

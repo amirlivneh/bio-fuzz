@@ -15,14 +15,18 @@ checks one group:
    ``concat`` keep every chain and change only the names.
 5. ``chain_adjacency_by_index`` is one row of ``chain_adjacency``.
 6. ``infer_cbeta`` on a complex places the same atoms as on each chain alone.
-7. ``rmsd``, ``lddt_ca`` and ``gdt_ts`` between a complex and a moved copy are perfect when
-   the chains are compared in the given order.
+7. ``rmsd``, ``lddt_ca``, ``gdt_ts`` and ``dockq`` between a complex and a moved copy are perfect
+   when the chains are compared in the given order.
 8. A chain with break tokens splits into the complex that the breaks describe.
 """
 
+import contextlib
 import dataclasses
+import io
+import subprocess
 
 import numpy as np
+from biotite.structure import BadStructureError  # coordinates that a PDB file cannot hold
 import torch
 
 from biofuzz import harness
@@ -261,12 +265,39 @@ def cbeta(p, parts, pc, lines):
                   expected=pc.sequence, got=whole.sequence, why=WHY)
 
 
+def dockq(pc, moved, lines):
+    """The DockQ score between a complex and a moved copy of it is perfect, for every interface."""
+    ids = [c.chain_id for c in pc.chain_iter()]
+    harness.code(*lines, "moved = ProteinComplex.from_chains(...)  # the same complex, rotated and shifted", "print(moved.dockq(complex))", imports=IMPORTS)
+    usable = len(set(ids)) == len(ids) and all(len(i) == 1 for i in ids)
+    # The DockQ program stops when the native complex has no interface, or when a chain is too short to align.
+    with harness.rejects(ValueError, subprocess.CalledProcessError, IndexError, StopIteration, BadStructureError) as r, contextlib.redirect_stderr(io.StringIO()):
+        result = moved.dockq(pc)
+    if not usable:
+        harness.check(not r.ok, "dockq scores a complex with repeated or long chain names, which its PDB files cannot hold", check="dockq chain names",
+                      expected="ValueError", got="a score", why=WHY)
+        return
+    if not r.ok:
+        return
+    harness.feature("score ran", "dockq")
+    harness.check(abs(result.total_dockq - 1.0) < 2e-2, "the DockQ score between a complex and a moved copy of it is not perfect", check="dockq of a moved copy",
+                  expected=1.0, got=result.total_dockq, why="DockQ ranks predicted complexes. A wrong score for a perfect prediction ranks every model wrongly.")
+    harness.check(all(k == v for k, v in result.chain_mapping.items()), "dockq maps the chains of a moved copy to other chains", check="dockq chain mapping",
+                  expected="every chain to itself", got=result.chain_mapping, why=WHY)
+    bad = {pair: (score.DockQ, score.fnat) for pair, score in result.interfaces.items() if abs(score.DockQ - 1.0) > 2e-2 or abs(score.fnat - 1.0) > 1e-6}
+    harness.check(not bad and len(result.interfaces) == result.native_interfaces, "an interface of a moved copy does not have a perfect DockQ score",
+                  check="dockq interfaces", expected="DockQ 1 and fnat 1 for each interface", got=bad or len(result.interfaces), why=WHY)
+
+
 def scores(p, parts, pc, lines):
     r_matrix, t = esmgen.rotation(p)
     moved = ProteinComplex.from_chains([dataclasses.replace(c, atom37_positions=esmgen.apply_rigid(
         c.atom37_positions.astype(np.float64), r_matrix, t).astype(np.float32)) for c in parts])
-    which = p.pick(["rmsd", "lddt_ca", "gdt_ts", "rmsd backbone", "rmsd reflection"])
+    which = p.pick(["rmsd", "lddt_ca", "gdt_ts", "rmsd backbone", "rmsd reflection", "dockq"])
     harness.feature("score", which)
+    if which == "dockq":
+        dockq(pc, moved, lines)
+        return
     kwargs = {"compute_chain_assignment": False}
     if which == "rmsd backbone":
         kwargs["only_compute_backbone_rmsd"] = True
