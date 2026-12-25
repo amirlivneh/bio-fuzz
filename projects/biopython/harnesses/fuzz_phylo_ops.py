@@ -23,16 +23,19 @@ from a tree that the harness builds itself, so it knows every tip, branch length
    ``root_with_outgroup``, ``unroot``, ``randomize``, ``collapse_genera``, ``consensus``,
    ``merge_with_support``, distances and branch-length sums.
 7. ``paml``: PAML control files written by ``Codeml``, ``Baseml`` and ``Yn00`` read back with the
-   same options; ``chi2.cdf_chi2`` vs SciPy.
+   same options; ``chi2.cdf_chi2`` vs SciPy; ``run`` with a stand-in program that writes a results
+   file: results, error for a failed program, refusals, and the working directory after the call.
 """
 
 import contextlib
 import copy
+import glob
 import io
 import math
 import os
 import random
 import shutil
+import sys
 import tempfile
 import warnings
 
@@ -51,7 +54,7 @@ with harness.instrumented_imports("Bio"):
     from Bio.Align import MultipleSeqAlignment
     from Bio.Nexus import Nexus, Trees
     from Bio.Phylo import BaseTree, Consensus, PhyloXML
-    from Bio.Phylo.PAML import baseml, chi2, codeml, yn00
+    from Bio.Phylo.PAML import _paml, baseml, chi2, codeml, yn00
     from Bio.Phylo.TreeConstruction import DistanceCalculator, DistanceTreeConstructor
     from Bio.Seq import Seq
     from Bio.SeqFeature import SeqFeature, SimpleLocation
@@ -962,8 +965,87 @@ def mode_nexus_tree(p):
 PAML_VALUES = [0, 1, 2, 5, 0.4, 1.5, None, 3.0]
 
 
+PAML_PROGRAM = """import sys
+folder = __file__.rsplit('/', 1)[0]
+target = None
+for line in open(sys.argv[1]):
+    if line.split('=')[0].strip() in ('outfile', 'out_file'):
+        target = line.split('=', 1)[1].strip()
+open(target, 'w').write(open(folder + '/reply.txt').read())
+sys.exit(int(open(folder + '/code.txt').read()))
+"""
+
+
+def paml_run(p):
+    """``run`` of the three PAML wrappers with a stand-in program that writes a results file from Biopython's own test data. No PAML program is needed."""
+    kind = p.pick(["codeml", "baseml", "yn00"])
+    harness.feature("paml run", kind)
+    module = {"codeml": codeml, "baseml": baseml, "yn00": yn00}[kind]
+    cls = {"codeml": codeml.Codeml, "baseml": baseml.Baseml, "yn00": yn00.Yn00}[kind]
+    sources = sorted(glob.glob(os.path.join(harness.upstream("Tests", "PAML", "Results"), kind, "**", "*.out"), recursive=True))
+    if not sources:
+        return
+    source = sources[p.int(0, len(sources) - 1)]
+    folder = tempfile.mkdtemp(prefix="biofuzz-paml-run-")
+    cwd = os.getcwd()
+    try:
+        tools, work = os.path.join(folder, "tools"), os.path.join(folder, p.pick(["work", "new folder"]))
+        os.makedirs(tools)
+        if work.endswith("work"):
+            os.makedirs(work)
+        program = os.path.join(tools, kind)
+        with open(program, "w") as fh:
+            fh.write(f"#!{sys.executable} -S\n" + PAML_PROGRAM)
+        os.chmod(program, 0o755)
+        shutil.copy(source, os.path.join(tools, "reply.txt"))
+        case = p.pick(["ok", "ok", "ok", "fails", "no alignment file", "no tree", "no control file", "not parsed"])
+        if case == "no tree" and kind == "yn00":
+            case = "ok"
+        code = p.pick([1, 2, 77]) if case == "fails" else 0
+        open(os.path.join(tools, "code.txt"), "w").write(str(code))
+        ali, tree_file, out = os.path.join(folder, "aln.phy"), os.path.join(folder, "tree.nwk"), os.path.join(folder, "results.out")
+        open(ali, "w").write("x\n")
+        open(tree_file, "w").write("(a,b);\n")
+        kw = {"alignment": ali, "working_dir": work, "out_file": out}
+        if kind != "yn00" and case != "no tree":
+            kw["tree"] = tree_file
+        tool = cls(**kw)
+        if case == "no alignment file":  # the file goes away between the constructor and the run
+            os.remove(ali)
+        ctl = os.path.join(folder, "missing.ctl") if case == "no control file" else None
+        harness.note("case", dict(program=kind, case=case, exit_code=code, results=os.path.relpath(source, harness.upstream("Tests", "PAML", "Results"))))
+        harness.code(f"tool = {kind}.{cls.__name__}(alignment='aln.phy', working_dir={os.path.basename(work)!r}, out_file='results.out'{'' if 'tree' not in kw else ', tree=' + repr('tree.nwk')})",
+                     f"results = tool.run(command='./tools/{kind}'{', ctl_file=' + repr('missing.ctl') if ctl else ''}{', parse=False' if case == 'not parsed' else ''})"
+                     f"  # the stand-in program writes a results file and exits with code {code}", imports=[f"from Bio.Phylo.PAML import {kind}"])
+        expected = {"fails": "PamlError", "no alignment file": "FileNotFoundError", "no tree": "ValueError", "no control file": "FileNotFoundError"}.get(case)
+        try:
+            results = tool.run(command=program, ctl_file=ctl, parse=case != "not parsed")
+            outcome = "accepted"
+        except (ValueError, OSError, _paml.PamlError) as e:
+            results, outcome = None, type(e).__name__
+        here = os.getcwd()
+        os.chdir(cwd)
+        check(outcome == (expected or "accepted"), f"{cls.__name__}.run gives {outcome} where {expected or 'a result'} is documented ({case})", "paml run: outcome", expected or "accepted", outcome)
+        check(here == cwd, f"{cls.__name__}.run leaves the process in another working directory ({case})", "paml run: working directory restored", cwd, here, harness.MID)
+        if outcome != "accepted":
+            return
+        if case == "not parsed":
+            check(results is None and os.path.exists(out), "run(parse=False) returns results or writes no file", "paml run: parse=False")
+            return
+        want = module.read(source)
+        check(repr(results) == repr(want), f"{cls.__name__}.run returns other results than reading the file that the program wrote", "paml run: results", sorted(map(str, want))[:6], sorted(map(str, results or {}))[:6])
+        check(os.path.isdir(work) and os.path.exists(os.path.join(work, os.path.basename(tool.ctl_file))), "run does not write its control file in the working directory", "paml run: control file", got=os.listdir(work) if os.path.isdir(work) else None)
+    finally:
+        os.chdir(cwd)
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def mode_paml(p):
-    if p.int(0, 3) == 0:
+    first = p.int(0, 3)
+    if first == 1:
+        paml_run(p)
+        return
+    if first == 0:
         df = p.pick([1, 2, 3, 5, 10, 40, 0, 2.5])
         # Mostly small statistics: a large one takes the continued-fraction branch, and an endless loop there would use the whole time limit.
         stat = p.pick([0.0, 0.5, 1.5, 2.0, -1.0, 1e-9]) if p.int(0, 7) else p.pick([3.84, 10.0, 55.5, 200.0])
