@@ -338,7 +338,7 @@ def fast(p, msa, rows, headers, how):
     harness.code("fast = FastMSA(msa.array, msa.headers)", imports=IMPORTS)
     with harness.rejects(strict=True) as r:
         fast_msa = FastMSA(msa.array, msa.headers)
-        which = p.pick(["select", "pad", "concat", "bytes"])
+        which = p.pick(["select", "pad", "concat", "bytes", "stack", "uneven", "refusals"])
         harness.feature("fast", which)
         if which == "select":
             idx = [p.int(0, msa.depth - 1) for _ in range(p.int(0, msa.depth))]
@@ -351,6 +351,43 @@ def fast(p, msa, rows, headers, how):
         elif which == "concat":
             got = FastMSA.concat([fast_msa, fast_msa], join_token=None).to_msa()
             want = [s + s for s in msa.sequences]
+        elif which == "stack":
+            keep_query = p.bool()
+            named = p.bool()
+            parts = [FastMSA(msa.array, list(msa.headers) if named else None) for _ in range(p.int(1, 3))]
+            harness.code(f"stacked = FastMSA.stack([fast] * {len(parts)}, remove_query_from_later_msas={not keep_query})", imports=IMPORTS)
+            try:
+                stacked = FastMSA.stack(parts, remove_query_from_later_msas=not keep_query)
+            except AssertionError as e:
+                harness.check(named, "FastMSA.stack cannot stack alignments that have no headers: it passes an empty header list, which the result refuses",
+                              check="fast stack without headers", expected="a stacked alignment without headers", got=repr(e), why=WHY, priority=harness.LOW)
+                raise
+            got = stacked.to_msa()
+            later = msa.sequences if keep_query else msa.sequences[1:]
+            want = msa.sequences + later * (len(parts) - 1)
+            if named:
+                later_names = msa.headers if keep_query else msa.headers[1:]
+                harness.check(got.headers == list(msa.headers) + list(later_names) * (len(parts) - 1), "FastMSA.stack pairs a sequence with the header of another sequence",
+                              check="fast stack headers", expected=list(msa.headers) + list(later_names) * (len(parts) - 1), got=got.headers, why=WHY)
+        elif which == "uneven":
+            extra = p.int(1, 3)
+            deeper = fast_msa.pad_to_depth(msa.depth + extra)
+            harness.code(f"deeper = fast.pad_to_depth({msa.depth + extra})", "joined = FastMSA.concat([fast, deeper], allow_depth_mismatch=True)", imports=IMPORTS)
+            joined = FastMSA.concat([fast_msa, deeper], allow_depth_mismatch=True)
+            got = joined.to_msa()
+            want = [s + s for s in msa.sequences] + ["-" * (2 * msa.seqlen)] * extra
+            names = [f"{h}|{h}" for h in msa.headers] + ["|"] * extra
+            harness.check(got.headers == names, "FastMSA.concat of alignments of different depth pairs the headers of different rows", check="fast uneven headers",
+                          expected=names, got=got.headers, why=WHY)
+        elif which == "refusals":
+            deeper = fast_msa.pad_to_depth(msa.depth + 1)
+            call = p.pick([lambda: FastMSA.concat([]), lambda: FastMSA.concat([fast_msa, fast_msa], join_token="|"), lambda: FastMSA.concat([fast_msa, deeper]),
+                           lambda: fast_msa.pad_to_depth(msa.depth - 1)])
+            with harness.rejects(ValueError, NotImplementedError) as refusal:
+                call()
+            harness.check(not refusal.ok, "FastMSA accepts a join that it documents as an error (no alignment, a join token, different depths, a smaller depth)",
+                          check="fast refusals", expected="ValueError or NotImplementedError", got="accepted", why=WHY)
+            return
         else:
             # FastMSA reads the bytes MSA writes; it has no writer of its own.
             if p.bool():
