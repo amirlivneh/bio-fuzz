@@ -25,8 +25,8 @@ The last byte of the input picks the mode:
    with itself is zero, the loss is symmetric and not negative, the inputs are not changed, and the
    documented refusals hold.
 7. ``odds``: small helpers: ``dev_collate`` against the default collate function, ``run_cmd``,
-   ``progress_bar``, ``evenly_divisible_all_gather`` in one process, and ``reorient_spatial_axes`` against
-   the orientation codes of the two affines.
+   ``progress_bar``, ``evenly_divisible_all_gather`` in one process, ``reorient_spatial_axes`` against
+   the orientation codes of the two affines, and the environment report of ``monai.config.check_env``.
 """
 
 import contextlib
@@ -602,7 +602,7 @@ logging.getLogger("dev_collate").setLevel(logging.CRITICAL + 1)  # the function 
 
 
 def mode_odds(p):
-    part = p.pick(["collate", "collate", "command", "progress", "gather", "reorient", "reorient"])
+    part = p.pick(["collate", "collate", "command", "progress", "gather", "reorient", "reorient", "diagnostics"])
     harness.feature("odds", part)
     rng = np.random.default_rng(p.int(0, 255))
     if part == "collate":
@@ -647,6 +647,21 @@ def mode_odds(p):
         elif kind == "lists":
             check(len(got) == 2 and torch.equal(got[0], torch.stack([b[0] for b in batch])), "dev_collate builds another batch per position than the items hold", "odds: dev_collate per position",
                   2, len(got), why)
+        return
+    if part == "diagnostics":
+        from monai.config import check_env
+
+        text = "".join(p.pick("abc /:") for _ in range(p.int(0, 12)))
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            check_env.fprint(f"home of {check_env.USER} on {check_env.HOST}:", text)
+            first = out.getvalue()
+            check_env.print_platform()
+            fine = check_env.check_torch() and check_env.check_torch_cuda()
+        why = "People paste this report into public bug reports. It promises to hide the user name and the host name."
+        check(first == f"home of <user> on <host>: {text}\n", "The environment report prints the user name or the host name", "odds: report hides user and host", "home of <user> on <host>",
+              first[:80].replace(check_env.USER, "(user name)").replace(check_env.HOST, "(host name)"), why)
+        check(fine, "The environment check reports a broken PyTorch on a working installation", "odds: environment check passes", True, err.getvalue()[:200])
         return
     if part == "command":
         code = p.pick([0, 0, 3])

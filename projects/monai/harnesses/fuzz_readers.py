@@ -18,6 +18,9 @@ gives it. Two readers of one file must agree.
 5. Whole-slide images written as pyramidal TIFF: ``WSIReader`` returns the requested region of the
    requested level, and the level sizes and downsample ratios of the file.
 6. ``itk_image_to_metatensor`` and ``metatensor_to_itk_image`` round trip.
+7. A DICOM segmentation file written with pydicom: ``PydicomReader`` returns one channel per
+   segment with the frames of that segment in slice order, also with ``label_dict``, and refuses
+   a file without the frame descriptions.
 """
 
 import logging
@@ -425,6 +428,93 @@ def mode_bridge(p, seed, work):
               "bridge: affine", lps, np.asarray(back.affine))
 
 
+def mode_dicom_seg(p, seed, work):
+    """A DICOM segmentation file: one frame per slice and segment, read into one channel per segment."""
+    from pydicom.dataset import Dataset
+    from pydicom.uid import SegmentationStorage
+
+    rows, cols, slices, classes = p.int(2, 5), p.int(2, 5), p.int(1, 4), p.int(1, 3)
+    rng = np.random.default_rng(seed)
+    masks = rng.integers(0, 2, (classes, slices, rows, cols)).astype(np.uint8)
+    names = ["liver", "tumor", "vessel"][:classes]
+    order = p.pick(["by segment", "by slice"])
+    described = p.bool()
+    spacing = [p.pick([1.0, 0.5, 2.0]), p.pick([1.0, 0.75, 2.5])]
+    step = p.pick([1.0, 2.5])
+    damage = p.pick(["none", "none", "none", "no frame groups", "no segment of a frame"])
+    pairs = [(c, k) for c in range(classes) for k in range(slices)] if order == "by segment" else [(c, k) for k in range(slices) for c in range(classes)]
+    meta = FileMetaDataset()
+    meta.MediaStorageSOPClassUID = SegmentationStorage
+    meta.MediaStorageSOPInstanceUID = generate_uid()
+    meta.TransferSyntaxUID = ExplicitVRLittleEndian
+    ds = FileDataset("", {}, file_meta=meta, preamble=b"\0" * 128)
+    ds.SOPClassUID, ds.SOPInstanceUID = SegmentationStorage, meta.MediaStorageSOPInstanceUID
+    ds.Modality, ds.PatientName, ds.PatientID = "SEG", "Fuzz", "1"
+    ds.StudyInstanceUID, ds.SeriesInstanceUID = generate_uid(), generate_uid()
+    ds.Rows, ds.Columns, ds.NumberOfFrames = rows, cols, len(pairs)
+    ds.SamplesPerPixel, ds.PhotometricInterpretation = 1, "MONOCHROME2"
+    ds.BitsAllocated = ds.BitsStored = 8
+    ds.HighBit, ds.PixelRepresentation = 7, 0
+    ds.SegmentationType = "FRACTIONAL"
+    segments = []
+    for c, name in enumerate(names):
+        item = Dataset()
+        item.SegmentNumber, item.SegmentLabel = c + 1, name
+        if described:
+            item.SegmentDescription = "about " + name
+        segments.append(item)
+    ds.SegmentSequence = segments
+    groups = []
+    for c, k in pairs:
+        group, ident, place = Dataset(), Dataset(), Dataset()
+        ident.ReferencedSegmentNumber = c + 1
+        if not (damage == "no segment of a frame" and (c, k) == pairs[-1]):
+            group.SegmentIdentificationSequence = [ident]
+        place.ImagePositionPatient = [0.0, 0.0, float(k * step)]
+        group.PlanePositionSequence = [place]
+        groups.append(group)
+    if damage != "no frame groups":
+        ds.PerFrameFunctionalGroupsSequence = groups
+    shared, orient, measure = Dataset(), Dataset(), Dataset()
+    orient.ImageOrientationPatient = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+    measure.PixelSpacing, measure.SliceThickness = spacing, float(step)
+    shared.PlaneOrientationSequence, shared.PixelMeasuresSequence = [orient], [measure]
+    ds.SharedFunctionalGroupsSequence = [shared]
+    ds.PixelData = np.stack([masks[c, k] for c, k in pairs]).tobytes()
+    path = os.path.join(work, "seg.dcm")
+    ds.save_as(path, enforce_file_format=True)
+    labels = [("about " + n) if described else n for n in names]
+    swap = harness.setting("swap_ij", p.bool(), True)
+    mapping = None
+    if p.bool():
+        mapping = {label: classes - 1 - i for i, label in enumerate(labels)}  # the caller asks for the channels in reverse order
+    harness.note("segmentation", dict(rows=rows, columns=cols, slices=slices, segments=labels, frame_order=order, swap_ij=swap, label_dict=mapping, damage=damage))
+    harness.code(f"img = LoadImage(reader=PydicomReader(swap_ij={swap}, label_dict={mapping!r}), image_only=True)('seg.dcm')")
+    with harness.rejects(NotImplementedError) as r:
+        img = LoadImage(reader=PydicomReader(swap_ij=swap, label_dict=dict(mapping) if mapping else None), image_only=True)(path)
+    if damage != "none":
+        check(not r.ok, "PydicomReader reads a segmentation file that lacks the frame descriptions it needs", "PydicomReader: damaged segmentation refused", "NotImplementedError", "an image")
+        return
+    if not r.ok:
+        check(False, "PydicomReader refuses a valid DICOM segmentation file", "PydicomReader: segmentation is read", "an image", repr(r.error)[:200])
+        return
+    got = np.asarray(img)
+    want = np.zeros((rows, cols, slices, classes), dtype=np.uint8)
+    for c in range(classes):
+        channel = c if mapping is None else mapping[labels[c]]
+        want[..., channel] = np.transpose(masks[c], (1, 2, 0))
+    if swap:
+        want = np.swapaxes(want, 0, 1)
+    check(got.shape == want.shape, "PydicomReader returns a segmentation with another shape than rows, columns, slices and segments", "PydicomReader: segmentation shape", want.shape, got.shape)
+    if got.shape != want.shape:
+        return
+    check(np.array_equal(got, want), "PydicomReader puts the frames of a segment into the wrong channel or slice", "PydicomReader: segmentation voxels", want.tolist(), got.tolist())
+    stored = img.meta.get("labels")
+    expected = mapping if mapping is not None else {label: i for i, label in enumerate(labels)}
+    check(dict(stored or {}) == expected, "PydicomReader reports other channel numbers for the segments than it used", "PydicomReader: segmentation labels", expected, stored)
+
+
+MODES.append("dicom_seg")
 RUN = {name: globals()["mode_" + name] for name in MODES}
 
 
