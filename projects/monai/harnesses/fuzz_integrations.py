@@ -116,11 +116,26 @@ def mode_mlflow(p, seed, work):
     artifact = os.path.join(work, "note.txt")
     with open(artifact, "w") as f:
         f.write("hello")
+    # The data sets of the run: file names per sample, logged as inputs of the run.
+    datasets = p.pick(["none", "none", "default", "default", "custom", "empty"])
+    harness.feature("mlflow datasets", datasets)
+    dataset_keys = p.pick(["image", ("image", "label")])
+    sizes = {"train": p.int(1, 4), "val": p.int(1, 3)}
+    dataset_dict = {kind: Dataset([{"image": f"{kind}_image_{i}.nii.gz", "label": f"{kind}_label_{i}.nii.gz"} for i in range(count)]) for kind, count in sizes.items()}
+    handed = []
+    extra = {}
+    if datasets == "default":
+        extra = dict(dataset_dict=dataset_dict, dataset_keys=dataset_keys)
+    elif datasets == "custom":
+        extra = dict(dataset_dict=dataset_dict, dataset_logger=handed.append)
+    elif datasets == "empty":
+        extra = dict(dataset_dict={})
+    harness.note("datasets", {"how": datasets, "keys": dataset_keys, "sizes": sizes})
     with harness.rejects(strict=True) as r:
         handler = MLFlowHandler(tracking_uri=STORE, iteration_log=iteration_log, epoch_log=epoch_log, tag_name=tag, experiment_name=name, run_name="run",
                                 experiment_param=params, state_attributes=attributes, artifacts=artifact if with_artifact else None,
                                 output_transform=(lambda x: x["loss"]) if dict_output else (lambda x: x), close_on_complete=close_on_complete,
-                                artifact_location=os.path.join(work, "artifacts"))
+                                artifact_location=os.path.join(work, "artifacts"), **extra)
         handler.attach(engine)
         engine.run(list(range(length)), max_epochs=epochs)
     if not r.ok:
@@ -152,6 +167,22 @@ def mode_mlflow(p, seed, work):
         if with_artifact:
             names = [a.path for a in client.list_artifacts(run_id)]
             check("note.txt" in names, "MLFlowHandler does not upload the artifact", "mlflow: artifact", ["note.txt"], names)
+        logged = {d.dataset.name: d.dataset for d in client.get_run(run_id).inputs.dataset_inputs}
+        if datasets == "default":
+            check(sorted(logged) == ["train_dataset_0", "val_dataset_0"], "MLFlowHandler does not log each data set of the run once", "mlflow: data sets logged",
+                  ["train_dataset_0", "val_dataset_0"], sorted(logged))
+            for kind, count in sizes.items():
+                check(stored.get(f"{kind}_dataset_0_samples") == str(count) and stored.get(f"{kind}_dataset_0_digest") == getattr(logged.get(f"{kind}_dataset_0"), "digest", None),
+                      "MLFlowHandler stores another number of samples or another digest than the logged data set has", "mlflow: data set size",
+                      {"samples": str(count)}, {k: v for k, v in stored.items() if "dataset" in k})
+                profile = getattr(logged.get(f"{kind}_dataset_0"), "schema", "") or ""
+                for key in ("image", "label"):
+                    check((f'"{key}"' in profile) == (key in ((dataset_keys,) if isinstance(dataset_keys, str) else dataset_keys)), "MLFlowHandler logs other columns of the samples than dataset_keys names",
+                          "mlflow: data set columns", list(((dataset_keys,) if isinstance(dataset_keys, str) else dataset_keys)), profile)
+        else:
+            check(not logged, "MLFlowHandler logs a data set although it has none, or a custom logger is in charge", "mlflow: no data set logged", [], sorted(logged))
+        if datasets == "custom":
+            check(len(handed) == 1 and handed[0] is dataset_dict, "MLFlowHandler does not hand the data sets to the custom logger once", "mlflow: custom data set logger", 1, len(handed))
         status = client.get_run(run_id).info.status
         check((status == "FINISHED") == close_on_complete, "close_on_complete does not decide whether the run is finished after the last epoch",
               "mlflow: run status", "FINISHED" if close_on_complete else "RUNNING", status)
