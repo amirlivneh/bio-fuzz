@@ -19,6 +19,9 @@
    and writing and visit every element once.
 6. Damaged files: a valid file with one part removed, retyped, renamed or cut short is either
    refused or gives an object whose parts all fit its shape and names; reading never hangs.
+7. ``AnnData.unwriteable`` against the writers, for objects with content of many kinds (sets,
+   dates, mixed columns, keys that are not text): what it calls impossible must fail to write,
+   and what it allows should be written.
 """
 
 import bz2
@@ -612,7 +615,81 @@ def nested(p, adata):
                 return
 
 
-MODES = [partial, partial, options, legacy, other_readers, dispatched, damaged, damaged, nested]
+# ------------------------------------------------------------------ can it be written?
+
+EXTRAS = {  # name -> (source text, function that puts the content into the object)
+    "a set in uns": ("adata.uns['k'] = {1, 2}", lambda a: a.uns.__setitem__("k", {1, 2})),
+    "a tuple in uns": ("adata.uns['k'] = (1, 2)", lambda a: a.uns.__setitem__("k", (1, 2))),
+    "a list in uns": ("adata.uns['k'] = [1, 'b']", lambda a: a.uns.__setitem__("k", [1, "b"])),
+    "a list of dictionaries in uns": ("adata.uns['k'] = [{'a': 1}]", lambda a: a.uns.__setitem__("k", [{"a": 1}])),
+    "bytes in uns": ("adata.uns['k'] = b'x'", lambda a: a.uns.__setitem__("k", b"x")),
+    "a complex number in uns": ("adata.uns['k'] = 1j", lambda a: a.uns.__setitem__("k", 1j)),
+    "a complex array in uns": ("adata.uns['k'] = np.array([1j])", lambda a: a.uns.__setitem__("k", np.array([1j]))),
+    "a date array in uns": ("adata.uns['k'] = np.array(['2020-01-01'], dtype='datetime64[D]')", lambda a: a.uns.__setitem__("k", np.array(["2020-01-01"], dtype="datetime64[D]"))),
+    "a mixed object array in uns": ("adata.uns['k'] = np.array([1, 'a'], dtype=object)", lambda a: a.uns.__setitem__("k", np.array([1, "a"], dtype=object))),
+    "a string array in uns": ("adata.uns['k'] = np.array(['b', 'a'], dtype=object)", lambda a: a.uns.__setitem__("k", np.array(["b", "a"], dtype=object))),
+    "a Series in uns": ("adata.uns['k'] = pd.Series([1, 2])", lambda a: a.uns.__setitem__("k", pd.Series([1, 2]))),
+    "a table in uns": ("adata.uns['k'] = pd.DataFrame({'a': [1]})", lambda a: a.uns.__setitem__("k", pd.DataFrame({"a": [1]}))),
+    "a COO matrix in uns": ("adata.uns['k'] = sp.coo_matrix(np.eye(2))", lambda a: a.uns.__setitem__("k", sp.coo_matrix(np.eye(2)))),
+    "a CSR matrix in uns": ("adata.uns['k'] = sp.csr_matrix(np.eye(2))", lambda a: a.uns.__setitem__("k", sp.csr_matrix(np.eye(2)))),
+    "a record array in uns": ("adata.uns['k'] = np.zeros(2, dtype=[('a', 'i4'), ('b', 'f4')])", lambda a: a.uns.__setitem__("k", np.zeros(2, dtype=[("a", "i4"), ("b", "f4")]))),
+    "a masked array in uns": ("adata.uns['k'] = np.ma.masked_array([1, 2], [0, 1])", lambda a: a.uns.__setitem__("k", np.ma.masked_array([1, 2], [0, 1]))),
+    "a nested set in uns": ("adata.uns['k'] = {'x': {'y': {3}}}", lambda a: a.uns.__setitem__("k", {"x": {"y": {3}}})),
+    "an object inside uns": ("adata.uns['k'] = ad.AnnData(np.ones((2, 2)))", lambda a: a.uns.__setitem__("k", ad.AnnData(np.ones((2, 2))))),
+    "a number as uns key": ("adata.uns[5] = 1", lambda a: a.uns.__setitem__(5, 1)),
+    "a slash in an uns key": ("adata.uns['a/b'] = 1", lambda a: a.uns.__setitem__("a/b", 1)),
+    "a mixed column": ("adata.obs['c'] = [1, 'a', 2.0][:adata.n_obs] + [1] * (adata.n_obs - 3)", lambda a: a.obs.__setitem__("c", ([1, "a", 2.0] + [1] * a.n_obs)[: a.n_obs])),
+    "a date column": ("adata.obs['c'] = pd.to_datetime(['2020-01-01'] * adata.n_obs)", lambda a: a.obs.__setitem__("c", pd.to_datetime(["2020-01-01"] * a.n_obs))),
+    "a column of time spans": ("adata.obs['c'] = pd.to_timedelta(range(adata.n_obs), unit='s')", lambda a: a.obs.__setitem__("c", pd.to_timedelta(range(a.n_obs), unit="s"))),
+    "a column of whole numbers with gaps": ("adata.obs['c'] = pd.array([None] * adata.n_obs, dtype='Int64')", lambda a: a.obs.__setitem__("c", pd.array([None] * a.n_obs, dtype="Int64"))),
+    "a column of real numbers with gaps": ("adata.obs['c'] = pd.array([None] * adata.n_obs, dtype='Float64')", lambda a: a.obs.__setitem__("c", pd.array([None] * a.n_obs, dtype="Float64"))),
+    "a column of lists": ("adata.obs['c'] = [[1]] * adata.n_obs", lambda a: a.obs.__setitem__("c", [[1]] * a.n_obs)),
+    "a categorical column of tuples": ("adata.obs['c'] = pd.Categorical([(1, 2)] * adata.n_obs)", lambda a: a.obs.__setitem__("c", pd.Categorical([(1, 2)] * a.n_obs))),
+    "a categorical column of dates": ("adata.obs['c'] = pd.Categorical(pd.to_datetime(['2020-01-01'] * adata.n_obs))", lambda a: a.obs.__setitem__("c", pd.Categorical(pd.to_datetime(["2020-01-01"] * a.n_obs)))),
+    "a number as column name": ("adata.obs[5] = 1", lambda a: a.obs.__setitem__(5, 1)),
+    "a mixed table in obsm": ("adata.obsm['k'] = pd.DataFrame({'a': [object()] * adata.n_obs}, index=adata.obs_names)",
+                              lambda a: a.obsm.__setitem__("k", pd.DataFrame({"a": [object()] * a.n_obs}, index=a.obs_names))),
+    "an object layer": ("adata.layers['k'] = np.full(adata.shape, 'a', dtype=object)", lambda a: a.layers.__setitem__("k", np.full(a.shape, "a", dtype=object))),
+}
+
+
+def writeable(p, adata):
+    """``unwriteable`` against the writers: what it calls impossible must fail, and what it allows should be written."""
+    names = [p.pick(sorted(EXTRAS)) for _ in range(p.int(0, 2))]
+    store = p.pick(["h5", "zarr", None])
+    compat = harness.setting("compat", p.pick(["0.13", "0.14"]), "0.13")
+    harness.feature("extras", len(names), store)
+    for name in names:
+        harness.feature("extra", name)
+        EXTRAS[name][1](adata)
+    harness.note("added", names)
+    harness.code(*[EXTRAS[name][0] for name in names], f"print(adata.unwriteable(store_type={store!r}, compat={compat!r}))",
+                 f"adata.write_h5ad('x.h5ad', compat={compat!r})", f"adata.write_zarr('x.zarr', compat={compat!r})")
+    with harness.rejects(strict=True) as r:
+        answer = adata.unwriteable(store_type=store, compat=compat)
+        again = adata.unwriteable(store_type=store, compat=compat)
+    if not r.ok:
+        return
+    harness.check(isinstance(answer, bool) and answer == again, "unwriteable gives another answer the second time, or no plain True or False", check="unwriteable: stable answer",
+                  expected=answer, got=again, why=WHY)
+    errors = {}
+    for kind, write in (("h5", lambda: adata.write_h5ad(fresh("can.h5ad"), compat=compat)), ("zarr", lambda: adata.write_zarr(fresh("can.zarr"), compat=compat))):
+        if store not in (None, kind):
+            continue
+        try:
+            write()
+        except Exception as e:  # noqa: BLE001 - every failure of a writer counts as "cannot be written"
+            errors[kind] = f"{type(e).__name__}: {str(e)[:200]}"
+    why = "A pipeline asks this before a long computation ends, so that it does not lose the result on a failed write."
+    if answer:
+        harness.check(bool(errors), "unwriteable says that an object cannot be written, but the writers write it", check="unwriteable: no false alarm",
+                      expected="a failed write", got="written without error", why=why)
+    else:
+        harness.check(not errors, "unwriteable says that an object can be written, but a writer refuses it", check="unwriteable: no missed failure",
+                      expected="a written file", got=errors, why=why, priority=harness.LOW)
+
+
+MODES = [partial, partial, options, legacy, other_readers, dispatched, damaged, damaged, nested, writeable]
 
 
 def test_one_input(data: bytes) -> None:
