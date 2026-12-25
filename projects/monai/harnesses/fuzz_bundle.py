@@ -33,6 +33,8 @@ the parser evaluates expressions), together with the value each item must have.
    place that ``save_execute_config`` names.
 6. ``helpers``: ``_get_fake_spatial_shape``, ``resolve_relative_ids``, ``match_refs_pattern``,
    ``_list_latest_versions``, ``_examine_monai_version`` and the component locator.
+10. ``dots``: dot access and bracket access to a configuration (``parser.a.b[0].c``): reads, writes, deletes,
+    container methods, copies and access through a reference, against a plain model of the same steps.
 """
 
 import contextlib
@@ -1218,8 +1220,253 @@ def mode_tracking(p, work):
                   "The tracking handler logs the file that save_execute_config names as an artifact of the run. A wrong name logs nothing or fails.")
 
 
+DOT_KEYS = ["a", "b", "net", "lr", "keys", "items", "x_y", "k1"]
+
+
+def _dot_value(p, depth):
+    kind = p.pick(["int", "float", "text", "bool", "none", "dict", "list", "dict", "list"] if depth < 3 else ["int", "float", "text", "bool", "none"])
+    if kind == "int":
+        return p.int(-9, 99)
+    if kind == "float":
+        return p.int(0, 40) / 8
+    if kind == "text":
+        return p.pick(["adam", "", "tr ue", "a b", "None", "x.y"])
+    if kind == "bool":
+        return p.bool()
+    if kind == "none":
+        return None
+    if kind == "dict":
+        return {key: _dot_value(p, depth + 1) for key in dict.fromkeys(p.pick(DOT_KEYS) for _ in range(p.int(0, 3)))}
+    return [_dot_value(p, depth + 1) for _ in range(p.int(0, 3))]
+
+
+def _dot_walk(p, model, top):
+    """A random path of keys and indexes from a top-level key down the model."""
+    path, cur = [top], model[top]
+    while isinstance(cur, (dict, list)) and cur and p.int(0, 3):
+        key = p.pick(list(cur)) if isinstance(cur, dict) else p.int(0, len(cur) - 1)
+        path.append(key)
+        cur = cur[key]
+    return path, cur
+
+
+def _dot_get(p, parser, path, steps):
+    """Follow the path with a drawn mix of dot access and bracket access, and record the expression."""
+    cur = getattr(parser, path[0])
+    steps.append(f"parser.{path[0]}")
+    for key in path[1:]:
+        if isinstance(key, int):
+            use = p.pick([key, str(key)])
+            cur = cur[use]
+            steps.append(f"[{use!r}]")
+        elif p.bool():
+            cur = getattr(cur, key)
+            steps.append(f".{key}")
+        else:
+            cur = cur[key]
+            steps.append(f"[{key!r}]")
+    return cur
+
+
+def mode_dots(p, work):
+    """Dot access and bracket access to a configuration (``parser.a.b[0].c``) against a plain model of the same data."""
+    import copy
+    import pickle
+
+    from monai.bundle.config_parser import _ConfigProxy
+
+    why = ("Dot access is the short way to read and change a bundle configuration from Python. A read that gives another value, or a write that does not reach the "
+           "configuration, changes the model or the training without an error.")
+    model = {}
+    for name in ["A", "B", "C"][: p.int(1, 3)]:
+        value = _dot_value(p, 1)
+        model[name] = value if isinstance(value, (dict, list)) else {"v": value, "sub": _dot_value(p, 2)}
+    link = p.pick(["none", "item", "expression", "two hops"])
+    source = copy.deepcopy(model)
+    if link == "item":
+        source["R"] = "@A"
+    elif link != "none":
+        source["R"] = "$@A"
+        if link == "two hops":
+            source["R2"] = "$@R"
+    via = {"none": None, "item": "R", "expression": "R", "two hops": "R2"}[link]
+    parser = ConfigParser(copy.deepcopy(source))
+    lines = [f"parser = ConfigParser({source!r})"]
+    harness.note("config", source)
+
+    def same_everywhere(label):
+        harness.code(*lines, imports=["from monai.bundle import ConfigParser"])
+        for name in model:
+            got_source, got_parsed = parser[name], parser.get_parsed_content(name)
+            check(got_source == model[name], f"After {label}, the configuration source differs from a plain model of the same steps", f"dots: source after {label}", model[name], got_source, why)
+            check(got_parsed == model[name], f"After {label}, the parsed content differs from a plain model of the same steps", f"dots: parsed after {label}", model[name], got_parsed, why)
+        if via:
+            got = parser.get_parsed_content(via)
+            check(got == model["A"], f"After {label}, an item that refers to the changed part gives an older value", f"dots: reference after {label}", model["A"], got, why)
+
+    for _ in range(p.int(1, 6)):
+        step = p.pick(["read", "read", "container", "write", "write", "delete", "missing", "method", "through a reference", "nested through a reference"])
+        harness.feature("dots step", step)
+        top = p.pick(list(model))
+        path, want = _dot_walk(p, model, top)
+        steps = []
+        if step == "read":
+            got = _dot_get(p, parser, path, steps)
+            lines.append("".join(steps))
+            harness.code(*lines, imports=["from monai.bundle import ConfigParser"])
+            check(got == want and (isinstance(got, _ConfigProxy) or type(got) is type(want)), "A value read by dot or bracket access differs from the configuration", "dots: read", want,
+                  got, why)
+            check(isinstance(got, _ConfigProxy) == isinstance(want, (dict, list)), "Dot access wraps a plain value, or returns a container that cannot chain further", "dots: wrapped kind",
+                  type(want).__name__, type(got).__name__, why)
+        elif step == "container":
+            while not isinstance(want, (dict, list)):
+                path, want = path[:-1], _dot_walk(p, model, top)[1] if len(path) == 1 else None
+                if want is None:
+                    want = model
+                    for key in path:
+                        want = want[key]
+            got = _dot_get(p, parser, path, steps)
+            lines.append(f"box = {''.join(steps)}")
+            harness.code(*lines, "len(box), list(box), bool(box), repr(box), copy.copy(box), copy.deepcopy(box), pickle.loads(pickle.dumps(box)), box._raw",
+                         imports=["from monai.bundle import ConfigParser", "import copy", "import pickle"])
+            probe = p.pick(DOT_KEYS + [0, 1, "adam"])
+            facts = [len(got), list(got), bool(got), repr(got), probe in got, got == want, got == copy.deepcopy(want), got != want]
+            expect = [len(want), list(want), bool(want), repr(want), probe in want, True, True, False]
+            check(facts == expect, "A container reached by dot access answers len, iteration, truth, repr, membership or equality unlike the plain container", "dots: container protocol",
+                  expect, facts, why)
+            copies = [copy.copy(got), copy.deepcopy(got), pickle.loads(pickle.dumps(got))]
+            check(all(type(c) is type(want) and c == want for c in copies), "A copy or a pickle of a container reached by dot access is not the plain container", "dots: copies are plain",
+                  type(want).__name__, [type(c).__name__ for c in copies], why)
+            check(got._raw is parser.get_parsed_content("::".join(str(k) for k in path)), "_raw is not the parsed container", "dots: raw view", "the parsed container", type(got._raw).__name__, why)
+            try:
+                got._raw = 1
+                refused = False
+            except AttributeError:
+                refused = True
+            check(refused and not hasattr(got, "__wrapped__"), "_raw can be assigned, or the proxy claims a dunder attribute that it does not have", "dots: raw is read-only", True, refused, why)
+        elif step in ("write", "delete"):
+            while not isinstance(want, (dict, list)):
+                path = path[:-1]
+                want = model
+                for key in path:
+                    want = want[key]
+            box = _dot_get(p, parser, path, steps)
+            if isinstance(want, dict):
+                key = p.pick(DOT_KEYS)
+            else:
+                key = p.int(0, len(want) + 1)
+            exists = key in want if isinstance(want, dict) else key < len(want)
+            value = _dot_value(p, 2)
+            attr = isinstance(key, str) and p.bool()
+            text = "".join(steps) + (f".{key}" if attr else f"[{key!r}]")
+            lines.append(f"{text} = {value!r}" if step == "write" else f"del {text}")
+            harness.code(*lines, imports=["from monai.bundle import ConfigParser"])
+            try:
+                if step == "write":
+                    setattr(box, key, value) if attr else box.__setitem__(key, value)
+                else:
+                    delattr(box, key) if attr else box.__delitem__(key)
+                error = None
+            except (KeyError, IndexError) as e:
+                error = type(e).__name__
+            should = None if exists or (step == "write" and isinstance(want, dict)) else ("KeyError" if isinstance(want, dict) else "IndexError")
+            check(error == should, "A write or a delete by dot access raises unlike the plain container, or passes where the plain container raises", f"dots: {step} outcome", should, error,
+                  why)
+            if error is None:
+                if step == "write":
+                    want[key] = copy.deepcopy(value)
+                else:
+                    del want[key]
+            same_everywhere(step)
+        elif step == "missing":
+            while not isinstance(want, (dict, list)):
+                path = path[:-1]
+                want = model
+                for key in path:
+                    want = want[key]
+            box = _dot_get(p, parser, path, steps)
+            how = p.pick(["attribute", "key", "index", "top"])
+            lines.append("".join(steps) + {"attribute": ".absent", "key": "['absent']", "index": "[99]", "top": ""}[how] + ("  # then parser.absent" if how == "top" else ""))
+            harness.code(*lines, imports=["from monai.bundle import ConfigParser"])
+            try:
+                if how == "attribute":
+                    box.absent
+                elif how == "key":
+                    box["absent"]
+                elif how == "index":
+                    box[99]
+                else:
+                    parser.absent
+                error = None
+            except (AttributeError, KeyError, IndexError, TypeError) as e:
+                error = type(e).__name__
+            if how == "attribute":
+                should = ["AttributeError"]
+            elif how == "top":
+                should = ["KeyError"]
+            elif isinstance(want, dict):
+                should = ["KeyError"]
+            else:
+                should = ["IndexError"] if how == "index" else ["TypeError"]
+            check(error in should, "A missing name does not raise the error that the plain container raises", f"dots: missing {how}", should, error, why)
+        elif step == "method":
+            while not isinstance(want, (dict, list)):
+                path = path[:-1]
+                want = model
+                for key in path:
+                    want = want[key]
+            box = _dot_get(p, parser, path, steps)
+            if isinstance(want, dict):
+                name = p.pick(["keys", "items", "values"])
+                lines.append("".join(steps) + f".{name}")
+                harness.code(*lines, imports=["from monai.bundle import ConfigParser"])
+                got = getattr(box, name)
+                if name in want:  # a configuration key wins over the method of the same name
+                    check(got == want[name], "A configuration key named like a dict method does not win on dot access", "dots: key shadows a method", want[name], got, why)
+                else:
+                    check(list(got()) == list(getattr(want, name)()), "A dict method reached through dot access gives another answer than the plain dict", "dots: dict method",
+                          list(getattr(want, name)()), list(got()), why)
+            else:
+                probe = want[0] if want and p.bool() else 12345
+                lines.append("".join(steps) + f".count({probe!r}); " + "".join(steps) + "[-1]")
+                harness.code(*lines, imports=["from monai.bundle import ConfigParser"])
+                check(box.count(probe) == want.count(probe), "A list method reached through dot access gives another answer than the plain list", "dots: list method", want.count(probe),
+                      box.count(probe), why)
+                if want:
+                    check(box[-1] == want[-1], "A negative index gives another item than the plain list", "dots: negative index", want[-1], box[-1], why)
+        elif via is None or not isinstance(model["A"], dict):
+            continue
+        elif step == "through a reference":
+            box = getattr(parser, via)
+            key, value, attr = p.pick(DOT_KEYS), _dot_value(p, 3), p.bool()
+            lines.append(f"parser.{via}" + (f".{key}" if attr else f"[{key!r}]") + f" = {value!r}")
+            harness.code(*lines, imports=["from monai.bundle import ConfigParser"])
+            check(box == model["A"] and len(box) == len(model["A"]), "An item that refers to another part reads as another value by dot access", "dots: read through a reference", model["A"],
+                  box, why)
+            setattr(box, key, value) if attr else box.__setitem__(key, value)
+            model["A"][key] = copy.deepcopy(value)
+            check(parser[via] == source[via], "A write through a reference replaces the reference text", "dots: reference text stays", source[via], parser[via], why)
+            same_everywhere("a write through a reference")
+            read = getattr(getattr(parser, via), key) if p.bool() else getattr(parser, via)[key]
+            check(read == value, "A value written through a reference reads back as another value", "dots: read back through a reference", value, read, why)
+        else:
+            inner = [k for k, v in model["A"].items() if isinstance(v, dict)]
+            if not inner:
+                continue
+            name, key, value = p.pick(inner), p.pick(DOT_KEYS), p.int(100, 999)
+            lines.append(f"parser.{via}.{name}[{key!r}] = {value}")
+            harness.code(*lines, f"parser.get_parsed_content('A::{name}::{key}')", imports=["from monai.bundle import ConfigParser"])
+            child = getattr(getattr(parser, via), name)
+            child[key] = value
+            got = parser["A"][name].get(key, "absent")
+            check(got == value, "A write two levels below a reference is lost without an error: the configuration source keeps the old value (the same write one level below the "
+                  "reference, or without the reference, reaches the source)", "dots: nested write through a reference", value, got, why)
+            model["A"][name][key] = value
+
+
 MODES.append("pythonic")
 MODES.append("tracking")
+MODES.append("dots")
 RUN = {name: globals()["mode_" + name] for name in MODES}
 
 
