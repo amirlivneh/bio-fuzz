@@ -489,18 +489,59 @@ def mode_frame(p, adata):
             got, want, what = lazy.reindex(pd.Index(new, dtype=object)).to_memory(), obs.reindex(pd.Index(new, dtype=object)), f".reindex(pd.Index({new!r})).to_memory()"
         elif op == "set":
             value = np.arange(len(obs), dtype="float64") * p.pick([1.0, -2.5])
-            form = p.pick(["array", "tuple", "dataarray"])
-            if form == "array":
+            form = p.pick(["array", "tuple", "dataarray", "nested tuple", "variable", "named", "refused"])
+            if form == "refused":
+                import xarray as xr
+
+                dim = lazy.index_dim
+                square = np.zeros((len(obs), len(obs)))
+                bad = {
+                    "the index name as a column": (dim, value),
+                    "a tuple with another dimension": ("new", ("other", value)),
+                    "a nested tuple with another dimension": ("new", (("other",), value)),
+                    "a nested tuple with two dimensions": ("new", ((dim, "other"), square)),
+                    "a DataArray with another name": ("new", xr.DataArray(value, dims=[dim], coords={dim: lazy.index}, name="other")),
+                    "a DataArray with two dimensions": ("new", xr.DataArray(square, dims=[dim, "other"], coords={dim: lazy.index})),
+                    "a DataArray with another dimension": ("new", xr.DataArray(value, dims=["other"])),
+                    "a DataArray without the index coordinate": ("new", xr.DataArray(value, dims=[dim])),
+                    "a Variable with another dimension": ("new", xr.Variable(("other",), value)),
+                }
+                name = p.pick(sorted(bad))
+                key, val = bad[name]
+                harness.note("refused set", name)
+                before = lazy.to_memory()
+                try:
+                    with harness.rejects(ValueError, KeyError) as refusal:
+                        lazy[key] = val
+                except StopIteration as e:
+                    harness.check(False, f"A lazy annotation table refuses {name} with a bare StopIteration", check="Dataset2D refused set: error type",
+                                  expected="ValueError that names the missing coordinate", got=repr(e), priority=harness.LOW)
+                    raise
+                harness.check(not refusal.ok, f"A lazy annotation table accepts {name}", check="Dataset2D refused set", expected="ValueError or KeyError", got="accepted",
+                              priority=harness.LOW)
+                got, want, what = lazy.to_memory(), before, f"[...] = {name} (refused); .to_memory()"
+            elif form == "array":
                 lazy["new"] = value
+            elif form == "nested tuple":
+                lazy["new"] = ((lazy.index_dim,), value)
+            elif form == "variable":
+                import xarray as xr
+
+                lazy["new"] = xr.Variable((lazy.index_dim,), value)
+            elif form == "named":
+                import xarray as xr
+
+                lazy["new"] = xr.DataArray(value, dims=[lazy.index_dim], coords={lazy.index_dim: lazy.index}, name="new")
             elif form == "tuple":
                 lazy["new"] = (lazy.index_dim, value)
             else:
                 import xarray as xr
 
                 lazy["new"] = xr.DataArray(value, dims=[lazy.index_dim], coords={lazy.index_dim: lazy.index})
-            want = obs.copy()
-            want["new"] = value
-            got, what = lazy.to_memory(), f"['new'] = ... ({form}); .to_memory()"
+            if form != "refused":
+                want = obs.copy()
+                want["new"] = value
+                got, what = lazy.to_memory(), f"['new'] = ... ({form}); .to_memory()"
         elif op == "shape":
             # The column count without the index is a known difference (the arrays target reports it).
             ok = lazy.shape[0] == len(obs) and sorted(map(str, lazy.columns)) == sorted(map(str, cols))
