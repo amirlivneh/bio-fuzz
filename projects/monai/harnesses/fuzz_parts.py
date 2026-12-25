@@ -1050,6 +1050,121 @@ MODES.append("pyramid")
 RUN["pyramid"] = mode_pyramid
 
 
+def _old_unet_names(state):
+    """The state dict of a diffusion UNet or ControlNet as MONAI Generative stored it."""
+    old = {}
+    for key, value in state.items():
+        name = key
+        if ".transformer_blocks." in name:
+            name = name.replace(".out_proj.", ".to_out.0.")
+        else:
+            for part in ("to_q", "to_k", "to_v"):
+                name = name.replace(f".attn.{part}.", f".{part}.")
+            name = name.replace(".attn.out_proj.", ".proj_attn.")
+        old[name.replace("postconv", "conv")] = value.clone()
+    return old
+
+
+def _old_transformer_names(state, cross):
+    """MONAI Generative named the norm before the cross attention ``norm2`` and the norm before the MLP ``norm3``."""
+    old = {}
+    for key, value in state.items():
+        if "norm_cross_attn" in key:
+            if cross:
+                old[key.replace("norm_cross_attn", "norm2")] = value.clone()
+        else:
+            old[key.replace("norm2", "norm3")] = value.clone()
+    return old
+
+
+def mode_oldnets(p):
+    """``load_old_state_dict`` of the other networks that came from MONAI Generative, and of the ViT networks."""
+    from monai.networks.nets import ControlNet, DecoderOnlyTransformer, DiffusionModelUNet, MaskedAutoEncoderViT, ViT, ViTAutoEnc
+
+    why = ("A checkpoint that an older version trained must give the same model after loading. "
+           "A weight that is lost or lands in the wrong place changes every output, and nothing reports it.")
+    kind = p.pick(["unet", "controlnet", "transformer", "vit", "vitautoenc", "mae"])
+    harness.feature("oldnets", kind)
+    same = p.int(0, 5) == 0  # a state dict that already has the current names
+    verbose = p.bool()
+    known = None
+    if kind in ("unet", "controlnet"):
+        dims = p.pick([2, 2, 3])
+        conditioned = p.int(0, 2) != 0 if kind == "controlnet" else p.bool()
+        settings = dict(spatial_dims=dims, in_channels=1, channels=(8, 8), attention_levels=(p.bool(), True), num_res_blocks=1, norm_num_groups=4, num_head_channels=4,
+                        with_conditioning=conditioned, cross_attention_dim=6 if conditioned else None, resblock_updown=p.bool())
+        if kind == "unet":
+            settings.update(out_channels=1, include_fc=p.bool())
+        cls, rename = (DiffusionModelUNet if kind == "unet" else ControlNet), _old_unet_names
+        if kind == "controlnet" and not conditioned and not same:
+            known = "ControlNet.load_old_state_dict raises KeyError for a ControlNet without conditioning"
+    elif kind == "transformer":
+        cross = p.int(0, 2) == 0
+        settings = dict(num_tokens=7, max_seq_len=6, attn_layers_dim=8, attn_layers_depth=p.int(1, 2), attn_layers_heads=2, with_cross_attention=cross)
+        cls, rename = DecoderOnlyTransformer, (lambda state: _old_transformer_names(state, cross))
+        if cross and not same:
+            known = "DecoderOnlyTransformer.load_old_state_dict loses the norm before the cross attention"
+    else:
+        dims = p.pick([2, 3])
+        settings = dict(in_channels=1, img_size=(8,) * dims, patch_size=(4,) * dims, hidden_size=12, mlp_dim=8, num_layers=p.int(1, 2), num_heads=2, spatial_dims=dims)
+        if kind == "mae":
+            settings.update(decoder_hidden_size=12, decoder_mlp_dim=8, decoder_num_layers=1, decoder_num_heads=2)
+        cls = {"vit": ViT, "vitautoenc": ViTAutoEnc, "mae": MaskedAutoEncoderViT}[kind]
+
+        def rename(state):  # older versions always built the cross attention, so their files hold its weights
+            old = {key: value.clone() for key, value in state.items()}
+            for key in [k for k in state if ".attn.out_proj.weight" in k]:
+                stem = key.replace(".attn.out_proj.weight", ".cross_attn.")
+                for part in ("to_q.weight", "to_k.weight", "to_v.weight", "out_proj.weight", "out_proj.bias"):
+                    old[stem + part] = torch.rand_like(state[key]) if part.endswith("weight") else torch.rand(state[key].shape[0])
+            return old
+
+    harness.note("network", dict(kind=cls.__name__, state_dict="current names" if same else "old names", verbose=verbose, **settings))
+    harness.code(f"source, target = {cls.__name__}(**settings), {cls.__name__}(**settings)  # settings: see the network above",
+                 "old = rename_to_the_old_layout(source.state_dict())  # the names that the older version used",
+                 "target.load_old_state_dict(old)", "print([k for k, v in source.state_dict().items() if not torch.equal(v, target.state_dict()[k])])",
+                 imports=["import torch", f"from monai.networks.nets import {cls.__name__}"])
+
+    def build(seed):
+        torch.manual_seed(seed)
+        net = cls(**settings).eval()
+        with torch.no_grad():
+            for value in net.parameters():  # no weight keeps a start value that two networks share
+                value.copy_(torch.rand_like(value) - 0.5)
+        return net
+
+    source, target = build(1), build(2)
+    state = {k: v.clone() for k, v in source.state_dict().items()}
+    old = dict(state) if same else rename(state)
+    loads = True
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            target.load_old_state_dict(old, verbose=verbose)
+    except KeyError as error:
+        loads = False
+        harness.note("error", f"KeyError: {error}")
+    if known and "KeyError" in known:
+        check(loads, known, "oldnets: controlnet without conditioning", "the old state dict loads", "KeyError", why + " The function renames the cross attention weights only.")
+        return
+    check(loads, "load_old_state_dict refuses a state dict in the old layout", "oldnets: loads", "the old state dict loads", "KeyError", why)
+    loaded = target.state_dict()
+    different = [key for key, value in state.items() if not torch.equal(loaded[key], value)]
+    lost = [key for key in different if "norm_cross_attn" in key]
+    others = [key for key in different if key not in lost]
+    check(not others, "load_old_state_dict puts other values under a key than the old state dict holds", "oldnets: every weight lands under its new name", [], others[:6], why)
+    if known:
+        check(not lost, known, "oldnets: transformer cross attention norm", [], lost[:4],
+              why + " The old name of that norm is `norm2`, which is also a current name, so the function copies it there and then overwrites it.")
+    elif kind == "transformer" and not cross and not same:
+        pass  # without cross attention the old file has no such norm, and the current network does not use it
+    else:
+        check(not lost, "load_old_state_dict puts other values under a key than the old state dict holds", "oldnets: every weight lands under its new name", [], lost[:6], why)
+
+
+MODES.append("oldnets")
+RUN["oldnets"] = mode_oldnets
+
+
 def test_one_input(data: bytes) -> None:
     p = harness.Params(data)
     mode = p.pick(MODES)
