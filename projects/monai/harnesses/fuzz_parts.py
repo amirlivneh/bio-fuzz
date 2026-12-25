@@ -931,6 +931,125 @@ MODES.append("embeddings")
 RUN["embeddings"] = mode_embeddings
 
 
+def mode_pyramid(p):
+    """The feature pyramid of the detection networks: every level against the definition, the extra levels, and the wrapper around a ResNet."""
+    import torch.nn.functional as F
+
+    from monai.networks.blocks.backbone_fpn_utils import BackboneWithFPN, _resnet_fpn_extractor
+    from monai.networks.blocks.feature_pyramid_network import FeaturePyramidNetwork, LastLevelMaxPool, LastLevelP6P7
+
+    why = ("A feature pyramid gives every level its own features plus the features of the coarser level above it, enlarged to the same size. "
+           "A detector reads boxes of every size from these levels, so a level with wrong values hides objects of that size.")
+    dims = p.pick([2, 3, 1])
+    part = p.pick(["levels", "resnet"])
+    harness.feature("pyramid", part, dims)
+    conv = [F.conv1d, F.conv2d, F.conv3d][dims - 1]
+    if part == "levels":
+        count = p.int(1, 4)
+        channels = [p.int(1, 5) for _ in range(count)]
+        out_channels = p.int(1, 5)
+        extra = p.pick(["none", "pool", "p6p7"])
+        if p.int(0, 15) == 0:
+            channels[p.int(0, count - 1)] = 0
+        side = p.int(1, 3)
+        sizes = [[max(1, (side + p.int(0, 2)) * 2 ** (count - 1 - level)) for _ in range(dims)] for level in range(count)]
+        p6_in = out_channels if extra == "p6p7" and p.bool() else channels[-1]
+        block = {"none": "None", "pool": f"LastLevelMaxPool({dims})", "p6p7": f"LastLevelP6P7({dims}, {p6_in}, {out_channels})"}[extra]
+        harness.note("pyramid", dict(spatial_dims=dims, in_channels_list=channels, out_channels=out_channels, extra_blocks=block, sizes=sizes))
+        harness.code(
+            f"fpn = FeaturePyramidNetwork({dims}, {channels}, {out_channels}, extra_blocks={block})",
+            f"x = {{f'feat{{i}}': torch.rand(1, c, *size) for i, (c, size) in enumerate(zip({channels}, {sizes}))}}",
+            "print({k: v.shape for k, v in fpn(x).items()})",
+            imports=["import torch", "from monai.networks.blocks.feature_pyramid_network import *"],
+        )
+        with harness.rejects(ValueError, strict=True) as r:
+            torch.manual_seed(p.int(0, 99))
+            blocks = None if extra == "none" else LastLevelMaxPool(dims) if extra == "pool" else LastLevelP6P7(dims, p6_in, out_channels)
+            fpn = FeaturePyramidNetwork(dims, channels, out_channels, extra_blocks=blocks)
+        check(r.ok == (0 not in channels), "FeaturePyramidNetwork does not refuse exactly a level with zero channels", "pyramid: zero channels", 0 not in channels, r.ok, why)
+        if not r.ok:
+            return
+        fpn.eval()
+        feats = {f"feat{i}": values(p, (2, c, *size), i) for i, (c, size) in enumerate(zip(channels, sizes))}
+        with torch.no_grad():
+            got = fpn(dict(feats))
+            x = list(feats.values())
+            inner = [conv(x[i], fpn.inner_blocks[i].weight, fpn.inner_blocks[i].bias) for i in range(count)]
+            merged = [None] * count
+            merged[-1] = inner[-1]
+            for i in range(count - 2, -1, -1):
+                merged[i] = inner[i] + F.interpolate(merged[i + 1], size=inner[i].shape[2:], mode="nearest")
+            want = {f"feat{i}": conv(merged[i], fpn.layer_blocks[i].weight, fpn.layer_blocks[i].bias, padding=1) for i in range(count)}
+            last = want[f"feat{count - 1}"]
+            if extra == "pool":
+                want["pool"] = last[(slice(None), slice(None)) + (slice(None, None, 2),) * dims]
+            elif extra == "p6p7":
+                start = last if p6_in == out_channels else x[-1]
+                want["p6"] = conv(start, blocks.p6.weight, blocks.p6.bias, stride=2, padding=1)
+                want["p7"] = conv(F.relu(want["p6"]), blocks.p7.weight, blocks.p7.bias, stride=2, padding=1)
+        check(list(got) == list(want), "FeaturePyramidNetwork returns other level names than its inputs plus the extra levels", "pyramid: names", list(want), list(got), why)
+        for name in want:
+            check(close(got[name], want[name], 1e-4), f"FeaturePyramidNetwork level differs from the definition ({'an extra level' if name in ('pool', 'p6', 'p7') else 'an input level'})",
+                  "pyramid: extra level" if name in ("pool", "p6", "p7") else "pyramid: level", f"worst difference 0 at {name}", worst(got[name], want[name]), why)
+        if count > 1:  # a change of the coarsest input reaches every level; a change of the finest input reaches only its own level
+            changed = dict(feats)
+            changed["feat0"] = feats["feat0"] + 1.0
+            with torch.no_grad():
+                again = fpn(changed)
+            same = [name for name in list(want)[1:] if close(again[name], got[name], 1e-6)]
+            check(same == list(want)[1:], "A change of the finest input changes a coarser level of the pyramid", "pyramid: top down only", list(want)[1:], same, why)
+        return
+    base = p.pick([8, 16])
+    planes = [base * 2 ** i for i in range(4)]
+    trainable = p.pick([5, 0, 1, 2, 3, 4, 6, -1])
+    returned = p.pick([None, [1, 2, 3, 4], [2, 3, 4], [1, 2], [3], [4], [0, 1], [3, 5]])
+    direct = p.bool()
+    harness.note("backbone", dict(spatial_dims=dims, block_inplanes=planes, trainable_layers=trainable, returned_layers=returned, built="BackboneWithFPN" if direct else "_resnet_fpn_extractor"))
+    harness.code(
+        f"backbone = ResNet('basic', [1, 1, 1, 1], {planes}, spatial_dims={dims}, n_input_channels=1)",
+        f"model = _resnet_fpn_extractor(backbone, {dims}, trainable_layers={trainable}, returned_layers={returned})",
+        f"print({{k: v.shape for k, v in model(torch.rand(1, 1, {', '.join(['32'] * dims)})).items()}})",
+        imports=["import torch", "from monai.networks.nets.resnet import ResNet", "from monai.networks.blocks.backbone_fpn_utils import _resnet_fpn_extractor"],
+    )
+    torch.manual_seed(p.int(0, 99))
+    backbone = resnet_module.ResNet("basic", [1, 1, 1, 1], planes, spatial_dims=dims, n_input_channels=1)
+    layers = returned or [1, 2, 3, 4]
+    valid = 0 <= trainable <= 5 and min(layers) >= 1 and max(layers) <= 4
+    if direct and valid:
+        given = dims if p.bool() else None
+        with harness.rejects(ValueError, strict=True) as r:  # without the argument, the wrapper reads 2-D or 3-D from the first convolution
+            model = BackboneWithFPN(backbone, {f"layer{k}": str(v) for v, k in enumerate(layers)}, [planes[k - 1] for k in layers], 256, spatial_dims=given)
+        check(r.ok == (given is not None or dims > 1), "BackboneWithFPN does not find the number of dimensions of a 2-D or 3-D ResNet by itself", "pyramid: dimensions found",
+              given is not None or dims > 1, r.ok, why)
+        if not r.ok:
+            return
+    else:
+        with harness.rejects(ValueError, strict=True) as r:
+            model = _resnet_fpn_extractor(backbone, dims, trainable_layers=trainable, returned_layers=returned)
+        check(r.ok == valid, "_resnet_fpn_extractor does not refuse exactly a count of trainable layers outside 0 to 5 or a layer outside 1 to 4", "pyramid: refusal", valid, r.ok, why)
+        if not r.ok:
+            return
+        free = ["layer4", "layer3", "layer2", "layer1", "conv1"][:trainable] + (["bn1"] if trainable == 5 else [])
+        wrong = [name for name, parameter in backbone.named_parameters() if parameter.requires_grad != any(name.startswith(layer) for layer in free)]
+        check(not wrong, "_resnet_fpn_extractor leaves other backbone layers trainable than the count asks for", "pyramid: trainable layers", [], wrong[:6], why)
+    model.eval()
+    side = p.pick([32, 16, 48])
+    with torch.no_grad():
+        out = model(values(p, (1, 1) + (side,) * dims))
+    names = [str(i) for i in range(len(layers))] + ["pool"]
+    check(list(out) == names, "The pyramid over a ResNet returns other level names than one per returned layer plus the pooled level", "pyramid: backbone names", names, list(out), why)
+    strides = [2 ** k for k in layers]
+    sides = [-(-side // stride) for stride in strides]
+    sides.append(-(-sides[-1] // 2))
+    shapes = [tuple(v.shape) for v in out.values()]
+    check(shapes == [(1, 256) + (s,) * dims for s in sides], "A level of the pyramid over a ResNet has another size than its stride gives", "pyramid: backbone sizes",
+          [(1, 256) + (s,) * dims for s in sides], shapes, why)
+
+
+MODES.append("pyramid")
+RUN["pyramid"] = mode_pyramid
+
+
 def test_one_input(data: bytes) -> None:
     p = harness.Params(data)
     mode = p.pick(MODES)
