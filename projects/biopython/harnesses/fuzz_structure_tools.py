@@ -45,6 +45,7 @@ with harness.instrumented_imports("Bio"):
     import Bio.PDB.ResidueDepth
     from Bio.PDB import PDBIO, NeighborSearch, PDBParser, Select, Selection
     from Bio.PDB.FragmentMapper import FragmentMapper
+    from Bio.PDB.MMCIFParser import FastMMCIFParser, MMCIFParser
     from Bio.PDB.PDBIO import StructureIO
     from Bio.PDB.qcprot import QCPSuperimposer
     from Bio.PDB.StructureAlignment import StructureAlignment
@@ -992,7 +993,93 @@ def mode_entity(p):
               priority=MID, why="Writing one chain or residue must not cut it out of the structure it belongs to.")
 
 
-MODES = [mode_bcif, mode_mmtf, mode_depth, mode_dssp, mode_naccess, mode_psea, mode_fragments, mode_align, mode_entity]
+def mode_mmcif(p):
+    """An mmCIF file written from known atoms is read back with either set of ids and with its anisotropic records."""
+    atoms = build_atoms(p, max_residues=4, models=p.pick([1, 1, 2]))
+    fast = p.bool()
+    auth_chains, auth_residues = p.bool(), p.bool()
+    model_column, element_column = p.int(0, 3) != 0, p.int(0, 3) != 0
+    aniso = p.pick(["none", "none", "all", "some"])
+    if not model_column:
+        atoms = [a for a in atoms if a.model == 0]
+    label_chain = {c: "LMNO"[i] for i, c in enumerate(dict.fromkeys(a.chain for a in atoms))}
+    label_seq, rows, counters = {}, [], {}
+    fields = ["group_PDB", "id"] + (["type_symbol"] if element_column else []) + [
+        "label_atom_id", "label_alt_id", "label_comp_id", "label_asym_id", "label_seq_id", "pdbx_PDB_ins_code", "Cartn_x", "Cartn_y", "Cartn_z",
+        "occupancy", "B_iso_or_equiv", "auth_seq_id", "auth_asym_id"] + (["pdbx_PDB_model_num"] if model_column else [])
+    for a in atoms:
+        key = (a.model, a.chain, a.het, a.resseq)
+        if key not in label_seq:
+            if a.het == " ":
+                counters[(a.model, a.chain)] = counters.get((a.model, a.chain), 0) + 1
+                label_seq[key] = str(counters[(a.model, a.chain)])
+            else:
+                label_seq[key] = "."
+        row = ["ATOM" if a.het == " " else "HETATM", str(a.serial)] + ([a.element] if element_column else []) + [
+            a.name, ".", a.resname, label_chain[a.chain], label_seq[key], "?", f"{a.coord[0]:.3f}", f"{a.coord[1]:.3f}", f"{a.coord[2]:.3f}",
+            f"{a.occupancy:.2f}", f"{a.bfactor:.2f}", str(a.resseq), a.chain] + ([str(a.model + 1)] if model_column else [])
+        rows.append(" ".join(row))
+    listed = {}
+    if aniso != "none":
+        for a in atoms:
+            if aniso == "all" or p.bool():
+                listed[a.serial] = [round(0.01 * ((a.serial * (k + 3)) % 90 + 1), 2) for k in range(6)]
+    text = "data_fuzz\n#\nloop_\n" + "".join(f"_atom_site.{name}\n" for name in fields) + "\n".join(rows) + "\n#\n"
+    if listed:
+        text += ("loop_\n_atom_site_anisotrop.id\n" + "".join(f"_atom_site_anisotrop.U[{i}][{j}]\n" for i, j in ((1, 1), (1, 2), (1, 3), (2, 2), (2, 3), (3, 3)))
+                 + "\n".join(f"{serial} " + " ".join(f"{v:.2f}" for v in values) for serial, values in listed.items()) + "\n#\n")
+    cls = FastMMCIFParser if fast else MMCIFParser
+    harness.note("mmcif", dict(parser=cls.__name__, auth_chains=auth_chains, auth_residues=auth_residues, model_column=model_column, element_column=element_column,
+                               anisotropic=aniso, atoms=len(atoms)))
+    harness.attach("fuzz.cif", text)
+    harness.code(f"structure = {cls.__name__}(auth_chains={auth_chains}, auth_residues={auth_residues}, QUIET=True).get_structure('fuzz', 'fuzz.cif')",
+                 "for atom in structure.get_atoms():", "    print(atom.full_id, atom.coord, atom.get_anisou())", imports=["from Bio.PDB.MMCIFParser import FastMMCIFParser, MMCIFParser"])
+    with harness.rejects(strict=True) as r:
+        structure = cls(auth_chains=auth_chains, auth_residues=auth_residues, QUIET=True).get_structure("fuzz", io.StringIO(text))
+    if not r.ok:
+        return
+    why = ("The parser turns the file into the atoms that every later analysis uses. An atom under another chain, residue or model, "
+           "or with the values of another atom, gives wrong distances and wrong statistics with no error.")
+    want, places = [], {}
+    for a in atoms:
+        key = (a.model, a.chain, a.het, a.resseq)
+        if not auth_residues and label_seq[key] == ".":
+            continue  # documented: an atom without a label residue number is skipped with a warning
+        number = a.resseq if auth_residues else int(label_seq[key])
+        het = " " if a.het == " " else "W" if a.resname == "HOH" else "H_" + a.resname
+        want.append((a.model, a.chain if auth_chains else label_chain[a.chain], (het, number, " "), a.resname, a.name,
+                     round(a.bfactor, 2), round(a.occupancy, 2), a.serial))
+        places[a.serial] = a.coord
+    got = [(model.id, chain.id, residue.id, residue.resname, atom.get_id(), round(float(atom.bfactor), 2),
+            round(float(atom.occupancy), 2), atom.serial_number)
+           for model in structure for chain in model for residue in chain for atom in residue]
+    numbers = [row[-1] for row in got]
+    check(all(isinstance(n, int) for n in numbers), "The atoms read from an mmCIF file carry their serial numbers as text", "mmcif: serial numbers",
+          "whole numbers, as the other parsers give", numbers[:5], LOW,
+          why="MMCIFParser and PDBParser give whole numbers. Code that sorts or compares serial numbers gets another order from text.")
+    got = [row[:-1] + (int(row[-1]),) for row in got]
+    check(sorted(got) == sorted(want), "The atoms read from an mmCIF file differ from the atoms the file holds", "mmcif: atoms",
+          sorted(set(want) - set(got))[:6], sorted(set(got) - set(want))[:6], why=why)
+    if sorted(got) != sorted(want):
+        return
+    moved = [(int(atom.serial_number), atom.coord.tolist(), places[int(atom.serial_number)].tolist()) for atom in structure.get_atoms()
+             if not np.allclose(atom.coord, places[int(atom.serial_number)], atol=2e-3)]
+    check(not moved, "An atom read from an mmCIF file has other coordinates than the file gives", "mmcif: coordinates", [m[2] for m in moved[:3]], [m[1] for m in moved[:3]], why=why)
+    if element_column:
+        elements = sorted((int(atom.serial_number), atom.element) for atom in structure.get_atoms())
+        kept = {row[-1] for row in want}
+        check(elements == sorted((a.serial, a.element.upper()) for a in atoms if a.serial in kept), "An atom read from an mmCIF file has another element than the file gives",
+              "mmcif: elements", None, elements[:8], why=why)
+    if listed:
+        seen = {int(atom.serial_number): (None if atom.get_anisou() is None else [round(float(v), 2) for v in atom.get_anisou()]) for atom in structure.get_atoms()}
+        expected = {serial: listed.get(serial) for serial in seen}
+        wrong = {serial: (expected[serial], seen[serial]) for serial in seen if seen[serial] != expected[serial]}
+        check(not wrong, "An atom gets the anisotropic temperature factors that the file lists for another atom", "mmcif: anisotropic records",
+              {k: v[0] for k, v in list(wrong.items())[:4]}, {k: v[1] for k, v in list(wrong.items())[:4]},
+              why="Each anisotropic record names its atom by id. Values on another atom describe a wrong thermal motion for both atoms.")
+
+
+MODES = [mode_bcif, mode_mmtf, mode_depth, mode_dssp, mode_naccess, mode_psea, mode_fragments, mode_align, mode_entity, mode_mmcif]
 
 
 def test_one_input(data: bytes) -> None:
