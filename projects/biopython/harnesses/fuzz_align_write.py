@@ -20,10 +20,14 @@ Checks:
    alignments that overlap the region, over small index block sizes.
 6. Multiple alignments written as MAF, bigMaf, Mauve, NEXUS, A2M, Stockholm, Clustal, PHYLIP or
    FASTA come back with the same rows, and Stockholm keeps its annotations.
+7. One of Biopython's own test files (Exonerate, SAM, MAF, PSL, BED, chain, Stockholm, A2M, Mauve,
+   NEXUS, Clustal, PHYLIP) is read, written in the same format and read again: the same alignments.
 """
 
 import io
+import os
 import tempfile
+import warnings
 
 from biofuzz import harness
 
@@ -32,6 +36,7 @@ with harness.instrumented_imports("Bio"):
 
     from Bio import Align
     from Bio.Align import Alignment, Alignments
+    from Bio.Nexus.Nexus import NexusError
     from Bio.Seq import Seq
     from Bio.SeqRecord import SeqRecord
 
@@ -403,11 +408,77 @@ def test_multiple(p, fmt):
               "stockholm: letter annotations", kept, got, priority=harness.MID)
 
 
+REWRITE = {"exonerate": ("Exonerate", ("vulgar.exn", "cigar.exn")), "sam": ("Blat", (".sam",)), "sam ": ("SamBam", (".sam",)), "maf": ("MAF", (".maf",)),
+           "psl": ("Blat", (".psl",)), "bed": ("Blat", (".bed",)), "chain": ("Blat", (".chain",)), "stockholm": ("Stockholm", (".sth", ".sto")), "a2m": ("Clustalw", (".a2m",)),
+           "mauve": ("Mauve", (".xmfa",)), "nexus": ("Nexus", (".nex",)), "clustal": ("Clustalw", (".aln",)), "phylip": ("Phylip", (".phy",))}
+FILES: dict = {}
+
+
+def test_rewrite(p, fmt):
+    """Read one of Biopython's own test files, write it in the same format, and read the result."""
+    key = fmt
+    fmt = fmt.strip()
+    if key not in FILES:
+        root = harness.upstream("Tests")
+        folder, endings = REWRITE[key]
+        FILES[key] = [] if root is None else sorted(str(q) for q in (root / folder).iterdir() if q.name.endswith(endings) and q.stat().st_size <= 150_000)
+    if not FILES[key]:
+        return
+    path = FILES[key][p.int(0, len(FILES[key]) - 1)]
+    name = os.path.basename(path)
+    style = []
+    if fmt == "exonerate":
+        style = [p.pick(["vulgar", "cigar"])]
+    harness.note("file", f"Tests/{REWRITE[key][0]}/{name}")
+    harness.feature("rewrite", fmt, name)
+    harness.code(f"alignments = Align.parse('Tests/{REWRITE[key][0]}/{name}', {fmt!r})", "stream = io.StringIO()", f"Align.write(alignments, stream, {fmt!r}{', ' + repr(style[0]) if style else ''})",
+                 f"back = list(Align.parse(io.StringIO(stream.getvalue()), {fmt!r}))")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            first = list(Align.parse(path, fmt))
+        except Exception:  # noqa: BLE001
+            return  # some test files are damaged on purpose; the align_files target reports what reading them does
+        if not first:
+            return
+        stream = io.StringIO()
+        with harness.rejects(ValueError, NexusError) as r:
+            Align.write(Align.parse(path, fmt), stream, fmt, *style)
+        if not r.ok:
+            return
+        with harness.rejects() as r:
+            back = list(Align.parse(io.StringIO(stream.getvalue()), fmt))
+    why = "Biopython reads this file. What it writes for the same alignments must be a file that it can read, with the same alignments."
+    check(r.ok, f"Biopython cannot read the {fmt} file that it wrote from one of its own test files", f"rewrite {fmt}: readable", "the alignments", repr(r.error)[:200])
+    if not r.ok:
+        return
+    check(len(back) == len(first), f"A {fmt} test file holds another number of alignments after Biopython writes it again", f"rewrite {fmt}: number of alignments", len(first), len(back))
+    if len(back) != len(first):
+        return
+    lossy = fmt == "exonerate" and style == ["cigar"] and "cigar" not in name.replace("vulgar_cigar", "vulgar")  # cigar lines do not store introns and frame shifts
+    for i, (a, b) in enumerate(zip(first, back)):
+        if a.coordinates is None or b.coordinates is None:
+            check(a.coordinates is None and b.coordinates is None, f"A read without a position gets one when a {fmt} file is written again", f"rewrite {fmt}: unmapped stays unmapped")
+            continue
+        if not lossy:
+            check(np.array_equal(a.coordinates, b.coordinates), f"The coordinates of an alignment change when a {fmt} test file is written again", f"rewrite {fmt}: coordinates",
+                  a.coordinates.tolist(), b.coordinates.tolist())
+        ids_a = [getattr(q, "id", None) for q in a.sequences]
+        ids_b = [getattr(q, "id", None) for q in b.sequences]
+        if fmt not in ("phylip", "clustal"):  # these formats cut or pad names
+            check(all(x is None or x == y for x, y in zip(ids_a, ids_b)), f"The names of the sequences change when a {fmt} test file is written again", f"rewrite {fmt}: names", ids_a, ids_b, priority=harness.MID)
+        if i >= 40:
+            break
+
+
+MODES += [("rewrite", f) for f in REWRITE]
+
+
 def test_one_input(data: bytes) -> None:
     p = harness.Params(data)
     kind, fmt = p.pick(MODES)
     harness.feature("mode", kind, fmt)
-    (test_pairwise if kind == "pairwise" else test_multiple)(p, fmt)
+    {"pairwise": test_pairwise, "multiple": test_multiple, "rewrite": test_rewrite}[kind](p, fmt)
 
 
 def seeds():
