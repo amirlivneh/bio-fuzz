@@ -21,6 +21,10 @@ Each input draws expression data with a grouping, the settings preset, and one o
    by number or by adjusted p-value) vs set arithmetic, and its documented refusals.
 8. The ``out`` argument of seven tools: ``out=True`` returns the result and leaves the object
    alone, an accessor names the one place of the result, and a place of the wrong kind is refused.
+9. Functions with several results (``scale``, ``normalize_total``, ``pca``, ``calculate_qc_metrics``,
+   ``neighbors``, ``dpt``, ``score_genes_cell_cycle``): ``out`` as a mapping from result name to
+   place writes exactly the named results with the values of ``out=True``; one accessor names the
+   first result; the documented refusals. ``paga`` and ``dendrogram`` at a named place in ``uns``.
 """
 
 import warnings
@@ -441,7 +445,194 @@ def outputs(p, adata):
                 harness.check(False, f"sc.tl.{tool} accepts out together with key_added", check=f"out and key_added together are refused ({tool})", expected="TypeError", got="a result", why=why)
 
 
-FUNCTIONS = [aggregate, leiden, paga, dendrogram, score_genes, metrics, overlap, outputs]
+def _places(adata):
+    return {"obs": set(adata.obs.columns), "var": set(adata.var.columns), "obsm": set(adata.obsm), "varm": set(adata.varm), "obsp": set(adata.obsp),
+            "layer": {k for k in adata.layers if k is not None}}
+
+
+def _same_value(got, want):
+    if isinstance(want, pd.DataFrame):
+        return isinstance(got, pd.DataFrame) and list(got.columns) == list(want.columns) and close(got.to_numpy(dtype=float), want.to_numpy(dtype=float))
+    got, want = np.asarray(scgen.dense(got)), np.asarray(scgen.dense(want))
+    if got.shape != want.shape:
+        return False
+    if want.dtype.kind in "fiub":
+        return close(got.astype(float), want.astype(float), atol=1e-5)
+    return [str(x) for x in got.ravel()] == [str(x) for x in want.ravel()]
+
+
+def _uns_place(p, adata, tool, call):
+    """One result in ``uns``: a place that the caller names, also inside another entry."""
+    from anndata.acc import A
+
+    why = "The out argument says where a result goes. A result at another place breaks pipelines that rely on it."
+    form = p.pick(["key", "text", "nested", "wrong kind", "with key_added"])
+    harness.feature("uns place", f"{tool} {form}")
+    with harness.rejects(strict=True) as r:
+        value = call(adata, out=True)
+    if not r.ok:
+        return
+    harness.check(isinstance(value, dict) and tool not in adata.uns, f"sc.tl.{tool}(out=True) does not return its result, or also stores it", check=f"out=True returns the result ({tool})",
+                  got=f"{type(value).__name__}, uns {sorted(adata.uns)}", why=why)
+    adata.uns["box"] = {}
+    out = {"key": A.uns["mine"], "text": "uns.mine", "nested": A.uns["box"]["mine"], "wrong kind": A.obsm["mine"], "with key_added": A.uns["mine"]}[form]
+    harness.code(f"sc.tl.{tool}(adata, ..., out={out!r})")
+    if form in ("wrong kind", "with key_added"):
+        if form == "with key_added" and tool != "dendrogram":
+            return
+        try:
+            call(adata, out=out, **({"key_added": "older"} if form == "with key_added" else {}))
+        except TypeError:
+            return
+        harness.check(False, f"sc.tl.{tool} accepts out={out!r}" + (" together with key_added" if form == "with key_added" else ""), check=f"uns out refusals ({tool})", expected="TypeError",
+                      got="a result", why=why)
+        return
+    with harness.rejects(strict=True) as r:
+        nothing = call(adata, out=out)
+    if not r.ok:
+        return
+    stored = adata.uns["box"].get("mine") if form == "nested" else adata.uns.get("mine")
+    harness.check(nothing is None and isinstance(stored, dict), f"sc.tl.{tool}(out={out!r}) does not write its result there", check=f"uns out names the place ({tool})",
+                  expected="a dictionary at that place", got=f"uns {sorted(adata.uns)}, box {sorted(adata.uns['box'])}", why=why)
+    harness.check(tool not in adata.uns, f"sc.tl.{tool}(out={out!r}) also writes uns[{tool!r}]", check=f"uns out writes one result ({tool})", expected=[], got=sorted(adata.uns), why=why)
+    harness.check(set(stored) <= set(value) and len(stored) >= len(value) - 1, f"sc.tl.{tool} stores other entries with out={out!r} than it returns with out=True", check=f"uns out equals the returned result ({tool})",
+                  expected=sorted(value), got=sorted(stored), why=why)
+
+
+def several_outputs(p, adata):
+    """Functions with several results: ``out`` as a mapping from result name to place, one accessor, and the refusals."""
+    from anndata.acc import A
+
+    n, m = adata.n_obs, adata.n_vars
+    genes = [str(g) for g in adata.var_names]
+    tool = p.pick(["scale", "normalize_total", "pca", "calculate_qc_metrics", "neighbors", "dpt", "score_genes_cell_cycle", "paga", "dendrogram"])
+    harness.feature("several outputs of", tool)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        if tool in ("paga", "dendrogram", "dpt"):
+            graph(adata, min(p.int(2, 8), n))
+        if tool == "paga":
+            return _uns_place(p, adata, tool, lambda a, **k: sc.tl.paga(a, groups="group" if v1() else "obs.group", **k))
+        if tool == "dendrogram":
+            adata.X = scgen.dense(adata.X)  # a sparse X is a known finding of the dendrogram function above
+            return _uns_place(p, adata, tool, lambda a, **k: sc.tl.dendrogram(a, "group" if v1() else "obs.group", use_rep="X", **k))
+        if tool == "dpt":
+            with harness.rejects(strict=True) as r:
+                sc.tl.diffmap(adata, n_comps=min(4, n - 1), rng=0)
+            if not r.ok:
+                return
+            adata.uns["iroot"] = 0
+        if tool == "score_genes_cell_cycle" and m < 4:
+            return
+        # name -> (call, result names, kinds of place per result, whether one accessor may name the first result, whether an uns entry goes with the first result)
+        specs = {
+            "scale": (lambda a, **k: sc.pp.scale(a, zero_center=True, **k), ("scaled", "mean", "std"), (("layer", "obsm"), ("var",), ("var",)), True, False),
+            "normalize_total": (lambda a, **k: sc.pp.normalize_total(a, **k), ("normalized", "norm_factor"), (("layer", "obsm"), ("obs",)), True, False),
+            "pca": (lambda a, **k: sc.pp.pca(a, n_comps=max(1, min(3, n - 1, m - 1)), rng=0, **k), ("embedding", "loadings"), (("obsm",), ("varm",)), True, True),
+            "calculate_qc_metrics": (lambda a, **k: sc.pp.calculate_qc_metrics(a, percent_top=None, **k), ("obs", "var"), (("obsm",), ("varm",)), True, False),
+            "neighbors": (lambda a, **k: sc.pp.neighbors(a, n_neighbors=min(3, n), use_rep="X", rng=0, **k), ("connectivities", "distances"), (("obsp",), ("obsp",)), True, True),
+            "dpt": (lambda a, **k: sc.tl.dpt(a, n_dcs=min(3, n - 1), **k), ("pseudotime", "groups", "order", "order_indices"), (("obs",),) * 4, False, True),
+            "score_genes_cell_cycle": (lambda a, **k: sc.tl.score_genes_cell_cycle(a, s_genes=genes[:2], g2m_genes=genes[2:4], n_bins=2, **k), ("s_score", "g2m_score", "phase"),
+                                       (("obs",),) * 3, False, False),
+        }
+        call, names, kinds, primary, uns = specs[tool]
+        where = "pp" if tool in ("scale", "normalize_total", "pca", "calculate_qc_metrics", "neighbors") else "tl"
+        why = "The out argument says where each result goes. A result at another place, a missing result, or a changed object after out=True breaks pipelines that rely on it."
+        start = adata.copy()
+        before = _places(adata)
+        with harness.rejects(strict=True) as r:
+            value = call(adata, out=True)
+        if not r.ok:
+            return
+        harness.code(f"value = sc.{where}.{tool}(adata, ..., out=True)")
+        harness.check(tuple(getattr(value, "_fields", ())) == names, f"sc.{where}.{tool}(out=True) does not return its named results", check=f"out=True returns the results ({tool})",
+                      expected=names, got=getattr(value, "_fields", type(value).__name__), why=why)
+        harness.check(_places(adata) == before and _same_value(adata.X, start.X), f"sc.{where}.{tool}(out=True) also writes into the object",
+                      check=f"out=True leaves the object alone ({tool})", got={k: sorted(v - before[k]) for k, v in _places(adata).items() if v != before[k]}, why=why)
+        form = p.pick(["mapping", "mapping", "accessor", "unknown name", "same place", "wrong kind", "not an accessor", "a number"])
+        harness.feature("out form", f"{tool} {form}")
+
+        def place(i, kind=None, key=None):
+            kind = kind or kinds[i][0]
+            key = key or f"m_{names[i]}"
+            return (A.layers[key] if kind == "layer" else getattr(A, kind)[key]), kind, key
+
+        if form in ("unknown name", "same place", "wrong kind", "not an accessor", "a number"):
+            first = place(0)[0]
+            if form == "same place" and (len(names) < 2 or kinds[0][0] != kinds[1][0]):
+                return
+            other = {"obsm": "obsp", "obsp": "obsm", "obs": "varm", "var": "obsm", "layer": "obsp", "varm": "obsp"}[kinds[0][0]]
+            out = {"unknown name": {names[0]: first, "another": first}, "same place": {names[0]: first, names[1]: first}, "wrong kind": {names[0]: getattr(A, other)["wrong"]},
+                   "not an accessor": {names[0]: 3}, "a number": 3}[form]
+            harness.code(f"sc.{where}.{tool}(adata, ..., out={out!r})")
+            try:
+                call(adata, out=out)
+            except (TypeError, ValueError):
+                harness.check(_places(adata) == before, f"sc.{where}.{tool} refuses out={out!r} after it wrote a result", check=f"a refused out writes nothing ({tool})",
+                              got={k: sorted(v - before[k]) for k, v in _places(adata).items() if v != before[k]}, why=why)
+                return
+            harness.check(False, f"sc.{where}.{tool} accepts out={out!r}", check=f"out refusals ({tool}, {form})", expected="TypeError or ValueError", got="a result", why=why)
+            return
+        if form == "accessor":
+            acc, kind, key = place(0, kind=p.pick(list(kinds[0])), key="mine")
+            harness.code(f"sc.{where}.{tool}(adata, ..., out={acc!r})")
+            if not primary:
+                try:
+                    call(adata, out=acc)
+                except TypeError:
+                    return
+                harness.check(False, f"sc.{where}.{tool} accepts one accessor though it has no first result to name", check=f"one accessor is refused ({tool})", expected="TypeError",
+                              got="a result", why=why)
+                return
+            with harness.rejects(strict=True) as r:
+                call(adata, out=acc)
+            if not r.ok:
+                return
+            after = _places(adata)
+            harness.check("mine" in after[kind], f"sc.{where}.{tool}(out={acc!r}) does not write its first result there", check=f"one accessor names the first result ({tool})",
+                          expected="mine", got=sorted(after[kind] - before[kind]), why=why)
+            store = adata.layers if kind == "layer" else getattr(adata, kind)
+            harness.check(_same_value(store["mine"], value[0]), f"sc.{where}.{tool}(out={acc!r}) stores another first result than out=True returns",
+                          check=f"one accessor: same first result ({tool})", why=why)
+            added = set().union(*(after[k] - before[k] for k in after))
+            harness.check(all(str(k) == "mine" or str(k).startswith("mine_") for k in added), f"sc.{where}.{tool}(out={acc!r}) writes a result under a name that does not follow the accessor",
+                          check=f"one accessor: the other results follow its name ({tool})", expected="mine or mine_<result>", got=sorted(added), why=why)
+            if tool not in ("scale", "normalize_total") or kind != "layer":
+                harness.check(_same_value(adata.X, start.X), f"sc.{where}.{tool}(out={acc!r}) also changes X", check=f"one accessor leaves X alone ({tool})", why=why)
+            return
+        chosen = [i for i in range(len(names)) if p.bool()] or [p.int(0, len(names) - 1)]
+        picked = {i: place(i, kind=p.pick(list(kinds[i]))) for i in chosen}
+        out = {names[i]: acc for i, (acc, _, _) in picked.items()}
+        harness.code(f"sc.{where}.{tool}(adata, ..., out={out!r})")
+        if uns and 0 not in chosen:
+            try:
+                call(adata, out=out)
+            except TypeError:
+                return
+            harness.check(False, f"sc.{where}.{tool} accepts a mapping without its first result, after which its uns entry is named", check=f"a mapping needs the first result ({tool})",
+                          expected="TypeError", got="a result", why=why)
+            return
+        with harness.rejects(strict=True) as r:
+            nothing = call(adata, out=out)
+        if not r.ok:
+            return
+        after = _places(adata)
+        want = {k: set(v) for k, v in before.items()}
+        for i, (_, kind, key) in picked.items():
+            if value[i] is not None:
+                want[kind].add(key)
+        harness.check(nothing is None and after == want, f"sc.{where}.{tool}(out=mapping) does not write exactly the results that the mapping names", check=f"a mapping writes the named results ({tool})",
+                      expected={k: sorted(want[k] - before[k]) for k in want if want[k] != before[k]}, got={k: sorted(after[k] - before[k]) for k in after if after[k] != before[k]}, why=why)
+        for i, (_, kind, key) in picked.items():
+            store = adata.layers if kind == "layer" else getattr(adata, kind)
+            if value[i] is None or key not in store:
+                continue
+            harness.check(_same_value(store[key], value[i]), f"sc.{where}.{tool}(out=mapping) stores another {names[i]} than out=True returns",
+                          check=f"a mapping: same {names[i]} ({tool})", why=why)
+        harness.check(_same_value(adata.X, start.X), f"sc.{where}.{tool}(out=mapping) also changes X", check=f"a mapping leaves X alone ({tool})", why=why)
+
+
+FUNCTIONS = [aggregate, leiden, paga, dendrogram, score_genes, metrics, overlap, outputs, several_outputs]
 
 
 def test_one_input(data: bytes) -> None:
