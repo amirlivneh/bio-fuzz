@@ -18,7 +18,10 @@ Each input draws a small expression matrix with cell and gene names, the setting
 5. ``sc.datasets.ebi_expression_atlas`` against an archive made here (no network): counts at their
    cell and gene, the design table joined on the cell names, ``filter_boring`` drops only columns
    that are constant or all different, and the second call reads the saved file.
-6. The ``scanpy`` command line (``settings``), ``sc.logging`` at every verbosity (to a log file)
+6. The loaders of the published data sets (``paul15``, ``moignard15``, ``pbmc3k``, ``burczynski06``,
+   ``pbmc3k_processed``) on a small file of the same layout made here (no network): values, names,
+   cell types and stages at their cells, and the version 1 names of the processed object.
+7. The ``scanpy`` command line (``settings``), ``sc.logging`` at every verbosity (to a log file)
    and ``print_header`` / ``print_versions``: they run and write what they promise.
 """
 
@@ -389,6 +392,134 @@ def expression_atlas(p, adata, tmp):
         sc.settings.datasetdir = old[2]
 
 
+def published(p, adata, tmp):
+    """The loaders of published data sets, on a file of the same layout that is made here (no network)."""
+    import scanpy.datasets._datasets as loaders
+
+    X = matrix(adata)
+    n, m = X.shape
+    which = p.pick(["paul15", "moignard15", "pbmc3k", "burczynski06", "pbmc3k_processed"])
+    harness.feature("data set", which)
+    why = "Tutorials and tests start from these data sets. A loader that pairs a cell with another cell's values or label gives every later step wrong input."
+    made = {}
+    if which == "paul15":
+        genes = [f"Gene{j}" + (f";Alias{j}" if p.bool() else "") for j in range(m)]
+        first = [g.split(";")[0] for g in genes]
+        informative = [g for g in first if p.int(0, 3)] + (["Absent1"] if p.bool() else [])
+        cells = [f"W{i}" for i in range(n)]
+        clusters = [p.int(1, 19) for _ in range(n)]
+        path = tmp / "paul15.h5"
+        with h5py.File(path, "w") as h:
+            h["data.debatched"] = X.T
+            h["data.debatched_rownames"] = np.array(genes, dtype="S")
+            h["data.debatched_colnames"] = np.array(cells, dtype="S")
+            h["cluster.id"] = np.array(clusters, dtype=float).reshape(-1, 1)
+            h["info.genes_strings"] = np.array(informative, dtype="S")
+        harness.note("paul15 file", {"genes": genes, "informative": informative, "clusters": clusters})
+        made = {"genes": genes, "informative": informative, "clusters": clusters, "cells": cells}
+    elif which == "moignard15":
+        stages = ["HF", "NP", "PS", "4SG", "4SFG"]
+        made["stage"] = [p.pick(stages) for _ in range(n)]
+        cells = [f"{g}_{i}" for i, g in enumerate(made["stage"])]
+        made["cells"] = cells
+        removed = ["Eif2b1", "Mrpl19", "Polr2a", "Ubc"]
+        genes = [removed[j % 4] if j < 4 and p.bool() else f"Gene{j}" for j in range(m)]
+        made["genes"] = genes
+        path = tmp / "moignard15.xlsx"
+        with pd.ExcelWriter(path) as writer:
+            pd.DataFrame(X[::-1], index=cells[::-1], columns=genes).to_excel(writer, sheet_name="other")
+            pd.DataFrame(X, index=cells, columns=genes).to_excel(writer, sheet_name="dCt_values.txt")
+        harness.note("moignard15 file", {"cells": cells, "genes": genes})
+    elif which == "pbmc3k":
+        path = tmp / "pbmc3k_raw.h5ad"
+        adata.write_h5ad(path)
+    elif which == "burczynski06":
+        path = tmp / "burczynski06.soft.gz"
+        made["cells"] = [f"GSM{i}" for i in range(n)]
+        made["labels"] = [str(x) for x in adata.obs["group"]]
+        write_soft(path, X, made["cells"], list(adata.var_names), made["labels"])
+    else:
+        import anndata as ad
+        import zarr
+
+        rng = np.random.default_rng(p.int(0, 99))
+        counts = np.abs(X) * (rng.random((n, m)) < 0.7)
+        counts[:, 0] = np.abs(X[:, 0]) + 0.5  # no cell is empty
+        logged = sp.csr_matrix(np.log1p(counts)).astype(np.float32)
+        hvg = np.array([bool(p.int(0, 2)) for _ in range(m)])
+        hvg[:2] = True
+        cell_type = pd.Categorical([["B", "T", "NK"][i] if i < 3 else p.pick(["B", "T", "NK"]) for i in range(n)], categories=["B", "T", "NK"])  # every type has a cell
+        store = ad.AnnData(logged, obs=pd.DataFrame({"n_genes": (counts > 0).sum(1), "percent_mito": rng.random(n) / 10, "n_counts": counts.sum(1) + 1.0 + np.arange(n),
+                                                     "cell_type": cell_type, "leiden": pd.Categorical([str(i % 2) for i in range(n)])}, index=[f"cell{i}" for i in range(n)]),
+                           var=pd.DataFrame({"n_cells": (counts > 0).sum(0), "highly_variable": hvg, "mean": counts.mean(0), "std": counts.std(0)}, index=[f"g{j}" for j in range(m)]))
+        for key in ("pca", "tsne", "umap", "graph_fr"):
+            store.obsm[key] = rng.random((n, 2)).astype(np.float32)
+        store.varm["pca"] = rng.random((m, 2)).astype(np.float32)
+        store.uns = {"graph_fr": {"params": {"layout": "fr"}}, "cell_type_colors": ["#111111", "#222222", "#333333"], "leiden": {"params": {"resolution": 1.0}},
+                     "pca": {"params": {"zero_center": True}, "variance": np.ones(2)}, "rank_genes_groups": {"params": {"groupby": "cell_type", "method": "t-test"}}}
+        path = tmp / "pbmc3k_processed.zarr.zip"
+        with zarr.storage.ZipStore(path, mode="w") as z:
+            store.write_zarr(z)
+        made = {"store": store, "hvg": hvg, "logged": logged.toarray()}
+    harness.code(f"# sc.datasets.{which}() downloads one file. Here a small file of the same layout stands in for it.", f"a = sc.datasets.{which}()")
+    old = loaders.fetch_dataset
+    loaders.fetch_dataset = lambda name: path
+    try:
+        with harness.rejects(strict=True) as r:
+            a = getattr(sc.datasets, which)()
+    finally:
+        loaders.fetch_dataset = old
+    if not r.ok:
+        return
+    got = scgen.dense(a.X).astype(float)
+    if which == "paul15":
+        keep = sorted(set(made["informative"]) & set(g.split(";")[0] for g in made["genes"]))
+        first = [g.split(";")[0] for g in made["genes"]]
+        want = X[:, [first.index(g) for g in keep]]
+        harness.check(list(a.var_names) == keep and list(a.obs_names) == made["cells"] and close(got, want, atol=1e-3), "paul15 returns other values or names than its file holds for the informative genes",
+                      check="paul15: values", expected={"genes": keep, "X": want}, got={"genes": list(a.var_names), "X": got}, why=why)
+        names = 6 * ["Ery"] + "MEP Mk GMP GMP DC Baso Baso Mo Mo Neu Neu Eos Lymph".split()
+        labels = [f"{c}{names[c - 1]}" for c in made["clusters"]]
+        harness.check(list(a.obs["paul15_clusters"].astype(str)) == labels and a.uns["iroot"] == 840, "paul15 gives a cell the cell type of another cluster number", check="paul15: cell types",
+                      expected=labels, got=list(a.obs["paul15_clusters"].astype(str)), why=why)
+    elif which == "moignard15":
+        keep = [j for j, g in enumerate(made["genes"]) if g not in ("Eif2b1", "Mrpl19", "Polr2a", "Ubc")]
+        harness.check(list(a.obs_names) == made["cells"] and list(a.var_names) == [made["genes"][j] for j in keep] and close(got, X[:, keep], atol=1e-3),
+                      "moignard15 returns other values or names than the dCt sheet holds without the four removed genes", check="moignard15: values", expected=X[:, keep], got=got, why=why)
+        harness.check(list(a.obs["exp_groups"].astype(str)) == made["stage"] and list(a.obs["exp_groups"].cat.categories) == ["HF", "NP", "PS", "4SG", "4SFG"] and a.uns["iroot"] == 532
+                      and len(a.uns["exp_groups_colors"]) == 5, "moignard15 gives a cell another stage than the start of its name", check="moignard15: stages", expected=made["stage"],
+                      got=list(a.obs["exp_groups"].astype(str)), why=why)
+    elif which == "pbmc3k":
+        harness.check(list(a.obs_names) == list(adata.obs_names) and list(a.var_names) == list(adata.var_names) and close(got, scgen.dense(adata.X), atol=1e-4),
+                      "pbmc3k returns another object than its file holds", check="pbmc3k: values", expected=scgen.dense(adata.X), got=got, why=why)
+    elif which == "burczynski06":
+        harness.check(list(a.obs_names) == made["cells"] and close(got, X, atol=1e-3) and list(a.obs["groups"].astype(str)) == made["labels"],
+                      "burczynski06 returns other values or groups than its file holds", check="burczynski06: values", expected={"X": X, "groups": made["labels"]},
+                      got={"X": got, "groups": list(a.obs["groups"].astype(str)) if "groups" in a.obs else None}, why=why)
+    else:
+        store, hvg = made["store"], made["hvg"]
+        if scgen.preset() != "scanpy-v1":
+            harness.check(close(got, made["logged"], atol=1e-4) and set(a.obsm) == {"pca", "tsne", "umap", "graph_fr"} and "cell_type" in a.obs,
+                          "pbmc3k_processed changes the stored object under the version 2 preset", check="pbmc3k_processed: version 2 layout", expected=sorted(store.obsm), got=sorted(a.obsm), why=why)
+            return
+        harness.check(set(a.obsm) == {"X_pca", "X_tsne", "X_umap", "X_draw_graph_fr"} and "PCs" in a.varm and "draw_graph" in a.uns and "louvain" in a.uns and "leiden" not in a.uns
+                      and "leiden" not in a.obs and "params" not in a.uns["pca"] and list(a.uns["louvain_colors"]) == list(store.uns["cell_type_colors"])
+                      and not {"highly_variable", "mean", "std"} & set(a.var.columns), "pbmc3k_processed does not give the version 1 names to the parts of the stored object",
+                      check="pbmc3k_processed: version 1 names", expected="X_ keys in obsm, PCs, draw_graph, louvain", got={"obsm": sorted(a.obsm), "varm": sorted(a.varm), "uns": sorted(a.uns),
+                                                                                                                       "var": list(a.var.columns), "obs": list(a.obs.columns)}, why=why)
+        harness.check("louvain" in a.obs and list(a.obs["louvain"].astype(str)) == list(store.obs["cell_type"].astype(str)) and close(a.obsm["X_draw_graph_fr"], store.obsm["graph_fr"])
+                      and close(a.obsm["X_umap"], store.obsm["umap"]) and close(a.varm["PCs"], store.varm["pca"][hvg]), "pbmc3k_processed pairs cells or genes with other rows of the stored arrays",
+                      check="pbmc3k_processed: rows", expected=list(store.obs["cell_type"].astype(str)), got=list(a.obs["louvain"].astype(str)) if "louvain" in a.obs else None, why=why)
+        harness.check(a.raw is not None and a.raw.shape == store.shape and close(scgen.dense(a.raw.X), made["logged"], atol=1e-4) and list(a.var_names) == list(store.var_names[hvg]),
+                      "pbmc3k_processed does not keep all genes in raw and the highly variable genes in X", check="pbmc3k_processed: raw and genes", expected=list(store.var_names[hvg]),
+                      got=list(a.var_names), why=why)
+        harness.check(got.shape == (n, int(hvg.sum())) and np.isfinite(got).all() and got.max() <= 10 + 1e-5, "pbmc3k_processed returns values that are not finite or exceed the clip value 10",
+                      check="pbmc3k_processed: scaled values", expected="finite, at most 10", got=got, why=why)
+        rgg = a.uns["rank_genes_groups"]["params"]
+        harness.check(rgg.get("groupby") == "louvain" and rgg.get("use_raw") is True and rgg.get("method") == "t-test", "pbmc3k_processed does not point the stored ranking at the louvain column and raw",
+                      check="pbmc3k_processed: ranking parameters", expected={"groupby": "louvain", "use_raw": True, "method": "t-test"}, got=dict(rgg), why=why)
+
+
 def console(p, adata, tmp):
     which = p.pick(["settings", "logging", "versions"])
     if which == "settings":
@@ -429,7 +560,7 @@ def console(p, adata, tmp):
             harness.check("scanpy" in buf.getvalue(), "print_header does not name scanpy", check="print_header", got=buf.getvalue()[:300])
 
 
-FUNCTIONS = [read_any, write_any, params, spring, expression_atlas, console]
+FUNCTIONS = [read_any, write_any, params, spring, expression_atlas, console, published]
 
 
 def test_one_input(data: bytes) -> None:
