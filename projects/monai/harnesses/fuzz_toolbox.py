@@ -27,6 +27,10 @@ The last byte of the input picks the mode:
 7. ``odds``: small helpers: ``dev_collate`` against the default collate function, ``run_cmd``,
    ``progress_bar``, ``evenly_divisible_all_gather`` in one process, ``reorient_spatial_axes`` against
    the orientation codes of the two affines, and the environment report of ``monai.config.check_env``.
+8. ``mixing``: the dictionary forms of the batch mixing transforms. ``MixUpd`` blends every entry with
+   the same weights and partner samples; ``CutMixd`` takes each voxel from the sample or from its
+   partner and blends the labels; ``CutOutd`` keeps a voxel or sets it to zero. The same seed gives the
+   same result, and the inputs stay as they are.
 """
 
 import contextlib
@@ -70,6 +74,7 @@ with harness.instrumented_imports("monai"):
         SpatialPad,
         ThresholdIntensityd,
     )
+    from monai.transforms.regularization.dictionary import CutMixd, CutOutd, MixUpd
     from monai.transforms import utils_create_transform_ims as doc_images
     from monai.transforms.utils import (
         attach_hook,
@@ -95,7 +100,7 @@ with harness.instrumented_imports("monai"):
 
 warnings.filterwarnings("ignore")
 torch.set_num_threads(1)
-MODES = ["mpp", "docs", "distance", "geometry", "versions", "perceptual", "odds"]
+MODES = ["mpp", "docs", "distance", "geometry", "versions", "perceptual", "odds", "mixing"]
 TMP = tempfile.mkdtemp(prefix="biofuzz-toolbox-")
 
 
@@ -861,7 +866,116 @@ def mode_odds(p):
           (start @ corner).tolist(), (np.asarray(new_affine) @ np.array([*index, 1.0])).tolist(), why)
 
 
-RUN = {"mpp": mode_mpp, "docs": mode_docs, "distance": mode_distance, "geometry": mode_geometry, "versions": mode_versions, "perceptual": mode_perceptual, "odds": mode_odds}
+def mode_mixing(p):
+    why = "Mixing transforms build the training batch and its labels; a wrong mix trains the network on wrong targets."
+    rng = np.random.default_rng(p.int(0, 9999))
+    batch = p.int(1, 4)
+    dims = p.pick([2, 3])
+    shape = (batch, p.int(1, 2)) + tuple(p.int(1, 6) for _ in range(dims))
+    classes = p.int(2, 4)
+    as_meta = p.bool()
+    image = torch.from_numpy(rng.uniform(0.5, 2.0, size=shape).astype(np.float32))
+    other = torch.from_numpy(rng.uniform(0.5, 2.0, size=shape).astype(np.float32))
+    label = torch.nn.functional.one_hot(torch.from_numpy(rng.integers(0, classes, size=batch)), classes).float()
+    if as_meta:
+        image, other = MetaTensor(image), MetaTensor(other)
+    kind = p.pick(["mixup", "cutmix", "cutout", "refusals"])
+    alpha = p.pick([1.0, 0.3, 5.0])
+    seed = p.int(0, 999)
+    harness.note("case", f"{kind}, batch shape {shape}, alpha {alpha}, seed {seed}, {'MetaTensor' if as_meta else 'Tensor'}")
+    data = {"image": image, "other": other, "label": label}
+    before = {k: torch.as_tensor(v).clone() for k, v in data.items()}
+
+    def unchanged(name):
+        check(all(torch.equal(torch.as_tensor(data[k]), before[k]) for k in data), f"{name} changes the batch it was given", f"mixing: {kind} keeps its input")
+
+    if kind == "refusals":
+        which = p.pick(["alpha", "batch size", "dims"])
+        harness.note("refusal", which)
+        with harness.rejects(ValueError) as r:
+            if which == "alpha":
+                MixUpd(keys="image", batch_size=batch, alpha=p.pick([0.0, -1.0]))
+            elif which == "batch size":
+                cls = p.pick([MixUpd, CutMixd, CutOutd])
+                extra = {"label_keys": "label"} if cls is CutMixd else {}
+                cls(keys="image", batch_size=batch + 1, **extra).set_random_state(seed)(data)
+            else:
+                MixUpd(keys="image", batch_size=batch).set_random_state(seed)({"image": image[:, 0, 0]})
+        check(not r.ok, f"A mixing transform accepts a wrong {which}", "mixing: refusal", "ValueError", "accepted")
+        return
+    if kind == "mixup":
+        harness.code(f"t = MixUpd(keys=['image', 'other'], batch_size={batch}, alpha={alpha}).set_random_state({seed})", "out = t(data)")
+        t = MixUpd(keys=["image", "other"], batch_size=batch, alpha=alpha).set_random_state(seed)
+        out = t(data)
+        weight, perm, _ = t.mixup._params
+        check(bool(((weight >= 0) & (weight <= 1)).all()) and sorted(perm.tolist()) == list(range(batch)), "MixUpd draws weights outside 0 to 1 or partners that are not a reordering",
+              "mixing: mixup draw", got=(weight.tolist(), perm.tolist()))
+        for key in ("image", "other"):
+            w = weight.reshape((batch,) + (1,) * (len(shape) - 1))
+            want = w * before[key] + (1 - w) * before[key][perm]
+            check(torch.allclose(torch.as_tensor(out[key]), want, atol=1e-6), f"MixUpd does not blend {key!r} with the weights and partners of the other entry", "mixing: mixup blend",
+                  want.flatten()[:6].tolist(), torch.as_tensor(out[key]).flatten()[:6].tolist(), why)
+            check(type(out[key]) is type(data[key]), "MixUpd returns another tensor type than it was given", "mixing: tensor type", type(data[key]).__name__, type(out[key]).__name__)
+        check(out["label"] is label, "MixUpd changes an entry that is not in its keys", "mixing: other entries")
+        again = MixUpd(keys=["image", "other"], batch_size=batch, alpha=alpha).set_random_state(seed)(data)
+        check(torch.equal(torch.as_tensor(again["image"]), torch.as_tensor(out["image"])), "MixUpd gives another result for the same seed", "mixing: same seed")
+        unchanged("MixUpd")
+        return
+    if kind == "cutmix":
+        with_label = p.bool()
+        harness.code(f"t = CutMixd(keys=['image', 'other'], batch_size={batch}, label_keys={['label', 'label'] if with_label else None}, alpha={alpha}).set_random_state({seed})",
+                     "out = t(data)")
+        t = CutMixd(keys=["image", "other"], batch_size=batch, label_keys=["label", "label"] if with_label else None, alpha=alpha).set_random_state(seed)
+        if with_label:
+            data = {"image": image, "label": label}  # one label per image
+            t = CutMixd(keys="image", batch_size=batch, label_keys="label", alpha=alpha).set_random_state(seed)
+        out = t(data)
+        weight, perm, coords = t.mixer._params
+        for key in [k for k in ("image", "other") if k in data]:
+            got = torch.as_tensor(out[key])
+            want = torch.as_tensor(t.mixer.apply(before[key]))
+            harness.check(torch.equal(got, want), "CutMixd without label_keys returns the images as they were: no region comes from the partner sample" if not with_label
+                          else "CutMixd does not cut the drawn region into the image", check="mixing: cutmix image", expected=want.flatten()[:8].tolist(),
+                          got=got.flatten()[:8].tolist(), why=why, priority=harness.MID)
+            own, partner = got == before[key], got == before[key][perm]
+            check(bool((own | partner).all()), f"CutMixd gives a voxel of {key!r} that comes from neither the sample nor its partner", "mixing: cutmix voxels",
+                  got=got.flatten()[:6].tolist(), why=why)
+            for i in range(batch):
+                if int(perm[i]) != i:  # values are random, so the two sources differ in every voxel
+                    region = ~own[i]
+                    check(bool((region == region[:1]).all()), "CutMixd cuts another region in each channel of one sample", "mixing: cutmix one region per sample")
+        if with_label:
+            w = weight.reshape(batch, 1)
+            want = w * before["label"] + (1 - w) * before["label"][perm]
+            got = torch.as_tensor(out["label"])
+            harness.check(torch.allclose(got, want, atol=1e-6) and torch.allclose(got.sum(1), torch.ones(batch), atol=1e-5),
+                          "CutMix gives every sample the whole label of its partner sample instead of a blend of the two labels", check="mixing: cutmix labels",
+                          expected=f"weights {[round(float(v), 3) for v in weight]}, partners {perm.tolist()}: {want.tolist()}", got=got.tolist(), priority=harness.HIGH,
+                          why="The label says how much of each class the mixed image holds. With the partner label alone, a sample that keeps most of its own image is "
+                              "trained with the class of another image.")
+        if with_label:
+            again = CutMixd(keys="image", batch_size=batch, label_keys="label", alpha=alpha).set_random_state(seed)(data)
+        else:
+            again = CutMixd(keys=["image", "other"], batch_size=batch, alpha=alpha).set_random_state(seed)(data)
+        check(torch.equal(torch.as_tensor(again["image"]), torch.as_tensor(out["image"])), "CutMixd gives another result for the same seed", "mixing: same seed")
+        unchanged("CutMixd")
+        return
+    harness.code(f"t = CutOutd(keys=['image', 'other'], batch_size={batch}).set_random_state({seed})", "out = t(data)")
+    t = CutOutd(keys=["image", "other"], batch_size=batch).set_random_state(seed)
+    out = t(data)
+    for key in ("image", "other"):
+        got = torch.as_tensor(out[key])
+        kept = got == before[key]
+        check(bool((kept | (got == 0)).all()) and got.shape == before[key].shape, f"CutOutd gives a voxel of {key!r} that is neither kept nor zero", "mixing: cutout voxels",
+              got=got.flatten()[:6].tolist(), why=why)
+        check(bool((kept == kept[:, :1]).all()), "CutOutd cuts another region in each channel of one sample", "mixing: cutout one region per sample")
+    check(out["label"] is label, "CutOutd changes an entry that is not in its keys", "mixing: other entries")
+    again = CutOutd(keys=["image", "other"], batch_size=batch).set_random_state(seed)(data)
+    check(torch.equal(torch.as_tensor(again["image"]), torch.as_tensor(out["image"])), "CutOutd gives another result for the same seed", "mixing: same seed")
+    unchanged("CutOutd")
+
+
+RUN = {"mpp": mode_mpp, "docs": mode_docs, "distance": mode_distance, "geometry": mode_geometry, "versions": mode_versions, "perceptual": mode_perceptual, "odds": mode_odds, "mixing": mode_mixing}
 
 
 def test_one_input(data: bytes) -> None:
