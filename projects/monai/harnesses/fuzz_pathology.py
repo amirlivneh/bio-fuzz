@@ -19,6 +19,8 @@ draws a few nuclei, builds the prediction a perfect network would give, and chec
 6. ``SlidingWindowHoVerNetInferer`` with a network that returns the centre of each window gives
    back the image; ``PathologyProbNMS`` returns well-separated peaks in falling order;
    ``compute_multi_instance_mask`` covers the tumor mask.
+   ``ComputeHoVerMaps`` (array and dictionary form) gives the scaled distance of each pixel to
+   the centre of its nucleus.
 """
 
 import contextlib
@@ -39,6 +41,7 @@ with harness.instrumented_imports("monai"):
     from monai.apps.pathology.losses import HoVerNetLoss
     from monai.apps.pathology.transforms import post as P
     from monai.apps.pathology import transforms as S
+    from monai.transforms import ComputeHoVerMaps, ComputeHoVerMapsd
     from monai.apps.pathology.utils import PathologyProbNMS, compute_isolated_tumor_cells, compute_multi_instance_mask
 
 warnings.filterwarnings("ignore")
@@ -473,6 +476,47 @@ def mode_weights(p, seed):
 
 
 MODES.append("weights")
+def mode_hover(p, seed):
+    """ComputeHoVerMaps: the training target of HoVerNet, the scaled distance of each pixel to the centre of its nucleus."""
+    size = p.int(4, 12)
+    inst, _ = nuclei(p, size)
+    if p.bool():  # labels need not be 1, 2, 3
+        inst = inst * p.pick([2, 3, 7])
+    as_tensor, as_dict = p.bool(), p.bool()
+    dtype = p.pick(["float32", "float64"])
+    mask = torch.as_tensor(inst[None]) if as_tensor else inst[None].copy()
+    before = inst.copy()
+    harness.note("settings", {"size": size, "labels": sorted(int(i) for i in np.unique(inst) if i), "tensor": as_tensor, "dictionary": as_dict, "dtype": dtype})
+    harness.code("from monai.transforms import ComputeHoVerMaps", f"mask = np.array({inst.tolist()!r})[None]", f"maps = ComputeHoVerMaps(dtype={dtype!r})(mask)  # 2 x H x W: horizontal, vertical")
+    with harness.rejects(strict=True) as r:
+        if as_dict:
+            maps = ComputeHoVerMapsd("mask", dtype=dtype)({"mask": mask})["hover_mask"]
+        else:
+            maps = ComputeHoVerMaps(dtype=dtype)(mask)
+    if not r.ok:
+        return
+    got = np.asarray(maps)
+    check(got.shape == (2, size, size) and str(got.dtype) == dtype, "ComputeHoVerMaps does not return a horizontal and a vertical map of the asked type", "hover maps: shape",
+          [(2, size, size), dtype], [got.shape, str(got.dtype)])
+    check(np.array_equal(np.asarray(mask)[0], before), "ComputeHoVerMaps changes the instance mask it was given", "hover maps: input unchanged")
+    want = np.zeros((2, size, size))
+    for label in np.unique(inst):
+        if not label:
+            continue
+        ys, xs = np.nonzero(inst == label)
+        for channel, coords in ((0, xs), (1, ys)):
+            dist = coords - coords.mean()
+            scaled = dist.copy()
+            if (dist < 0).any():
+                scaled[dist < 0] = dist[dist < 0] / -dist.min()
+            if (dist > 0).any():
+                scaled[dist > 0] = dist[dist > 0] / dist.max()
+            want[channel, ys, xs] = scaled
+    check(np.allclose(got, want, atol=1e-5), "ComputeHoVerMaps gives other values than the distance to the centre of each nucleus, scaled to -1..1 per side", "hover maps: values",
+          np.round(want, 3), np.round(got, 3))
+
+
+MODES.append("hover")
 RUN = {name: globals()["mode_" + name] for name in MODES}
 
 
