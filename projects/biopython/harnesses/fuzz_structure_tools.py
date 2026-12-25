@@ -46,6 +46,7 @@ with harness.instrumented_imports("Bio"):
     from Bio.PDB import PDBIO, NeighborSearch, PDBParser, Select, Selection
     from Bio.PDB.FragmentMapper import FragmentMapper
     from Bio.PDB.MMCIFParser import FastMMCIFParser, MMCIFParser
+    from Bio.PDB.PDBMLParser import PDBMLParser
     from Bio.PDB.PDBIO import StructureIO
     from Bio.PDB.qcprot import QCPSuperimposer
     from Bio.PDB.StructureAlignment import StructureAlignment
@@ -1079,7 +1080,67 @@ def mode_mmcif(p):
               why="Each anisotropic record names its atom by id. Values on another atom describe a wrong thermal motion for both atoms.")
 
 
-MODES = [mode_bcif, mode_mmtf, mode_depth, mode_dssp, mode_naccess, mode_psea, mode_fragments, mode_align, mode_entity, mode_mmcif]
+def mode_pdbml(p):
+    """A PDBML (PDB XML) file written from known atoms is read back as the same atoms."""
+    atoms = build_atoms(p, max_residues=3, models=p.pick([1, 1, 2]))
+    ins_code = p.pick(["absent", "absent", "letter"])  # the wwPDB files leave the element out when a residue has no insertion code
+    resolution = p.pick([None, "1.80", "2.5"])
+    title = p.pick(["A SMALL PROTEIN", "kinase domain"])
+    ns = "http://pdbml.pdb.org/schema/pdbx-v50.xsd"
+    parts = [f'<?xml version="1.0" encoding="UTF-8" ?>\n<PDBx:datablock datablockName="FUZZ" xmlns:PDBx="{ns}" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">',
+             "<PDBx:atom_siteCategory>"]
+    for a in atoms:
+        if ins_code == "letter":
+            icode = "<PDBx:pdbx_PDB_ins_code>A</PDBx:pdbx_PDB_ins_code>"
+        else:
+            icode = ""
+        parts.append(
+            f'<PDBx:atom_site id="{a.serial}"><PDBx:B_iso_or_equiv>{a.bfactor:.2f}</PDBx:B_iso_or_equiv><PDBx:Cartn_x>{a.coord[0]:.3f}</PDBx:Cartn_x>'
+            f"<PDBx:Cartn_y>{a.coord[1]:.3f}</PDBx:Cartn_y><PDBx:Cartn_z>{a.coord[2]:.3f}</PDBx:Cartn_z><PDBx:auth_asym_id>{a.chain}</PDBx:auth_asym_id>"
+            f"<PDBx:auth_seq_id>{a.resseq}</PDBx:auth_seq_id><PDBx:group_PDB>{'ATOM' if a.het == ' ' else 'HETATM'}</PDBx:group_PDB>"
+            f'<PDBx:label_alt_id xsi:nil="true" /><PDBx:label_atom_id>{a.name}</PDBx:label_atom_id><PDBx:label_comp_id>{a.resname}</PDBx:label_comp_id>'
+            f"<PDBx:occupancy>{a.occupancy:.2f}</PDBx:occupancy>{icode}<PDBx:pdbx_PDB_model_num>{a.model + 1}</PDBx:pdbx_PDB_model_num>"
+            f"<PDBx:type_symbol>{a.element}</PDBx:type_symbol></PDBx:atom_site>")
+    parts.append("</PDBx:atom_siteCategory>")
+    parts.append('<PDBx:entryCategory><PDBx:entry id="FUZZ"></PDBx:entry></PDBx:entryCategory>')
+    parts.append('<PDBx:exptlCategory><PDBx:exptl entry_id="FUZZ" method="X-RAY DIFFRACTION"></PDBx:exptl></PDBx:exptlCategory>')
+    parts.append('<PDBx:pdbx_database_statusCategory><PDBx:pdbx_database_status entry_id="FUZZ"><PDBx:recvd_initial_deposition_date>2020-01-02'
+                 "</PDBx:recvd_initial_deposition_date></PDBx:pdbx_database_status></PDBx:pdbx_database_statusCategory>")
+    if resolution:
+        parts.append(f'<PDBx:refineCategory><PDBx:refine entry_id="FUZZ" pdbx_refine_id="X-RAY DIFFRACTION"><PDBx:ls_d_res_high>{resolution}</PDBx:ls_d_res_high>'
+                     "</PDBx:refine></PDBx:refineCategory>")
+    parts.append(f'<PDBx:structCategory><PDBx:struct entry_id="FUZZ"><PDBx:title>{title}</PDBx:title></PDBx:struct></PDBx:structCategory>')
+    parts.append('<PDBx:struct_keywordsCategory><PDBx:struct_keywords entry_id="FUZZ"><PDBx:text>TRANSFERASE</PDBx:text></PDBx:struct_keywords></PDBx:struct_keywordsCategory>')
+    parts.append("</PDBx:datablock>")
+    text = "\n".join(parts) + "\n"
+    harness.note("pdbml", dict(insertion_code=ins_code, resolution=resolution, atoms=len(atoms), models=len({a.model for a in atoms})))
+    harness.attach("fuzz.xml", text)
+    harness.code("structure = PDBMLParser().get_structure('fuzz.xml')", "print(structure.header)", "for atom in structure.get_atoms():", "    print(atom.full_id, atom.coord)",
+                 imports=["from Bio.PDB.PDBMLParser import PDBMLParser"])
+    with harness.rejects(strict=True) as r:
+        structure = PDBMLParser().get_structure(io.StringIO(text))
+    if not r.ok:
+        return
+    why = ("PDBML is the XML form of a PDB entry, and the parser documents that it returns the same structure as the mmCIF parser. "
+           "A residue under another id cannot be found by code that works with the mmCIF or PDB form of the same entry.")
+    icode = "A" if ins_code == "letter" else " "
+    want = [(a.model, a.chain, (" " if a.het == " " else "W" if a.resname == "HOH" else "H_" + a.resname, a.resseq, icode), a.resname, a.name,
+             round(a.bfactor, 2), round(a.occupancy, 2), a.serial, a.element) for a in atoms]
+    got = [(model.id, chain.id, residue.id, residue.resname, atom.get_id(), round(float(atom.bfactor), 2), round(float(atom.occupancy), 2), atom.serial_number, atom.element)
+           for model in structure for chain in model for residue in chain for atom in residue]
+    check(sorted(got, key=repr) == sorted(want, key=repr), "The atoms read from a PDBML file differ from the atoms the file holds", "pdbml: atoms",
+          sorted(set(want) - set(got), key=repr)[:4], sorted(set(got) - set(want), key=repr)[:4], why=why)
+    places = {a.serial: a.coord for a in atoms}
+    moved = [(atom.serial_number, atom.coord.tolist()) for atom in structure.get_atoms() if not np.allclose(atom.coord, places[atom.serial_number], atol=2e-3)]
+    check(not moved, "An atom read from a PDBML file has other coordinates than the file gives", "pdbml: coordinates", None, moved[:3], why=why)
+    header = structure.header
+    expected = {"name": title, "head": "TRANSFERASE", "idcode": "FUZZ", "deposition_date": "2020-01-02", "structure_method": "X-RAY DIFFRACTION",
+                "resolution": None if resolution is None else float(resolution)}
+    check({k: header.get(k) for k in expected} == expected, "The header read from a PDBML file differs from the file", "pdbml: header", expected,
+          {k: header.get(k) for k in expected}, MID, why=why)
+
+
+MODES = [mode_bcif, mode_mmtf, mode_depth, mode_dssp, mode_naccess, mode_psea, mode_fragments, mode_align, mode_entity, mode_mmcif, mode_pdbml]
 
 
 def test_one_input(data: bytes) -> None:
