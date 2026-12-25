@@ -48,7 +48,17 @@ with harness.instrumented_imports("monai"):
     from monai.data.video_dataset import VideoFileDataset
     from monai.handlers import MLFlowHandler
     from monai.inferers import AvgMerger, PatchInferer, SlidingWindowSplitter, ZarrAvgMerger
-    from monai.networks.utils import convert_to_onnx, get_profile_shapes, replace_modules_by_type
+    from monai.networks.utils import (
+        CastTempType,
+        CastToFloat,
+        CastToFloatAll,
+        add_casts_around_norms,
+        cast_all,
+        convert_to_onnx,
+        get_profile_shapes,
+        replace_modules_by_type,
+        simple_replace,
+    )
     from monai.transforms import Compose, Lambdad, ScaleIntensityd
     from monai.utils import copy_to_device
     from monai.utils.dist import evenly_divisible_all_gather, string_list_all_gather
@@ -525,7 +535,7 @@ def mode_jupyter(p, seed, work):
 
 
 def mode_system(p, seed, work):
-    kind = p.pick(["config", "gather", "replace", "profile", "device"])
+    kind = p.pick(["config", "gather", "replace", "profile", "device", "casts"])
     harness.feature("system", kind)
     g = torch.Generator().manual_seed(seed)
     if kind == "config":
@@ -569,6 +579,72 @@ def mode_system(p, seed, work):
             after = sum(isinstance(m, nn.Tanh) for m in net.modules())
             left = sum(isinstance(m, nn.ReLU) for m in net.modules())
             check(after == before and left == 0, "replace_modules_by_type does not replace every module of the type", "system: replace modules", [before, 0], [after, left])
+    elif kind == "casts":
+        # The helpers that prepare a network for export in half precision: norm layers run in 32 bit, everything else keeps its type.
+        dims = p.int(1, 3)
+        conv = [nn.Conv1d, nn.Conv2d, nn.Conv3d][dims - 1]
+        norms = {"batch": [nn.BatchNorm1d, nn.BatchNorm2d, nn.BatchNorm3d][dims - 1], "instance": [nn.InstanceNorm1d, nn.InstanceNorm2d, nn.InstanceNorm3d][dims - 1]}
+        picks = [p.pick(["batch", "instance", "group", "none"]) for _ in range(p.int(1, 3))]
+        torch.manual_seed(p.int(0, 999))
+        layers = []
+        for i, name in enumerate(picks):
+            layers.append(conv(1 if i == 0 else 2, 2, 1))
+            if name in norms:
+                layers.append(norms[name](2, affine=True))
+            elif name == "group":
+                layers.append(nn.GroupNorm(1, 2))
+            layers.append(nn.ReLU())
+        net = nn.Sequential(*layers).eval()
+        x = torch.rand([2, 1] + [p.int(1, 4) for _ in range(dims)], generator=g)
+        harness.note("settings", dict(dims=dims, norms=picks, input=list(x.shape)))
+        harness.code(f"# a network of {dims}D convolutions with these norm layers: {picks}", "want = net(x)", "add_casts_around_norms(net)", "got = net(x)")
+        with torch.no_grad():
+            want = net(x)
+        keys = set(net.state_dict())
+        expected = sum(name in norms for name in picks)
+        with contextlib.redirect_stdout(io.StringIO()):
+            add_casts_around_norms(net)
+        wrapped = sum(isinstance(m, CastToFloat) for m in net.modules())
+        with torch.no_grad():
+            after = net(x)
+        check(close(after, want), "A network gives another result after add_casts_around_norms", "casts: same result", want.flatten()[:6].tolist(), after.flatten()[:6].tolist())
+        check({k.replace(".mod.", ".") for k in net.state_dict()} == keys, "add_casts_around_norms loses or adds weights", "casts: same weights", sorted(keys), sorted(net.state_dict()))
+        harness.check(wrapped == expected, "add_casts_around_norms leaves a batch or instance norm layer without a cast", check="casts: every norm layer wrapped",
+                      expected=f"{expected} wrapped layers for {picks} in {dims}D", got=wrapped, priority=harness.LOW,
+                      why="A norm layer without the cast runs in half precision in the exported network, which the helper exists to prevent.")
+        half = torch.rand([3, 2], generator=g).half()
+        seen = []
+
+        class Probe(nn.Module):
+            def forward(self, *args):
+                seen.extend(a.dtype for a in args)
+                return args[0] * 2 if len(args) == 1 else (args[0] * 2, {"sum": args[0] + args[1]})
+
+        out = CastToFloat(Probe())(half)
+        check(seen == [torch.float32] and out.dtype == torch.float16 and close(out.float(), half.float() * 2, 1e-2), "CastToFloat does not run its module in 32 bit and return the input type",
+              "casts: CastToFloat", "module sees float32, result is float16", (seen, str(out.dtype)))
+        seen.clear()
+        first, second = CastToFloatAll(Probe())(half, half)
+        check(seen == [torch.float32] * 2 and first.dtype == torch.float16 and second["sum"].dtype == torch.float16 and close(second["sum"].float(), half.float() * 2, 1e-2),
+              "CastToFloatAll does not cast every input and every result", "casts: CastToFloatAll", "float32 inside, float16 results", (seen, str(first.dtype)))
+        seen.clear()
+        temp = CastTempType(torch.float16, torch.float64, Probe())
+        check(temp(half).dtype == torch.float16 and seen == [torch.float64] and temp(half.float()).dtype == torch.float32 and seen[-1] == torch.float32,
+              "CastTempType does not cast only tensors of the initial type", "casts: CastTempType", got=seen)
+        nested = (half, {"a": half, "b": (half.float(),)})
+        got = cast_all(nested)
+        check(got[0].dtype == torch.float32 and got[1]["a"].dtype == torch.float32 and got[1]["b"][0].dtype == torch.float32 and torch.equal(got[0], half.float()),
+              "cast_all does not cast the tensors inside tuples and dictionaries", "casts: cast_all", got=repr(got)[:200])
+        swap = simple_replace(nn.ReLU, nn.SiLU)
+        inplace = p.bool()
+        made = swap(nn.ReLU(inplace=inplace))
+        check(isinstance(made, nn.SiLU) and made.inplace == inplace and swap(nn.Tanh()) is None, "simple_replace does not copy the settings or replaces another type", "casts: simple_replace",
+              f"SiLU(inplace={inplace}) and None", repr(made))
+        extra = p.pick(["a number", "a list", "text"])
+        value = {"a number": 3, "a list": [half], "text": "name"}[extra]
+        got = cast_all((half, value))
+        harness.check(got[1] is not None, f"cast_all replaces {extra} in a tuple by None", check="casts: cast_all keeps other values", expected=repr(value)[:80], got=repr(got[1]),
+                      priority=harness.LOW, why="CastToFloatAll passes every result of the wrapped module through cast_all, so such a result is lost.")
     elif kind == "profile":
         shape = [p.int(1, 4) for _ in range(p.int(1, 4))]
         ranges = []
