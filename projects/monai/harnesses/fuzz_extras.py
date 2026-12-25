@@ -13,14 +13,19 @@
 6. ``lrfinder``: ``LearningRateFinder`` tries learning rates inside the requested range in rising
    order, restores the model and the optimizer afterwards, and reports the steepest point of its
    own history.
+7. ``tracing``: the NVTX handlers (``RangeHandler``, ``RangePushHandler``, ``RangePopHandler``, ``MarkHandler``)
+   push, pop and mark at their events, with a recorder in place of the CUDA library; the ClearML
+   handlers ask a stand-in ``clearml`` module for one task and then log like the TensorBoard handlers.
 """
 
 import contextlib
 import copy
+import importlib.machinery
 import io
 import logging
 import os
 import shutil
+import sys
 import tempfile
 import types
 import warnings
@@ -36,7 +41,9 @@ with harness.instrumented_imports("monai"):
     import monai
     from monai.config import deviceconfig
     from monai.data import DataLoader, Dataset, MetaTensor
-    from monai.handlers import ProbMapProducer, TensorBoardImageHandler, TensorBoardStatsHandler
+    from monai.handlers import ClearMLImageHandler, ClearMLStatsHandler, ProbMapProducer, TensorBoardImageHandler, TensorBoardStatsHandler
+    from monai.handlers import nvtx_handlers
+    from monai.handlers.nvtx_handlers import MarkHandler, RangeHandler, RangePopHandler, RangePushHandler
     from monai.networks.blocks.fcn import FCN, GCN, MCFCN, Refine
     from monai.networks.blocks.hyena import DepthwiseFFTConv2d, DepthwiseFFTConv3d
     from monai.optimizers import LearningRateFinder
@@ -45,7 +52,7 @@ warnings.filterwarnings("ignore")
 logging.disable(logging.CRITICAL)
 torch.set_num_threads(1)
 
-MODES = ["fft_conv", "fcn", "tensorboard", "probmap", "config", "lrfinder"]
+MODES = ["fft_conv", "fcn", "tensorboard", "probmap", "config", "lrfinder", "tracing"]
 WORK = tempfile.mkdtemp(prefix="fuzz_extras_")
 WHY = "Training scripts rely on these parts without a second look. A wrong result here changes a log, a saved map or a model with no error."
 NETS = {}
@@ -391,6 +398,200 @@ def mode_lrfinder(p, seed, work):
     # Checked last, so that the checks above still run while this one fails.
     check(len(part[0]) == len(lrs) and len(part[1]) == len(losses), "get_lrs_and_losses without skipping drops a part of the history", "lrfinder: history", len(lrs),
           len(part[0]), why="The plot and the suggested learning rate ignore the last tried value.")
+
+
+class TraceRecorder:
+    """Stands in for ``torch._C._nvtx`` (a CUDA build has it): records each call and keeps the depth of the open ranges."""
+
+    def __init__(self):
+        self.calls, self.depth = [], 0
+
+    def rangePushA(self, msg):
+        self.calls.append(("push", msg))
+        self.depth += 1
+        return self.depth - 1
+
+    def rangePop(self):
+        self.calls.append(("pop",))
+        self.depth -= 1
+        return self.depth
+
+    def markA(self, msg):
+        self.calls.append(("mark", msg))
+
+
+class TaskStandIn:
+    """Stands in for ``clearml.Task``: records how a task is asked for."""
+
+    current, created = None, []
+
+    @classmethod
+    def current_task(cls):
+        return cls.current
+
+    @classmethod
+    def init(cls, **kwargs):
+        cls.created.append(kwargs)
+        return ("new task", len(cls.created))
+
+
+_clearml = types.ModuleType("clearml")
+_clearml.Task = TaskStandIn
+_clearml.__spec__ = importlib.machinery.ModuleSpec("clearml", None)
+_clearml.__version__ = "0.0"
+PAIRS = {"": ("STARTED", "COMPLETED"), "ENGINE": ("STARTED", "COMPLETED"), "EPOCH": ("EPOCH_STARTED", "EPOCH_COMPLETED"),
+         "ITERATION": ("ITERATION_STARTED", "ITERATION_COMPLETED"), "BATCH": ("GET_BATCH_STARTED", "GET_BATCH_COMPLETED")}
+EVENT_NAMES = ["STARTED", "EPOCH_STARTED", "GET_BATCH_STARTED", "GET_BATCH_COMPLETED", "ITERATION_STARTED", "ITERATION_COMPLETED", "EPOCH_COMPLETED", "COMPLETED"]
+
+
+def mode_tracing(p, seed, work):
+    """NVTX handlers push, pop and mark at their events; ClearML handlers ask for one task and then log like the TensorBoard handlers."""
+    from ignite.engine import Engine, Events
+
+    if p.int(0, 3) == 0:
+        return clearml_task(p, work)
+    epochs, iters = p.int(1, 2), p.int(1, 3)
+    fired = ["STARTED"]
+    for _ in range(epochs):
+        fired += ["EPOCH_STARTED"] + ["GET_BATCH_STARTED", "GET_BATCH_COMPLETED", "ITERATION_STARTED", "ITERATION_COMPLETED"] * iters + ["EPOCH_COMPLETED"]
+    fired.append("COMPLETED")
+
+    def spell(name):
+        form = p.pick(["event", "upper", "lower"])
+        return (Events[name], f"Events.{name}") if form == "event" else (name, repr(name)) if form == "upper" else (name.lower(), repr(name.lower()))
+
+    recorder = TraceRecorder()
+    old = nvtx_handlers._nvtx
+    nvtx_handlers._nvtx = recorder
+    try:
+        engine = Engine(lambda engine, batch: None)
+        handlers, lines, plan = [], [], []  # plan: (event name, call) in the order the handlers are attached
+        for _ in range(p.int(1, 3)):
+            kind = p.pick(["range", "range", "push", "pop", "mark"])
+            msg = p.pick([None, None, "step", "load data"])
+            if kind == "range":
+                if p.bool():
+                    prefix = p.pick(sorted(PAIRS))
+                    given, text, pair = (prefix.lower() if p.bool() else prefix), None, PAIRS[prefix]
+                    text = repr(given)
+                    label = given if msg is None else msg
+                else:
+                    pair = (p.pick(EVENT_NAMES), p.pick(EVENT_NAMES))
+                    (a, text_a), (b, text_b) = spell(pair[0]), spell(pair[1])
+                    given, text = (a, b), f"({text_a}, {text_b})"
+                    label = "/".join(pair) if msg is None else msg
+                handler = RangeHandler(given, msg=msg)
+                lines.append(f"RangeHandler({text}, msg={msg!r}).attach(engine)")
+                plan += [(pair[0], ("push", label)), (pair[1], ("pop",))]
+            else:
+                name = p.pick(EVENT_NAMES)
+                given, text = spell(name)
+                label = name if msg is None else msg
+                if kind == "push":
+                    handler = RangePushHandler(given, msg=msg)
+                    plan.append((name, ("push", label)))
+                elif kind == "pop":
+                    handler = RangePopHandler(given)
+                    plan.append((name, ("pop",)))
+                else:
+                    handler = MarkHandler(given, msg=msg)
+                    plan.append((name, ("mark", label)))
+                lines.append({"push": f"RangePushHandler({text}, msg={msg!r})", "pop": f"RangePopHandler({text})", "mark": f"MarkHandler({text}, msg={msg!r})"}[kind]
+                             + ".attach(engine)")
+            handler.attach(engine)
+            handlers.append((kind, handler))
+        harness.note("run", dict(epochs=epochs, iterations=iters))
+        harness.code("engine = Engine(lambda engine, batch: None)", *lines, f"engine.run([0] * {iters}, max_epochs={epochs})",
+                     "# torch._C._nvtx is replaced by a recorder of rangePushA, rangePop and markA",
+                     imports=["from ignite.engine import Engine, Events", "from monai.handlers.nvtx_handlers import MarkHandler, RangeHandler, RangePopHandler, RangePushHandler"])
+        engine.run([0] * iters, max_epochs=epochs)
+        want = [call for event in fired for name, call in plan if name == event]
+        check(recorder.calls == want, "The NVTX handlers do not push, pop and mark at their events in the order they were attached", "tracing: calls",
+              want, recorder.calls)
+        depth, last = 0, {}
+        for event in fired:
+            for index, (name, call) in enumerate(plan):
+                if name == event:
+                    if call[0] == "push":
+                        last[index] = depth
+                        depth += 1
+                    elif call[0] == "pop":
+                        depth -= 1
+        index = 0
+        for kind, handler in handlers:
+            if kind in ("range", "push"):
+                check(handler.depth == last.get(index), "A range handler does not store the depth of the range it started last", "tracing: depth",
+                      last.get(index), handler.depth)
+            index += 2 if kind == "range" else 1
+        bad = p.pick(["three", "unknown", "unknown prefix"])
+        with harness.rejects(ValueError, KeyError) as r:
+            if bad == "three":
+                RangeHandler(("EPOCH_STARTED", "EPOCH_COMPLETED", "COMPLETED"))
+            elif bad == "unknown":
+                MarkHandler("EPOCH_HALFWAY")
+            else:
+                RangeHandler("STEP")
+        check(not r.ok, "An NVTX handler accepts three events or an unknown event name", "tracing: refusals", "an error", "a handler")
+    finally:
+        nvtx_handlers._nvtx = old
+
+
+def clearml_task(p, work):
+    from ignite.engine import Engine
+
+    running = p.bool()
+    TaskStandIn.current = ("running task",) if running else None
+    TaskStandIn.created = []
+    kind = p.pick(["stats", "image"])
+    given = {}
+    if p.bool():
+        given["project_name"] = p.pick(["MONAI", "study", None])
+    if p.bool():
+        given["task_name"] = p.pick(["run 1", None])
+    if p.bool():
+        given["tags"] = p.pick([None, ["a"], ["a", "b"]])
+    if p.bool():
+        given["output_uri"] = p.pick([True, False, "file:///tmp/out"])
+    if p.bool():
+        given["continue_last_task"] = p.bool()
+    if p.bool():
+        given["reuse_last_task_id"] = p.bool()
+    defaults = dict(project_name="MONAI", task_name="monai_experiment", output_uri=True, tags=None, reuse_last_task_id=True, continue_last_task=False,
+                    auto_connect_frameworks=True, auto_connect_arg_parser=True)
+    name = "ClearMLStatsHandler" if kind == "stats" else "ClearMLImageHandler"
+    harness.code(f"handler = {name}(**{given!r}, log_dir='logs', output_transform=...)  # a stand-in clearml module records Task.init; a task {'is' if running else 'is not'} running",
+                 "print(handler.clearml_task)", imports=[f"from monai.handlers import {name}"])
+    old = sys.modules.get("clearml")
+    sys.modules["clearml"] = _clearml
+    handler = None
+    try:
+        extra = dict(output_transform=lambda o: o) if kind == "stats" else dict(batch_transform=lambda b: (b, b), output_transform=lambda o: o[0])
+        handler = (ClearMLStatsHandler if kind == "stats" else ClearMLImageHandler)(**given, log_dir=work, **extra)
+        if running:
+            check(handler.clearml_task == ("running task",) and not TaskStandIn.created, "A ClearML handler starts a new task though one is running",
+                  "clearml: running task is used", "the running task", (handler.clearml_task, TaskStandIn.created))
+        else:
+            check(TaskStandIn.created == [{**defaults, **given}] and handler.clearml_task == ("new task", 1),
+                  "A ClearML handler does not start one task with the given settings", "clearml: new task", {**defaults, **given}, TaskStandIn.created)
+        engine = Engine((lambda engine, batch: [torch.full((1, 1, 4, 5), 0.5), None, 0.5]) if kind == "image" else (lambda engine, batch: 0.25))
+        handler.attach(engine)
+        engine.run([torch.zeros(1, 1, 4, 5)] * 2, max_epochs=1)
+        handler.close() if hasattr(handler, "close") else handler._writer.close()
+        handler = None
+        scalars, shown = read_scalars(work)
+        if kind == "stats":
+            check(any(len(points) == 2 for points in scalars.values()), "A ClearML stats handler does not write the loss of each iteration to the log",
+                  "clearml: stats log", "2 points for the loss", {k: len(v) for k, v in scalars.items()})
+        else:
+            check(len(shown) > 0, "A ClearML image handler does not write an image to the log", "clearml: image log", "an image", shown)
+    finally:
+        if handler is not None:
+            with contextlib.suppress(Exception):
+                handler._writer.close()
+        if old is None:
+            sys.modules.pop("clearml", None)
+        else:
+            sys.modules["clearml"] = old
 
 
 RUN = {name: globals()["mode_" + name] for name in MODES}
