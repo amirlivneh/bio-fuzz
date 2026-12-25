@@ -16,6 +16,10 @@ The last byte of the input picks the mode:
 4. ``geometry``: ``resize_center`` against a direct model, ``get_marching_cubes_surface`` on a ball,
    ``map_and_generate_sampling_centers`` (every crop must fit in the image), ``attach_hook`` and
    ``check_applied_operations``.
+5. ``versions``: the version and import helpers that every MONAI module uses: ``version_leq``,
+   ``version_geq`` and ``pytorch_after`` against the ``packaging`` library; ``optional_import`` of a
+   missing module, a missing name and a version that is too old; ``instantiate`` in each mode;
+   ``look_up_option`` with a near miss.
 """
 
 import os
@@ -58,10 +62,22 @@ with harness.instrumented_imports("monai"):
         resize_center,
     )
     from monai.utils.enums import TraceKeys
+    from monai.utils.module import (
+        OptionalImportError,
+        exact_version,
+        instantiate,
+        look_up_option,
+        min_version,
+        optional_import,
+        pytorch_after,
+        version_geq,
+        version_leq,
+    )
+    from packaging.version import InvalidVersion, Version
 
 warnings.filterwarnings("ignore")
 torch.set_num_threads(1)
-MODES = ["mpp", "docs", "distance", "geometry"]
+MODES = ["mpp", "docs", "distance", "geometry", "versions"]
 TMP = tempfile.mkdtemp(prefix="biofuzz-toolbox-")
 
 
@@ -397,7 +413,99 @@ def mode_geometry(p):
     check(got == want, "check_applied_operations does not list the recorded reasons in order", "geometry: recorded reasons", want, got)
 
 
-RUN = {"mpp": mode_mpp, "docs": mode_docs, "distance": mode_distance, "geometry": mode_geometry}
+def version_text(p):
+    text = ".".join(str(p.int(0, 12)) for _ in range(p.int(1, 4)))
+    return text + p.pick(["", "", "", "rc1", "a0", "+cpu", ".post1", ".dev3", "+cu121"])
+
+
+def mode_versions(p):
+    why = "MONAI picks code paths by library version. A wrong comparison runs code that the installed library does not support."
+    part = p.pick(["compare", "compare", "pytorch_after", "optional_import", "instantiate", "look_up_option"])
+    harness.feature("versions", part)
+    if part == "compare":
+        left, right = version_text(p), version_text(p)
+        if p.int(0, 5) == 0:
+            right = left
+        if p.int(0, 9) == 0:
+            left = "not a version"
+        harness.note("versions", (left, right))
+        try:
+            want = (Version(left) <= Version(right), Version(left) >= Version(right))
+        except InvalidVersion:
+            want = (True, True)  # documented: a text that is not a version always passes
+        got = (version_leq(left, right), version_geq(left, right))
+        check(got == want, "version_leq or version_geq disagrees with the packaging library", "versions: comparison", want, got, why)
+        return
+    if part == "pytorch_after":
+        major, minor, patch = p.int(0, 3), p.int(0, 14), p.int(0, 3)
+        current = f"{p.int(0, 3)}.{p.int(0, 14)}.{p.int(0, 3)}" + p.pick(["", "", "+cpu", "rc1", "a0+git1", ".dev2"])
+        harness.note("pytorch_after", dict(wanted=(major, minor, patch), current=current))
+        want = Version(f"{major}.{minor}.{patch}") <= Version(current)
+        got = pytorch_after(major, minor, patch, current)
+        check(got == want, "pytorch_after disagrees with the packaging library", "versions: pytorch_after", want, got, why)
+        return
+    if part == "optional_import":
+        case = p.pick(["missing module", "missing name", "too old", "present", "exact", "wrong exact"])
+        harness.note("optional_import", case)
+        if case == "missing module":
+            thing, found = optional_import("biofuzz_no_such_module", name=p.pick(["", "thing"]))
+        elif case == "missing name":
+            thing, found = optional_import("json", name="no_such_name")
+        elif case == "too old":
+            thing, found = optional_import("numpy", "999.0", min_version)
+        elif case == "wrong exact":
+            thing, found = optional_import("numpy", "0.0.1", exact_version)
+        elif case == "exact":
+            thing, found = optional_import("numpy", np.__version__, exact_version, name="zeros")
+        else:
+            thing, found = optional_import("numpy", "1.0", min_version, name="zeros")
+        present = case in ("present", "exact")
+        check(found == present, "optional_import reports a missing import as present, or a present one as missing", "versions: optional_import flag", present, found, why)
+        if present:
+            check(thing is np.zeros, "optional_import returns another object than the one asked for", "versions: optional_import object", "numpy.zeros", repr(thing), why)
+        else:
+            with harness.rejects(OptionalImportError, AttributeError) as r:
+                thing(1) if p.bool() else thing.attribute
+            check(not r.ok, "The stand-in for a missing import can be used without an error", "versions: missing import fails on use", "OptionalImportError", "no error", why)
+        return
+    if part == "instantiate":
+        case = p.pick(["default", "callable", "callable with arguments", "unknown path", "failing", "not callable", "unknown mode"])
+        harness.note("instantiate", case)
+        value = p.int(1, 9)
+        if case == "default":
+            got = instantiate("builtins.dict", "default", a=value)
+            check(got == {"a": value}, "instantiate does not call the component with the arguments", "versions: instantiate", {"a": value}, got)
+        elif case == "callable":
+            check(instantiate("builtins.dict", "callable") is dict, "instantiate in callable mode does not return the component", "versions: instantiate callable", "dict", None)
+        elif case == "callable with arguments":
+            got = instantiate("builtins.dict", "callable", a=value)(b=2)
+            check(got == {"a": value, "b": 2}, "instantiate in callable mode loses its arguments", "versions: instantiate partial", {"a": value, "b": 2}, got)
+        elif case == "not callable":
+            got = instantiate("math.pi", "default")
+            check(got == np.pi, "instantiate does not return a component that cannot be called", "versions: instantiate constant", np.pi, got)
+        else:
+            path, mode, kw = {"unknown path": ("biofuzz_none.Thing", "default", {}), "failing": ("builtins.int", "default", {"x": "seven", "base": 99}),
+                              "unknown mode": ("builtins.dict", "lazy", {})}[case]
+            with harness.rejects(ModuleNotFoundError, RuntimeError, ValueError) as r:
+                instantiate(path, mode, **kw)
+            check(not r.ok, f"instantiate accepts a call that cannot work ({case})", "versions: instantiate refusals", "an error", "a result")
+        return
+    options = ["bilinear", "nearest", "bicubic", "area"]
+    word = p.pick(options + ["bilinaer", " nearest ", "cubic", "zzzzzzzz", "are"])
+    default = p.pick(["no_default", "no_default", "fallback"])
+    harness.note("look_up_option", dict(word=word, default=default))
+    with harness.rejects(ValueError) as r:
+        got = look_up_option(word, options, default=default)
+    known = word.strip() in options
+    check(r.ok == (known or default == "fallback"), "look_up_option accepts an unknown option, or refuses a known one", "versions: look_up_option", known, r.ok)
+    if r.ok:
+        want = word.strip() if known else "fallback"
+        check(got == want, "look_up_option returns another option than the one asked for", "versions: look_up_option value", want, got)
+    elif word == "bilinaer":
+        check("bilinear" in str(r.error), "look_up_option does not suggest the closest option for a typing error", "versions: look_up_option suggestion", "bilinear", str(r.error)[:160])
+
+
+RUN = {"mpp": mode_mpp, "docs": mode_docs, "distance": mode_distance, "geometry": mode_geometry, "versions": mode_versions}
 
 
 def test_one_input(data: bytes) -> None:
