@@ -144,6 +144,8 @@ def test_open_duplicates_close_but_not_when_the_commits_prove_two_bugs():
     assert [i["state"] for i in gh.issues] == ["open", "open", "closed"]
     assert gh.issues[2]["body"].startswith("> **Duplicate of #1.**")
     assert issues.kept_inputs(gh, gh.issues[0]) == [("c", b"\x00\x01\x02")]
+    gh.issues.append({**gh.issues[2], "number": 4, "body": gh.issues[2]["body"].replace("#1 monai|c|", "#3 monai|d|")})
+    assert [t for t, _ in issues.kept_inputs(gh, gh.issues[0])] == ["c", "d"]  # a duplicate of a duplicate
 
 
 def test_an_edited_line_moves_the_key_of_its_issue():

@@ -466,11 +466,22 @@ def add_variants(text: str, target: str, variants: dict[str, str]) -> str:
 def kept_inputs(api: Api, issue: dict) -> list[tuple[str, bytes]]:
     """(target, input) of the other inputs of an issue: those in its text, and those of the duplicates closed for it."""
     out = [(m.group(1), base64.b64decode(m.group(3))) for m in _VARIANT_RE.finditer(issue.get("body") or "")]
+    copies: dict[int, list[dict]] = {}
     for other in _list_issues(api, state="closed"):
-        text = other.get("body") or ""
-        m, saved = _DUPLICATE_RE.search(text), _INPUT_RE.search(text)
-        if m and saved and int(m.group(1)) == issue["number"]:
-            out.append((m.group(2).split("|", 2)[1], base64.b64decode(saved.group(1))))
+        m = _DUPLICATE_RE.search(other.get("body") or "")
+        if m:
+            copies.setdefault(int(m.group(1)), []).append(other)
+    todo, seen = [issue["number"]], set()
+    while todo:  # a duplicate can have duplicates of its own
+        number = todo.pop()
+        if number in seen:
+            continue
+        seen.add(number)
+        for other in copies.get(number, []):
+            todo.append(other["number"])
+            saved = _INPUT_RE.search(other["body"])
+            if saved:
+                out.append((_DUPLICATE_RE.search(other["body"]).group(2).split("|", 2)[1], base64.b64decode(saved.group(1))))
     return list(dict.fromkeys(out))
 
 
