@@ -2034,7 +2034,101 @@ def proteins(p):
                   why="Tracks of different lengths pair each residue with the structure of another.")
 
 
-FUNCTIONS = [values, esm3, sampling, esmc, folding, errors, batch, parallel, handles, refusals, proteins]
+def task_handles(p):
+    """A handle that names tasks without a batch: wait, wait for one task, cancel, pages, closing."""
+    clock = Clock()
+    service = Batches(harness.Params(p.bytes(24)), clock)
+    count = p.int(1, 5)
+    server = Server("json")
+    server.reply = service
+    client = connect(ForgeBatchClient(url=URL, token="token", model="esmfold2", min_retry_wait=0, max_retry_wait=0), server)
+    low = client._batch_client
+    action = p.pick(["wait", "one task", "cancel", "pages", "closing"])
+    blocking = p.bool()
+    harness.feature("task handle", action)
+    harness.note("task handle", dict(action=action, tasks=count, blocking=blocking, ends=service.ends[:count], polls_needed=service.needs[:count]))
+    why = ("A saved handle is the only link to work that the service already runs and bills. A wait that returns the state of another task, or a cancel that names another "
+           "target, loses results or stops the wrong work.")
+    real_time, real_asyncio = base_forge_client.time, base_forge_client.asyncio
+    base_forge_client.time, base_forge_client.asyncio = clock, _Asyncio(clock)
+    try:
+        low.submit("fold", [{"item": i} for i in range(count)])
+        ids = tuple(t["id"] for t in service.tasks)
+        handle = BatchSubmission(endpoint="fold", task_ids=ids)
+        harness.code(f"handle = BatchSubmission(endpoint='fold', task_ids={ids!r})  # no batch id", imports=IMPORTS)
+        if action == "wait":
+            timeout = p.pick([10_000, 10_000, 0, 2])
+            harness.code(f"states = client._batch_client.wait(handle, timeout={timeout})")
+            with harness.rejects(BatchTimeoutError, strict=True) as r:
+                states = low.wait(handle, timeout) if blocking else asyncio.run(low.async_wait(handle, timeout))
+            if not r.ok:
+                harness.check(timeout != 10_000, "wait gives up although every task ends within a few polls and the time limit is hours away", check="task handle: wait ends in time",
+                              expected="the task states", got=repr(r.error), why=why)
+                harness.check(r.error.submission == handle, "The timeout error carries another handle than the one that was waited for", check="task handle: timeout error keeps the handle",
+                              expected=handle, got=r.error.submission, why=why)
+                return
+            want = [(t["id"], "cancelled" if t["cancelled"] else t["end"]) for t in service.tasks]
+            got = [(s.get("task_id"), s.get("status")) for s in states] if isinstance(states, list) else states
+            harness.check(got == want, "wait returns task states in another order, or before a task has ended", check="task handle: wait returns the end state of each task in order",
+                          expected=want, got=got, why=why)
+        elif action == "one task":
+            task = service.tasks[p.int(0, count - 1)]
+            harness.code(f"state = client._batch_client.wait_for_completion({task['id']!r}, timeout=10000)")
+            with harness.rejects(BatchError, strict=True) as r:
+                state = low.wait_for_completion(task["id"], 10_000) if blocking else asyncio.run(low.async_wait_for_completion(task["id"], 10_000))
+            if r.ok:
+                harness.check(task["end"] == "done" and state.get("task_id") == task["id"] and state.get("status") == "done", "wait_for_completion returns a task that did not succeed, or another task",
+                              check="task handle: a returned task is the named one and is done", expected=(task["id"], task["end"]), got=state, why=why)
+            else:
+                error = r.error
+                harness.check(not isinstance(error, BatchTimeoutError) and task["end"] != "done" and error.task_id == task["id"] and error.task_status == task["end"]
+                              and error.error_code == (500 if task["end"] == "failed" else 409),
+                              "wait_for_completion reports a failure for a task that succeeded, or names another task or state", check="task handle: a failed or cancelled task is reported as such",
+                              expected=(task["id"], task["end"]), got=(error.task_id, error.task_status, error.error_code), why=why)
+        elif action == "cancel":
+            task_id = p.pick([None, "", ids[0], ids[-1]])
+            batch_id = p.pick([None, "", service.batch_id])
+            harness.code(f"client._batch_client.cancel({task_id!r}, batch_id={batch_id!r})")
+            with harness.rejects(ValueError, strict=True) as r:
+                low.cancel(task_id, batch_id=batch_id) if blocking else asyncio.run(low.async_cancel(task_id, batch_id=batch_id))
+            one = bool(task_id) != bool(batch_id)
+            harness.check(r.ok == one, "cancel accepts no target or two targets, or refuses one target", check="task handle: cancel takes exactly one target", expected=one, got=r.ok, why=why)
+            if r.ok:
+                want = {"task_id": task_id} if task_id else {"batch_id": batch_id}
+                harness.check(service.cancels == [want], "cancel sends another target than the one given", check="task handle: cancel names the given target", expected=[want], got=service.cancels, why=why)
+            else:
+                harness.check(not service.cancels, "A refused cancel still reaches the service", check="task handle: a refused cancel sends nothing", expected=[], got=service.cancels, why=why)
+        elif action == "pages":
+            size = p.int(1, 6)
+            if blocking:
+                pages = list(low._result_pages(handle, size))
+            else:
+                async def collect():
+                    return [page async for page in low._async_result_pages(handle, size)]
+                pages = asyncio.run(collect())
+            flat = [item["task_id"] for page in pages for item in page]
+            harness.check(flat == list(ids) and all(1 <= len(page) <= size for page in pages), "The pages of a task handle skip, repeat or reorder tasks, or exceed the page size",
+                          check="task handle: pages hold every task once within the page size", expected=list(ids), got=pages, why=why)
+        else:
+            sync_http, async_http = low._client, low._async_client
+            if blocking:
+                with low as entered:
+                    pass
+                closed = (sync_http.is_closed,)
+            else:
+                async def use():
+                    async with low as inner:
+                        return inner
+                entered = asyncio.run(use())
+                closed = (sync_http.is_closed, async_http.is_closed)
+            harness.check(entered is low and all(closed), "Leaving the client's with block leaves a connection pool open, or the block yields another object",
+                          check="task handle: leaving the with block closes the connections", expected="the client, closed", got=(entered is low, closed), why=why)
+    finally:
+        base_forge_client.time, base_forge_client.asyncio = real_time, real_asyncio
+        close(client)
+
+
+FUNCTIONS = [values, esm3, sampling, esmc, folding, errors, batch, parallel, handles, refusals, proteins, task_handles]
 
 
 def test_one_input(data: bytes) -> None:
