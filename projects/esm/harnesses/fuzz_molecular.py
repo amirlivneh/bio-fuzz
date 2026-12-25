@@ -38,7 +38,8 @@ from biofuzz import harness
 
 with harness.instrumented_imports("esm"):
     import esm.sdk.api  # noqa: F401 - first, to avoid the import cycle with esm.utils.decoding
-    from esm.models.esmfold2.output import build_molecular_complex_from_features
+    from esm.models.esmfold2.constants import ELEMENT_TO_ATOMIC_NUM
+    from esm.models.esmfold2.output import build_molecular_complex, build_molecular_complex_from_features
     from esm.models.esmfold2.processor import ESMFold2InputBuilder
     from esm.utils.structure.input_builder import (
         DNAInput,
@@ -545,7 +546,61 @@ def outputs(p):
                       expected=list(other.sequence), got=list(back.sequence), why=why)
 
 
-FUNCTIONS = [building, mmcif, storage, scores, indexing, proteins, wrapper, damaged, atom_arrays, outputs]
+def records(p):
+    """build_molecular_complex turns record tables of chains, residues and atoms into the same complex."""
+    import types
+
+    drawn = complex_(p)
+    if drawn is None:
+        return
+    mc = drawn[0]
+    spans = mc.token_to_atoms
+    if len(mc.sequence) == 0 or len(mc.atom_names) == 0 or any(str(e).upper() not in ELEMENT_TO_ATOMIC_NUM and str(e) not in ELEMENT_TO_ATOMIC_NUM for e in mc.atom_elements):
+        return
+    atoms = np.zeros(len(mc.atom_names), dtype=[("is_present", bool), ("element", np.int64), ("name", np.int64, (4,))])
+    for i, (name, element) in enumerate(zip(mc.atom_names, mc.atom_elements)):
+        atoms["is_present"][i] = True
+        atoms["element"][i] = ELEMENT_TO_ATOMIC_NUM.get(str(element), ELEMENT_TO_ATOMIC_NUM.get(str(element).upper()))
+        atoms["name"][i] = [ord(c) - 32 for c in str(name)[:4]] + [0] * (4 - len(str(name)[:4]))
+    residues = np.zeros(len(mc.sequence), dtype=[("name", "U8"), ("atom_idx", np.int64), ("atom_num", np.int64)])
+    for i, name in enumerate(mc.sequence):
+        residues[i] = (str(name), int(spans[i][0]), int(spans[i][1] - spans[i][0]))
+    runs, start = [], 0
+    for i in range(1, len(mc.chain_id) + 1):
+        if i == len(mc.chain_id) or mc.chain_id[i] != mc.chain_id[start]:
+            runs.append((int(mc.chain_id[start]), start, i - start))
+            start = i
+    hetero = {int(mc.chain_id[i]): bool(mc.atom_hetero[spans[i][0]]) for i in range(len(mc.sequence)) if spans[i][1] > spans[i][0]}
+    chains_table = np.zeros(len(runs), dtype=[("asym_id", np.int64), ("name", "U4"), ("mol_type", np.int64), ("entity_id", np.int64), ("res_idx", np.int64), ("res_num", np.int64)])
+    for i, (asym, first, count) in enumerate(runs):
+        chains_table[i] = (asym, mc.metadata.chain_lookup[asym], 3 if hetero.get(asym) else 0, i, first, count)
+    structure = types.SimpleNamespace(chains=chains_table, residues=residues, atoms=atoms)
+    coords = torch.tensor(mc.atom_positions)
+    plddt = torch.tensor(np.asarray(mc.plddt, dtype=np.float32))
+    harness.note("record tables", dict(chains=len(chains_table), residues=len(residues), atoms=len(atoms)))
+    harness.code("from esm.models.esmfold2.output import build_molecular_complex",
+                 "# structure: an object with the record tables .chains, .residues and .atoms of the complex above",
+                 "other = build_molecular_complex(structure, torch.tensor(mc.atom_positions), torch.tensor(mc.plddt), 'pred')")
+    with harness.rejects(strict=True) as r:
+        other = build_molecular_complex(structure, coords, plddt, "pred")
+    if not r.ok:
+        return
+    why = "Both builders describe the same atoms. A complex with other residues, atoms or chains is a wrong structure file."
+    harness.check(list(other.sequence) == [str(x) for x in mc.sequence] and np.array_equal(other.chain_id, mc.chain_id) and np.array_equal(other.token_to_atoms, mc.token_to_atoms),
+                  "build_molecular_complex gives other residues, chains or atom ranges than its record tables", check="records residues",
+                  expected=[str(x) for x in mc.sequence][:8], got=list(other.sequence)[:8], why=why)
+    harness.check(other.atom_positions.shape == mc.atom_positions.shape and np.allclose(other.atom_positions, mc.atom_positions, atol=1e-5),
+                  "build_molecular_complex places an atom at the coordinates of another atom", check="records positions", expected=mc.atom_positions.shape,
+                  got=other.atom_positions.shape, why=why)
+    harness.check([str(e).upper() for e in other.atom_elements] == [str(e).upper() for e in mc.atom_elements] and [str(n) for n in other.atom_names] == [str(n) for n in mc.atom_names],
+                  "build_molecular_complex gives atoms other elements or names than its record tables", check="records elements and names",
+                  expected=[str(n) for n in mc.atom_names][:8], got=[str(n) for n in other.atom_names][:8], why=why)
+    harness.check(np.allclose(other.plddt, mc.plddt, atol=1e-6) and np.array_equal(other.atom_hetero, mc.atom_hetero) and other.metadata.chain_lookup == mc.metadata.chain_lookup,
+                  "build_molecular_complex gives other confidences, ligand flags or chain names than its record tables", check="records confidence and chains",
+                  expected=mc.metadata.chain_lookup, got=other.metadata.chain_lookup, why=why)
+
+
+FUNCTIONS = [building, mmcif, storage, scores, indexing, proteins, wrapper, damaged, atom_arrays, outputs, records]
 
 
 def test_one_input(data: bytes) -> None:
