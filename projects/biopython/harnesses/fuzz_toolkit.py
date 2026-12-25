@@ -46,6 +46,7 @@ with harness.instrumented_imports("Bio"):
     from Bio.Pathway.Rep import Graph as graph_module
     from Bio.Pathway.Rep import MultiGraph as multigraph_module
     from Bio.Restriction import AllEnzymes, Analysis, RestrictionBatch
+    from Bio import SCOP
     from Bio.SCOP import Cla, Des, Hie, Raf, Scop, cmp_sccs, parse_domain
     from Bio.SCOP.Residues import Residues
     from Bio.Seq import Seq
@@ -384,6 +385,7 @@ class MySQLStandIn:
 
     def execute(self, sql, values=()):
         sql = re.sub(r",\s*INDEX \(\w+\)", "", sql).replace("%s", "?")
+        sql = re.sub(r"ADD \((\w+) TINYINT\)", r"ADD COLUMN \1 TINYINT", sql)
         if not isinstance(values, (tuple, list)):
             values = (values,)
         self.result = self.db.execute(sql, tuple(v if isinstance(v, (int, float, str, type(None))) else str(v) for v in values))
@@ -455,6 +457,78 @@ def scop_database(p, scop, nodes):
               classes[0], classes[1], priority=MID, why=why)
 
 
+def scop_astral(p, scop, nodes):
+    """``Astral``: the sequences of the domains and their clusters, from a folder, from one file and from a database."""
+    why = "ASTRAL gives the sequence of each SCOP domain and the sets without near copies. A wrong member changes every benchmark built on them."
+    domains = {s: n for s, n in nodes.items() if n["type"] == "px"}
+    if not domains:
+        return
+    sids = [n["sid"] for n in domains.values()]
+    sequences = {sid: "".join(p.pick("ACDEFGHIKLMNPQRSTVWYX") for _ in range(p.int(1, 12))).lower() for sid in sids}
+    folder = fresh()
+    inner = os.path.join(folder, "scopseq-1")
+    os.makedirs(inner)
+    fasta = os.path.join(inner, "astral-scopdom-seqres-all-1.fa")
+    with open(fasta, "w") as handle:
+        handle.write("".join(f">{sid} a.1.1.1 (A:) some protein {{some species}}\n{seq}\n" for sid, seq in sequences.items()))
+    by_id, by_ev = {}, {}
+    for number in SCOP.astralBibIds:
+        by_id[number] = [sid for sid in sids if p.bool()]
+        with open(os.path.join(inner, f"astral-scopdom-seqres-sel-gs-bib-{number}-1.id"), "w") as handle:
+            handle.write("".join(f"{sid}\n" for sid in by_id[number]))
+    for value in SCOP.astralEvs:
+        by_ev[value] = [sid for sid in sids if p.bool()]
+        with open(os.path.join(inner, f"astral-scopdom-seqres-sel-gs-e100m-{SCOP.astralEv_to_file[value]}-1.id"), "w") as handle:
+            handle.write("".join(f"{sid}\n" for sid in by_ev[value]))
+    harness.note("astral", {"sequences": sequences, "id 40": by_id[40], "e-value 0.1": by_ev[0.1]})
+    harness.code("astral = Astral(dir_path='.', version='1', scop=scop)  # the folder scopseq-1 holds the sequences and one list of sids per cluster level",
+                 imports=["from Bio.SCOP import Astral"])
+    for kwargs in ({}, {"astral_file": fasta}):
+        with harness.rejects(RuntimeError) as r:
+            SCOP.Astral(**kwargs)
+        check(not r.ok, "Astral is built without a source or without a Scop object", "astral: refusals", "RuntimeError", "an object", priority=LOW, why=why)
+    astral = SCOP.Astral(dir_path=folder, version="1", scop=scop)
+    number, value = p.pick(SCOP.astralBibIds), p.pick(SCOP.astralEvs)
+
+    def compare(source, name):
+        for sid in sids:
+            dom = scop.getDomainBySid(sid)
+            check(str(source.getSeq(dom)) == sequences[sid] and str(source.getSeqBySid(sid)) == sequences[sid],
+                  f"Astral ({name}) returns another sequence than the file holds for a domain", f"astral {name}: sequence", sequences[sid], str(source.getSeq(dom)), why=why)
+        got = sorted(d.sid for d in source.domainsClusteredById(number))
+        check(got == sorted(by_id[number]), f"Astral ({name}) lists other domains for an identity level than its list holds", f"astral {name}: identity cluster",
+              sorted(by_id[number]), got, why=why)
+        got = sorted(d.sid for d in source.domainsClusteredByEv(value))
+        check(got == sorted(by_ev[value]), f"Astral ({name}) lists other domains for an E-value level than its list holds", f"astral {name}: e-value cluster",
+              sorted(by_ev[value]), got, why=why)
+        dom = scop.getDomainBySid(p.pick(sids))
+        check(source.isDomainInId(dom, number) == (dom.sid in by_id[number]) and source.isDomainInEv(dom, value) == (dom.sid in by_ev[value]),
+              f"Astral ({name}) gives the wrong answer on whether a domain is in a cluster level", f"astral {name}: membership",
+              (dom.sid in by_id[number], dom.sid in by_ev[value]), (source.isDomainInId(dom, number), source.isDomainInEv(dom, value)), why=why)
+
+    compare(astral, "folder")
+    harness.code("astral.writeToSQL(db)  # db: a MySQLdb connection", "from_db = Astral(db_handle=db, scop=scop)")
+    db = MySQLStandIn()
+    with harness.rejects(strict=True) as r:
+        astral.writeToSQL(db)
+        from_db = SCOP.Astral(db_handle=db, scop=scop)
+    if r.ok:
+        compare(from_db, "database")
+    one_file = SCOP.Astral(astral_file=fasta, scop=scop)
+    check(str(one_file.getSeqBySid(sids[0])) == sequences[sids[0]], "Astral from one file returns another sequence than the file holds", "astral file: sequence",
+          sequences[sids[0]], str(one_file.getSeqBySid(sids[0])), why=why)
+    harness.code("Astral(astral_file='scopseq-1/astral-scopdom-seqres-all-1.fa', scop=scop).domainsClusteredById(40)")
+    try:
+        one_file.domainsClusteredById(number)
+        outcome = "a list"
+    except RuntimeError:
+        outcome = "RuntimeError"
+    except AttributeError as exc:
+        outcome = f"AttributeError: {exc}"
+    check(outcome == "RuntimeError", "Astral built from one file fails on a cluster request with an internal error, not with its message that no folder was given",
+          "astral file: clusters need a folder", "RuntimeError: No scopseq directory specified", outcome, priority=LOW, why=why)
+
+
 def mode_scop(p):
     if p.int(0, 3) == 0:
         return mode_raf(p)
@@ -506,8 +580,11 @@ def mode_scop(p):
     check(some.getDescendents(some.type) == [some] or some.type == "ro", "getDescendents of a node's own level is not the node itself", "scop: descendents of own level",
           priority=LOW)
     check(scop.getNodeBySunid(99999) is None and scop.getDomainBySid("d9zzzz_") is None, "Scop returns a node for an unknown id", "scop: unknown id", priority=LOW)
-    if p.int(0, 2) == 0:
+    extra = p.int(0, 4)
+    if extra == 0:
         scop_database(p, scop, nodes)
+    elif extra == 1:
+        scop_astral(p, scop, nodes)
     harness.code("out = [io.StringIO() for _ in range(3)]", "scop.write_cla(out[0]); scop.write_des(out[1]); scop.write_hie(out[2])",
                  "again = Scop(*[io.StringIO(o.getvalue()) for o in out])")
     out = [io.StringIO(), io.StringIO(), io.StringIO()]
