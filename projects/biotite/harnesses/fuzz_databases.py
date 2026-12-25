@@ -47,8 +47,10 @@ with harness.instrumented_imports("biotite"):
     import biotite.database.rcsb as rcsb
     import biotite.database.uniprot as uniprot
     import biotite.sequence as seq
+    import biotite.setup_ccd as setup_ccd
     import biotite.structure.info as info
     import biotite.structure.io.mol as mol
+    import biotite.structure.io.pdbx as pdbx
 
 import fakeweb
 from fakeweb import WEB, Reply
@@ -1032,7 +1034,96 @@ def mode_pubchem_search(p):
     check_throttle("pubchem.search", status, load, threshold, 1)
 
 
-MODES = [mode_rcsb_search, mode_rcsb_fetch, mode_afdb_fetch, mode_uniprot_fetch, mode_entrez_fetch, mode_pubchem_fetch, mode_uniprot_search, mode_entrez_search, mode_pubchem_search]
+def mode_ccd_build(p):
+    """The builder of the component dictionary joins the rows of every component, in order, with fitting types."""
+    columns = {"chem_comp": ["id", "name", "formula_weight", "pdbx_formal_charge", "type"],
+               "chem_comp_atom": ["comp_id", "atom_id", "charge", "model_Cartn_x", "type_symbol", "pdbx_ordinal"],
+               "chem_comp_bond": ["comp_id", "atom_id_1", "atom_id_2", "value_order"]}
+    pools = {"name": ["ALANINE", "zinc", "WATER", "?"], "formula_weight": ["89.093", "65.409", "18.015", "?"], "pdbx_formal_charge": ["0", "2", "-1"],
+             "type": ["NON-POLYMER", "L-PEPTIDE"], "atom_id": ["N", "CA", "C", "O", "ZN", "H1"], "charge": ["0", "1", "-1", "?"],
+             "model_Cartn_x": ["1.5", "-0.25", "3", "?", "."], "type_symbol": ["N", "C", "O", "ZN"], "pdbx_ordinal": ["1", "2", "3"],
+             "atom_id_1": ["N", "CA", "C"], "atom_id_2": ["CA", "C", "O"], "value_order": ["SING", "DOUB"]}
+    names = ["ALA", "ZN", "HOH", "GLY", "A1B"][: p.int(1, 5)]
+    blocks, text = [], []
+    for name in names:
+        block = {}
+        text.append(f"data_{name}\n#")
+        for category, all_columns in columns.items():
+            if category != "chem_comp" and p.int(0, 3) == 0:
+                continue  # for example an ion without bonds
+            kept = [c for c in all_columns if c in ("id", "comp_id") or p.int(0, 4)]
+            rows = 1 if category == "chem_comp" else p.int(1, 3)
+            table = {c: [name if c in ("id", "comp_id") else p.pick(pools[c]) for _ in range(rows)] for c in kept}
+            block[category] = (rows, table)
+            if rows == 1 and p.bool():
+                text.extend(f"_{category}.{c} {table[c][0]}" for c in kept)
+            else:
+                text.append("loop_")
+                text.extend(f"_{category}.{c}" for c in kept)
+                text.extend(" ".join(table[c][i] for c in kept) for i in range(rows))
+            text.append("#")
+        blocks.append(block)
+    source = "\n".join(text) + "\n"
+    chosen = None if p.bool() else [c for c in columns if p.bool()] or ["chem_comp"]
+    chosen = None if chosen is None else [c for c in chosen if any(c in b for b in blocks)]
+    WEB.handler = lambda call: Reply(200, gzip.compress(source.encode()), "application/gzip")
+    harness.note("components", names)
+    harness.note("categories", chosen)
+    harness.attach("components.cif", source)
+    harness.code("import biotite.setup_ccd as setup_ccd", f"file = setup_ccd.concatenate_ccd({chosen!r})  # downloads components.cif.gz; here a stand-in serves the attached file",
+                 "for name, category in file['components'].items():", "    print(name, {key: column.as_array() for key, column in category.items()})")
+    with harness.rejects(strict=True) as r:
+        built = setup_ccd.concatenate_ccd(chosen)
+    if not r.ok:
+        return
+    check(len(WEB.calls) == 1 and WEB.calls[0].url == setup_ccd.CCD_URL, "The builder does not ask for the component dictionary once at its address", "ccd build: request",
+          setup_ccd.CCD_URL, [repr(c) for c in WEB.calls], harness.LOW)
+    why_names = sorted({c for b in blocks for c in b}) if chosen is None else chosen
+    block = built["components"]
+    check(list(built.keys()) == ["components"] and sorted(block.keys()) == sorted(why_names), "The built dictionary holds other categories than the components have", "ccd build: categories",
+          sorted(why_names), sorted(block.keys()))
+    if sorted(block.keys()) != sorted(why_names):
+        return
+    for category in why_names:
+        all_names = sorted({c for b in blocks if category in b for c in b[category][1]})
+        check(sorted(block[category].keys()) == all_names, f"The {category} category of the built dictionary holds other columns than the components have", "ccd build: columns",
+              all_names, sorted(block[category].keys()))
+        if sorted(block[category].keys()) != all_names:
+            continue
+        for column_name in all_names:
+            want = []
+            for b in blocks:
+                if category not in b:
+                    continue
+                rows, table = b[category]
+                want.extend(table[column_name] if column_name in table else ["?"] * rows)
+            column = block[category][column_name]
+            data = column.data.array
+            mask = np.zeros(len(data), dtype=int) if column.mask is None else np.asarray(column.mask.array)
+            want_mask = [2 if v == "?" else 1 if v == "." else 0 for v in want]
+            check(mask.tolist() == want_mask, f"A column of the built dictionary marks other rows as missing than the components leave out ({category}.{column_name})",
+                  "ccd build: missing values", want_mask, mask.tolist())
+            if mask.tolist() != want_mask:
+                continue
+            present = [v for v in want if v not in "?."]
+            got = [data[i] for i in range(len(want)) if want[i] not in "?."]
+            if present and all(v.lstrip("-").isdigit() for v in present):
+                kind, same = "iu", [int(v) for v in present] == [int(g) for g in got]
+            elif present and all(v.replace("-", "").replace(".", "").isdigit() for v in present):
+                kind, same = "f", np.allclose([float(v) for v in present], np.asarray(got, dtype=float))
+            else:
+                kind, same = "U", present == [str(g) for g in got]
+            check(same and (not present or data.dtype.kind in kind), f"A column of the built dictionary holds other values, or another type, than the rows of the components ({category}.{column_name})",
+                  "ccd build: values", present[:8], [str(g) for g in got[:8]] + [str(data.dtype)])
+    out = io.BytesIO()
+    built.write(out)
+    out.seek(0)
+    back = pdbx.BinaryCIFFile.read(out)
+    check(back == built, "The built dictionary changes when it is written and read again", "ccd build: file round trip")
+
+
+MODES = [mode_rcsb_search, mode_rcsb_fetch, mode_afdb_fetch, mode_uniprot_fetch, mode_entrez_fetch, mode_pubchem_fetch, mode_uniprot_search, mode_entrez_search, mode_pubchem_search,
+         mode_ccd_build]
 
 if __name__ == "__main__":
     harness.run(test_one_input, about=__doc__, seeds=lambda: btgen.mode_seeds(len(MODES)))
