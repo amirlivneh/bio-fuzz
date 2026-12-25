@@ -17,7 +17,8 @@
    push, pop and mark at their events, with a recorder in place of the CUDA library; the ClearML
    handlers ask a stand-in ``clearml`` module for one task and then log like the TensorBoard handlers.
 8. ``small_parts``: ``AbsoluteVolumeDifferenceMetric`` vs voxel counts in NumPy, ``ConjugateGradient`` vs a direct
-   solve, the detection output helpers and ``predict_with_inferer``, ``MethodReplacer`` and ``RestartGenerator``.
+   solve, the detection output helpers and ``predict_with_inferer``, ``MethodReplacer`` and ``RestartGenerator``,
+   ``CSVSaver`` rows against the saved values.
 """
 
 import contextlib
@@ -601,10 +602,77 @@ def clearml_task(p, work):
             sys.modules["clearml"] = old
 
 
+def csv_saver_part(p, seed, work):
+    """``CSVSaver`` writes one row for each saved item: the name, then the flattened values."""
+    from monai.data import CSVSaver
+
+    why = "Classification results go to this file. A lost or mixed row gives a case the prediction of another case."
+    rng = np.random.default_rng(seed)
+    delimiter = p.pick([",", "\t", ";"])
+    flush, overwrite, validate = p.bool(), p.bool(), p.bool()
+    existing = p.pick([None, "text", "latin"])
+    filename = p.pick(["predictions.csv", "out.csv"])
+    folder = os.path.join(work, "csv", "deep") if p.bool() else work
+    path = os.path.join(folder, filename)
+    old_rows = []
+    if existing:
+        os.makedirs(folder, exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(b"old" + delimiter.encode() + b"1.0\n" if existing == "text" else b"caf\xe9" + delimiter.encode() + b"1.0\n")
+        old_rows = [["old", "1.0"]] if existing == "text" and not overwrite else []
+    harness.note("settings", dict(delimiter=delimiter, flush=flush, overwrite=overwrite, validate_existing_utf8=validate, existing_file=existing, new_folder=folder != work))
+    harness.code(f"saver = CSVSaver(output_dir, {filename!r}, overwrite={overwrite}, flush={flush}, delimiter={delimiter!r}, validate_existing_utf8={validate})\n"
+                 "saver.save_batch(batch, meta)\nsaver.finalize()", imports=["from monai.data import CSVSaver"])
+    saver = CSVSaver(folder, filename, overwrite=overwrite, flush=flush, delimiter=delimiter, validate_existing_utf8=validate)
+    check(os.path.exists(path) == bool(existing and not overwrite), "CSVSaver does not remove exactly an existing file that it must overwrite", "csv saver: overwrite",
+          bool(existing and not overwrite), os.path.exists(path), why)
+    want, counter = {}, 0
+    refuse = validate and existing == "latin" and not overwrite
+    try:
+        for _ in range(p.int(1, 3)):
+            n, width = p.int(1, 3), p.int(1, 3)
+            values = rng.integers(-50, 50, size=(n, width) if p.bool() else (n, width, 1)) / 4
+            named = p.bool()
+            meta = {"filename_or_obj": [f"case{p.int(0, 5)}" for _ in range(n)]} if named else None
+            batch = torch.tensor(values) if p.bool() else values
+            if p.bool() and n == 1:
+                saver.save(batch[0], {"filename_or_obj": meta["filename_or_obj"][0]} if named else None)
+                if flush and p.bool():
+                    saver.finalize()
+            else:
+                saver.save_batch(batch, meta)
+            for i in range(n):
+                want[meta["filename_or_obj"][i] if named else str(counter)] = values[i].reshape(-1).tolist()
+                counter += 1
+            if not flush:
+                check(list(saver.get_cache()) == list(want), "CSVSaver does not hold the saved rows until finalize", "csv saver: cache", list(want), list(saver.get_cache()), why)
+        saver.finalize()
+    except ValueError as exc:
+        check(refuse and "UTF-8" in str(exc), "CSVSaver refuses to write although the existing file is valid, or validation is off", "csv saver: refusal", "rows written",
+              f"ValueError: {exc}", why)
+        return
+    check(not refuse, "CSVSaver appends to a file that is not UTF-8 although validate_existing_utf8 is on", "csv saver: validation", "ValueError", "rows appended", why)
+    check(len(saver.get_cache()) == 0, "CSVSaver keeps rows after finalize", "csv saver: cache cleared", 0, len(saver.get_cache()), why)
+    with open(path, encoding="latin-1") as f:
+        rows = [line.split(delimiter) for line in f.read().splitlines()]
+    if existing == "latin" and not overwrite:
+        rows = rows[1:]
+    if flush:  # every flush writes the rows saved so far, so a name that comes again gets a second row
+        got = {}
+        for row in rows[len(old_rows):]:
+            got[row[0]] = [float(x) for x in row[1:]]
+        check(rows[:len(old_rows)] == old_rows and got == want, "CSVSaver with flush writes other rows than the saved ones", "csv saver: flushed rows", want, got, why)
+        return
+    want_rows = old_rows + [[name] + [str(float(v)) for v in values] for name, values in want.items()]
+    check(rows == want_rows, "CSVSaver does not write one row for each name with the last saved values, after the rows of the existing file", "csv saver: rows", want_rows, rows, why)
+
+
 def mode_small_parts(p, seed, work):
-    """Small parts that no other mode calls: a volume metric, a linear solver, detection output helpers and two decorators."""
-    part = p.pick(["volume", "solver", "detection outputs", "decorators"])
+    """Small parts that no other mode calls: a volume metric, a linear solver, detection output helpers, two decorators and the CSV saver."""
+    part = p.pick(["volume", "solver", "detection outputs", "decorators", "csv"])
     harness.feature("small part", part)
+    if part == "csv":
+        return csv_saver_part(p, seed, work)
     if part == "volume":
         nd = p.pick([1, 2, 3])
         batch, classes = p.int(1, 3), p.int(1, 3)

@@ -22,6 +22,8 @@ gives it. Two readers of one file must agree.
 7. A DICOM segmentation file written with pydicom: ``PydicomReader`` returns one channel per
    segment with the frames of that segment in slice order, also with ``label_dict``, and refuses
    a file without the frame descriptions.
+8. A fastMRI HDF5 file written with h5py: ``FastMRIReader`` (also through ``LoadImage``) returns the
+   k-space, the sampling mask and the header fields of the file.
 """
 
 import logging
@@ -442,6 +444,76 @@ def mode_bridge(p, seed, work):
               "bridge: affine", lps, np.asarray(back.affine))
 
 
+def mode_fastmri(p, seed, work):
+    """``FastMRIReader`` reads the k-space, the mask and the header fields of a fastMRI HDF5 file."""
+    import h5py
+
+    from monai.apps.reconstruction.fastmri_reader import FastMRIReader
+
+    rng = np.random.default_rng(seed)
+    multicoil = p.bool()
+    slices, coils, height, width = p.int(1, 3), p.int(1, 3), p.int(2, 6), p.int(2, 6)
+    shape = (slices, coils, height, width) if multicoil else (slices, height, width)
+    kspace = (rng.standard_normal(shape) + 1j * rng.standard_normal(shape)).astype(p.pick(["complex64", "complex128"]))
+    with_mask, with_recon = p.bool(), p.bool()
+    mask = (rng.random(width) < 0.5) if with_mask else None
+    recon = rng.random((slices, height, width)).astype("float32")
+    attrs = {}
+    if p.bool():
+        attrs["acquisition"] = p.pick(["CORPD_FBK", "CORPDFS_FBK", "AXT2"])
+    if p.bool():
+        attrs["max"] = float(p.int(1, 9999)) / 1e7
+    if p.bool():
+        attrs["norm"] = float(p.int(1, 9999)) / 1e4
+    if p.bool():
+        attrs["patient_id"] = f"patient{p.int(0, 999)}"
+    extra = p.bool()
+    name = p.pick(["file1000001.h5", "case.h5", "scan.v2.h5"])
+    path = os.path.join(work, name)
+    with h5py.File(path, "w") as f:
+        f.create_dataset("kspace", data=kspace)
+        if with_mask:
+            f.create_dataset("mask", data=mask)
+        if with_recon:
+            f.create_dataset("reconstruction_rss", data=recon)
+        if extra:
+            f.create_dataset("ismrmrd_header", data=np.bytes_(b"<header/>"))
+        f.attrs.update(attrs)
+    how = p.pick(["reader", "list", "load", "loadd"])
+    tail = p.int(0, 7) == 0
+    harness.note("settings", dict(kspace=list(shape), dtype=str(kspace.dtype), mask=with_mask, reconstruction=with_recon, attributes=sorted(attrs), other_dataset=extra, file=name, through=how))
+    harness.code(f"data, header = FastMRIReader().get_data(FastMRIReader().read({name!r}))  # or LoadImage(reader=FastMRIReader())",
+                 imports=["from monai.apps.reconstruction.fastmri_reader import FastMRIReader"])
+    reader = FastMRIReader()
+    if how in ("reader", "list"):
+        data, header = reader.get_data(reader.read([path] if how == "list" else path))
+    elif how == "load":
+        data, header = LoadImage(reader=FastMRIReader(), image_only=False, dtype=None)(path)
+    else:
+        out = LoadImaged("kspace", reader=FastMRIReader(), image_only=False, dtype=None)({"kspace": path})
+        data, header = out["kspace"], out["kspace_meta_dict"]
+    got = np.asarray(data)
+    check(got.shape == kspace.shape and np.allclose(got, kspace), "FastMRIReader returns another k-space than the file holds", "fastmri: k-space", kspace, got)
+    want_mask = mask.astype(bool).reshape(1, 1, width, 1) if with_mask else np.zeros(shape)
+    got_mask = np.asarray(header["mask"])
+    check(got_mask.shape == want_mask.shape and np.array_equal(got_mask.astype(bool), want_mask.astype(bool)),
+          "FastMRIReader does not return the sampling mask of the file along the width axis, or zeros of the k-space shape for a file without mask", "fastmri: mask",
+          dict(shape=list(want_mask.shape), mask=want_mask.ravel()[:8].tolist()), dict(shape=list(got_mask.shape), mask=got_mask.ravel()[:8].tolist()))
+    check(str(header["filename"]) == name, "FastMRIReader does not report the name of the file", "fastmri: file name", name, str(header["filename"]))
+    for key, value in attrs.items():
+        ok = key in header and (str(header[key]) == value if isinstance(value, str) else abs(float(header[key]) - value) < 1e-12)
+        check(ok, f"FastMRIReader loses or changes the header field {key!r}", "fastmri: header fields", {key: value}, {key: header.get(key)})
+    if with_recon:
+        check(np.allclose(np.asarray(header["reconstruction_rss"]), recon), "FastMRIReader returns another reference reconstruction than the file holds", "fastmri: reconstruction", recon,
+              np.asarray(header["reconstruction_rss"]))
+    known = {"kspace", "mask", "filename", "reconstruction_rss", "acquisition", "max", "norm", "patient_id"}
+    foreign = sorted(k for k in header if k not in known and how in ("reader", "list"))
+    check(not foreign, "FastMRIReader puts fields into the header that are not fastMRI fields", "fastmri: header keys", sorted(known), foreign)
+    if tail:  # a known finding that fires for every file, so only some inputs ask for it
+        harness.check(reader.verify_suffix(path), "FastMRIReader.verify_suffix refuses every .h5 file", check="fastmri: suffix", expected=True, got=reader.verify_suffix(path),
+                      priority=harness.LOW, why="The reader lists its suffix as '.h5', but the comparison takes suffixes without the dot. The reader works only when it is named explicitly.")
+
+
 def mode_dicom_seg(p, seed, work):
     """A DICOM segmentation file: one frame per slice and segment, read into one channel per segment."""
     from pydicom.dataset import Dataset
@@ -529,6 +601,7 @@ def mode_dicom_seg(p, seed, work):
 
 
 MODES.append("dicom_seg")
+MODES.append("fastmri")
 RUN = {name: globals()["mode_" + name] for name in MODES}
 
 

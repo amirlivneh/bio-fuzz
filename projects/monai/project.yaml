@@ -18,7 +18,8 @@ install:
   - pip install transformers
   # Image file libraries: the readers target (DICOM, NRRD, MetaImage, TIFF, whole slides).
   # openslide-bin ships the OpenSlide library, so the OpenSlide backend of WSIReader runs too.
-  - pip install itk pydicom pynrrd tifffile pillow openslide-python openslide-bin
+  # h5py: fastMRI files for FastMRIReader.
+  - pip install itk pydicom pynrrd tifffile pillow openslide-python openslide-bin h5py
   # Libraries that compute the same things: the vs_simpleitk, vs_torchio and vs_torchmetrics targets.
   - pip install SimpleITK torchio torchmetrics "torch<2.16" "torchvision<0.29"
   # jsonschema: the bundle target (verify_metadata checks metadata against a schema).
