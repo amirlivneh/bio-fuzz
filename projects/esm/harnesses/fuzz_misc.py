@@ -21,6 +21,8 @@ input draws tensors or sequences and checks one helper against a plain reference
 9. ``EsmFold2HFAdapter`` around a stand-in for the Hugging Face model: the features reach the
    model under its names, the sampler settings of one call do not stay in the configuration,
    token masking keeps special tokens, and the documented refusals hold.
+10. ``SequentialDataclass``: a slice or a join of a record moves every field together, and a
+   field of another length is refused.
 """
 
 import types
@@ -572,7 +574,115 @@ def adapter(p):
                       got=sorted(output), why=why)
 
 
-FUNCTIONS = [slicing, stacking, packing, gathering, neighbours, radial, ranges, joining, adapter]
+def records():
+    """A small record type with every kind of field that ``SequentialDataclass`` handles."""
+    import dataclasses
+
+    from esm.utils.sequential_dataclass import SequentialDataclass
+
+    @dataclasses.dataclass(frozen=True)
+    class Record(SequentialDataclass):
+        name: str
+        letters: str = dataclasses.field(metadata={"sequence": True, "join_token": "|"})
+        numbers: np.ndarray = dataclasses.field(metadata={"sequence": True, "join_token": -1})
+        tensor: torch.Tensor = dataclasses.field(metadata={"sequence": True, "join_token": 0.5})
+        items: list = dataclasses.field(metadata={"sequence": True, "join_token": "+"})
+        rows: list = dataclasses.field(default=None, metadata={"sequence": True, "sequence_dim": 1, "join_token": "|"})
+        absent: str | None = dataclasses.field(default=None, metadata={"sequence": True, "join_token": "|"})
+
+        def __len__(self):
+            return len(self.letters)
+
+    return Record
+
+
+RECORD = []
+
+
+def sequential(p):
+    """Slices and joins of a record keep every field in step with a plain model."""
+    if not RECORD:
+        RECORD.append(records())
+    Record = RECORD[0]
+
+    def make(n, tag):
+        letters = "".join(p.pick("ACDEFGHIKL") for _ in range(n))
+        return dict(name=tag, letters=letters, numbers=np.arange(n) + 10 * len(tag), tensor=torch.arange(n, dtype=torch.float32), items=[f"{tag}{i}" for i in range(n)],
+                    rows=[letters.lower(), letters[::-1]] if with_rows else None)
+
+    with_rows = p.bool()
+    n = p.int(1, 12)
+    plain = make(n, "a")
+    record = Record(**plain)
+    harness.note("record", dict(length=n, rows=with_rows))
+    kind = p.pick(["slice", "list", "mask", "number", "join", "join", "mismatch"])
+    harness.feature("record", kind)
+    why = "A crop or a join must move every track of a protein together. One field out of step pairs residues with the wrong data."
+
+    def same(got, want, label):
+        ok = (got.letters == want["letters"] and np.array_equal(got.numbers, want["numbers"]) and torch.equal(got.tensor, want["tensor"]) and list(got.items) == want["items"]
+              and (want["rows"] is None or list(got.rows) == want["rows"]) and got.name == want["name"])
+        harness.check(ok, f"A record {label} has a field that is out of step with the others", check=f"record {label}",
+                      expected=dict(letters=want["letters"], numbers=want["numbers"].tolist(), items=want["items"], rows=want["rows"]),
+                      got=dict(letters=got.letters, numbers=np.asarray(got.numbers).tolist(), items=list(got.items), rows=None if got.rows is None else list(got.rows)), why=why)
+
+    if kind in ("slice", "list", "mask", "number"):
+        if kind == "slice":
+            start, stop = sorted((p.int(0, n), p.int(0, n)))
+            index, chosen = slice(start, stop), list(range(start, stop))
+        elif kind == "list":
+            chosen = [p.int(0, n - 1) for _ in range(p.int(1, 5))]
+            index = list(chosen)
+        elif kind == "mask":
+            mask = np.array([p.bool() for _ in range(n)])
+            index, chosen = mask, [i for i in range(n) if mask[i]]
+        else:
+            chosen = [p.int(0, n - 1)]
+            index = chosen[0]
+        harness.code(f"part = record[{index!r}]")
+        with harness.rejects(strict=True) as r:
+            part = record[index]
+        if not r.ok:
+            return
+        want = dict(name="a", letters="".join(plain["letters"][i] for i in chosen), numbers=plain["numbers"][chosen], tensor=plain["tensor"][chosen], items=[plain["items"][i] for i in chosen],
+                    rows=None if plain["rows"] is None else ["".join(row[i] for i in chosen) for row in plain["rows"]])
+        harness.check(len(part) == len(chosen), "A sliced record has another length than the index selects", check="record slice length", expected=len(chosen), got=len(part), why=why)
+        same(part, want, "slice")
+        return
+    if kind == "join":
+        others = [make(p.int(1, 6), tag) for tag in ("b", "c")[: p.int(1, 2)]]
+        parts = [record] + [Record(**o) for o in others]
+        harness.code("joined = Record.concat([record, ...])")
+        with harness.rejects(strict=True) as r:
+            joined = Record.concat(parts)
+        if not r.ok:
+            return
+        every = [plain] + others
+        numbers, tensors, items = [], [], []
+        for i, o in enumerate(every):
+            if i:
+                numbers.append(np.array([-1]))
+                tensors.append(torch.tensor([0.5]))
+                items.append("+")
+            numbers.append(o["numbers"])
+            tensors.append(o["tensor"])
+            items += o["items"]
+        want = dict(name="a", letters="|".join(o["letters"] for o in every), numbers=np.concatenate(numbers), tensor=torch.cat(tensors), items=items,
+                    rows=None if not with_rows else ["|".join(o["rows"][k] for o in every) for k in range(2)])
+        same(joined, want, "join")
+        return
+    field = p.pick(["numbers", "tensor", "items", "rows"])
+    bad = dict(plain)
+    if field == "rows":
+        bad["rows"] = [plain["letters"], plain["letters"] + "A"]
+    else:
+        bad[field] = list(plain[field]) + [0] if field == "items" else (np.arange(n + 1) if field == "numbers" else torch.zeros(n + 2))
+    with harness.rejects(ValueError) as r:
+        Record(**bad)
+    harness.check(not r.ok, "A record accepts a field that is longer than its sequence", check="record refuses a length mismatch", expected="ValueError", got="a record", why=why)
+
+
+FUNCTIONS = [slicing, stacking, packing, gathering, neighbours, radial, ranges, joining, adapter, sequential]
 
 
 def test_one_input(data: bytes) -> None:
