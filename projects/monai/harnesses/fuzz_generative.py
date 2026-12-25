@@ -19,6 +19,10 @@
    that returns its input gives the image back inside the windows.
 6. ``slides``: ``WSISlidingWindowSplitter`` returns the pixels that the slide holds at each location,
    and each location once.
+
+The ``vista`` mode calls helper methods of the ``VISTA3D`` network that need no weights (built with stand-in
+parts): clicks follow a patch and a padding, special classes get their click labels, and the two ways to merge
+the point result into the automatic result keep classes without clicks and fill every voxel.
 """
 
 import itertools
@@ -38,6 +42,7 @@ with harness.instrumented_imports("monai"):
     import torch.nn.functional as F
 
     from monai.apps.vista3d.inferer import point_based_window_inferer
+    from monai.networks.nets.vista3d import VISTA3D
     from monai.apps.vista3d.sampler import sample_prompt_pairs
     from monai.apps.vista3d.transforms import Relabeld, VistaPostTransformd, VistaPreTransformd
     from monai.inferers import (
@@ -633,6 +638,153 @@ def mode_slides(p, seed, work):
     check(not r.ok, "WSISlidingWindowSplitter accepts a padding mode that slide readers do not support", "slides: padding refused", "an error", "accepted")
 
 
+def mode_vista(p, seed, work):
+    """Helper methods of the VISTA3D network that need no weights: prompts follow a patch, padding, and merging of point results."""
+    net = VISTA3D(torch.nn.Identity(), torch.nn.Identity(), torch.nn.Identity())
+    which = p.pick(["patch", "padding", "gaussian", "components", "labels"])
+    harness.feature("vista", which)
+    why = ("A click of the user tells VISTA3D where to add or remove a part of the segmentation. A click that moves, or that is lost, "
+           "edits another place or nothing.")
+    size = [p.int(4, 8) for _ in range(3)]
+    batch, n_points = p.int(1, 2), p.int(1, 3)
+    coords = torch.tensor([[[float(p.int(0, size[k] - 1)) for k in range(3)] for _ in range(n_points)] for _ in range(batch)])
+    labels = torch.tensor([[p.pick([1, 0, 1, -1]) for _ in range(n_points)] for _ in range(batch)])
+    harness.note("points", {"size": size, "coords": coords.tolist(), "labels": labels.tolist()})
+    start = "from monai.networks.nets.vista3d import VISTA3D\nnet = VISTA3D(torch.nn.Identity(), torch.nn.Identity(), torch.nn.Identity())"
+    if which == "patch":
+        lo = [p.int(0, size[k] - 2) for k in range(3)]
+        hi = [p.int(lo[k] + 1, size[k]) for k in range(3)]
+        patch = [slice(None), slice(None)] + [slice(lo[k], hi[k]) for k in range(3)]
+        harness.note("patch", [lo, hi])
+        harness.code(start, f"coords, labels = torch.tensor({coords.tolist()}), torch.tensor({labels.tolist()})",
+                     f"print(net.update_point_to_patch([slice(None), slice(None)] + [slice(a, b) for a, b in zip({lo}, {hi})], coords, labels))")
+        before = coords.clone(), labels.clone()
+        with harness.rejects(strict=True) as r:
+            got_coords, got_labels = net.update_point_to_patch(patch, coords, labels)
+        if not r.ok:
+            return
+        check(torch.equal(coords, before[0]) and torch.equal(labels, before[1]), "update_point_to_patch changes the points it was given", "vista patch: input unchanged", why=why)
+        inside = torch.tensor([[all(lo[k] <= coords[b, n, k] < hi[k] for k in range(3)) for n in range(n_points)] for b in range(batch)])
+        strictly = torch.tensor([[all(lo[k] < coords[b, n, k] < hi[k] for k in range(3)) for n in range(n_points)] for b in range(batch)])
+        if not strictly.any():
+            check(got_coords is None and got_labels is None, "update_point_to_patch returns points although no click lies inside the patch", "vista patch: no points", None, got_coords, why=why)
+            check(not (inside & (labels != -1)).any(), "A click on the first voxel layer of a patch is dropped, although the voxel belongs to the patch",
+                  "vista patch: click on the patch border", "the click, moved into the patch", {"coords": coords[inside].tolist(), "patch start": lo}, why=why)
+            return
+        check(got_coords is not None, "update_point_to_patch returns no points although a click lies inside the patch", "vista patch: points kept", "points", None, why=why)
+        want_labels = torch.where(strictly, labels, torch.full_like(labels, -1))
+        keep = (want_labels != -1).any(0)
+        want_coords = torch.where(strictly[..., None], coords - torch.tensor(lo, dtype=coords.dtype), torch.zeros_like(coords))
+        check(torch.equal(got_labels, want_labels[:, keep]) and close(got_coords, want_coords[:, keep]),
+              "update_point_to_patch does not move the clicks inside the patch to patch coordinates and mark the others with -1", "vista patch: coordinates",
+              [want_coords[:, keep].tolist(), want_labels[:, keep].tolist()], [got_coords.tolist(), got_labels.tolist()], why=why)
+        lost = inside & ~strictly & (labels != -1)
+        check(not lost.any(), "A click on the first voxel layer of a patch is dropped, although the voxel belongs to the patch", "vista patch: click on the patch border",
+              "label kept", {"coords": coords[lost].tolist(), "patch start": lo}, why=why)
+    elif which == "padding":
+        pad = [p.int(0, 2) for _ in range(6)]
+        volume = torch.arange(float(np.prod(size))).reshape(1, 1, *size)
+        use = p.pick(["all", "none", "points only"])
+        harness.code(start, f"print(net.update_slidingwindow_padding({pad}, labels, prev_mask, coords))")
+        with harness.rejects(strict=True) as r:
+            if use == "none":
+                out = net.update_slidingwindow_padding(None, volume, volume, coords)
+            else:
+                out = net.update_slidingwindow_padding(pad, None if use == "points only" else volume, None if use == "points only" else volume.clone(), coords)
+        if not r.ok:
+            return
+        if use == "none":
+            check(out[0] is volume and out[2] is coords, "update_slidingwindow_padding changes its input without a padding", "vista padding: no padding", why=why)
+            return
+        # F.pad lists the last axis first: the first image axis gets pad[4] voxels in front
+        shift = torch.tensor([pad[4], pad[2], pad[0]], dtype=coords.dtype)
+        check(close(out[2], coords + shift), "update_slidingwindow_padding does not move the clicks by the padding in front of each axis", "vista padding: clicks",
+              (coords + shift).tolist(), out[2].tolist(), why=why)
+        if use == "all":
+            padded = out[1]
+            check(tuple(padded.shape[2:]) == tuple(size[k] + pad[4 - 2 * k] + pad[5 - 2 * k] for k in range(3)), "update_slidingwindow_padding pads the previous mask to another shape",
+                  "vista padding: shape", None, tuple(padded.shape), why=why)
+            b, n = 0, 0
+            old = [int(v) for v in coords[b, n]]
+            new = [int(v) for v in out[2][b, n]]
+            if tuple(padded.shape[2:]) == tuple(size[k] + pad[4 - 2 * k] + pad[5 - 2 * k] for k in range(3)):
+                check(float(padded[0, 0, new[0], new[1], new[2]]) == float(volume[0, 0, old[0], old[1], old[2]]),
+                      "After update_slidingwindow_padding a click points at another voxel of the padded mask than before", "vista padding: click and mask agree",
+                      float(volume[0, 0, old[0], old[1], old[2]]), float(padded[0, 0, new[0], new[1], new[2]]), why=why)
+    elif which == "gaussian":
+        total = p.int(batch, batch + 2)
+        mapping = torch.tensor(sorted(np.random.default_rng(seed).choice(total, size=batch, replace=False).tolist()))
+        auto = torch.tensor(p.floats(total * int(np.prod(size)), -3.0, 3.0), dtype=torch.float32).reshape(total, 1, *size)
+        point = torch.tensor(p.floats(batch * int(np.prod(size)), -3.0, 3.0), dtype=torch.float32).reshape(batch, 1, *size)
+        radius = p.pick([None, 1, 2])
+        if radius is None and min(size) < 5:
+            radius = 1  # the default radius is a fifth of the smallest side, which is 0 for a volume this small
+        before = auto.clone()
+        harness.code(start, f"out = net.gaussian_combine(logits, point_logits, coords, labels, torch.tensor({mapping.tolist()}), radius={radius})")
+        with harness.rejects(strict=True) as r:
+            out = net.gaussian_combine(auto.clone(), point, coords, labels, mapping, radius=radius)
+        if not r.ok:
+            return
+        others = [i for i in range(total) if i not in mapping.tolist()]
+        check(torch.equal(out[others], before[others]), "gaussian_combine changes a class that has no clicks", "vista gaussian: other classes", why=why)
+        for b in range(batch):
+            for n in range(n_points):
+                if labels[b, n] == -1:
+                    continue
+                x, y, z = (int(v) for v in coords[b, n])
+                check(abs(float(out[mapping[b], 0, x, y, z]) - float(point[b, 0, x, y, z])) < 1e-4, "gaussian_combine does not take the point result at the voxel of a click",
+                      "vista gaussian: at the click", float(point[b, 0, x, y, z]), float(out[mapping[b], 0, x, y, z]), why=why)
+        low, high = torch.minimum(before[mapping], point), torch.maximum(before[mapping], point)
+        check(bool(((out[mapping] >= low - 1e-4) & (out[mapping] <= high + 1e-4)).all()), "gaussian_combine gives a value outside the range between the two results it blends",
+              "vista gaussian: between both results", why=why)
+    elif which == "components":
+        total = p.int(batch, batch + 1)
+        mapping = torch.tensor(sorted(np.random.default_rng(seed).choice(total, size=batch, replace=False).tolist()))
+        auto = torch.tensor(p.floats(total * int(np.prod(size)), -3.0, 3.0), dtype=torch.float32).reshape(total, 1, *size)
+        holes = torch.tensor(p.floats(total * int(np.prod(size)), 0.0, 1.0)).reshape(auto.shape) < 0.2
+        auto[holes] = float("nan")
+        point = torch.tensor(p.floats(batch * int(np.prod(size)), -3.0, 3.0), dtype=torch.float32).reshape(batch, 1, *size)
+        before, point_before = auto.clone(), point.clone()
+        harness.code(start, f"out = net.connected_components_combine(logits, point_logits, coords, labels, torch.tensor({mapping.tolist()}))  # logits hold NaN where the automatic branch has no result")
+        with harness.rejects(strict=True) as r:
+            out = net.connected_components_combine(auto.clone(), point, coords, labels, mapping)
+        if not r.ok:
+            return
+        others = [i for i in range(total) if i not in mapping.tolist()]
+        check(torch.equal(torch.nan_to_num(out[others], nan=7.0), torch.nan_to_num(before[others], nan=7.0)), "connected_components_combine changes a class that has no clicks",
+              "vista components: other classes", why=why)
+        check(not torch.isnan(out[mapping]).any(), "connected_components_combine leaves NaN where the automatic branch has no result, although it documents that the point result replaces it",
+              "vista components: no gaps", "no NaN", int(torch.isnan(out[mapping]).sum()), why=why)
+        mapped_before = before[mapping]
+        from_auto = torch.isclose(out[mapping], mapped_before, atol=1e-5)
+        from_point = torch.isclose(out[mapping], point_before, atol=1e-5) | (out[mapping] == -1)
+        known = ~torch.isnan(mapped_before)
+        check(bool((from_auto | from_point)[known].all()) and bool(from_point[~known].all()),
+              "connected_components_combine gives a voxel a value that is neither the automatic result nor the point result", "vista components: value source", why=why)
+    else:
+        special = [23, 24, 25, 26, 27, 57, 128]
+        label_set = [p.pick([1, 5, 23, 57, 128, 200]) for _ in range(batch)]
+        use_set = p.bool()
+        before = labels.clone()
+        harness.code(start, f"print(net.convert_point_label(torch.tensor({labels.tolist()}), {label_set if use_set else None}))")
+        with harness.rejects(strict=True) as r:
+            got = net.convert_point_label(labels.clone(), label_set if use_set else None)
+            count = net.get_foreground_class_count(None if p.bool() else torch.zeros(p.int(1, 4)), coords)
+        if not r.ok:
+            return
+        want = before.clone()
+        if use_set:
+            for b in range(batch):
+                if label_set[b] in special:
+                    want[b] = torch.where(before[b] > -1, before[b] + 2, before[b])
+        check(torch.equal(got, want), "convert_point_label does not add 2 to the clicks of the special classes only", "vista labels: special classes", want.tolist(), got.tolist(), why=why)
+        check(isinstance(count, int) and count >= 1, "get_foreground_class_count returns no count", "vista labels: class count", ">= 1", count, why=why)
+        with harness.rejects(ValueError) as refusal:
+            net.get_foreground_class_count(None, None)
+        check(not refusal.ok, "get_foreground_class_count accepts a call without class and without clicks", "vista labels: refusal", "ValueError", "accepted", why=why)
+
+
+MODES.append("vista")
 RUN = {name: globals()["mode_" + name] for name in MODES}
 
 
