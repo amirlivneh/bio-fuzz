@@ -28,6 +28,9 @@ the parser evaluates expressions), together with the value each item must have.
 7. ``hub``: the bundle listings (``get_all_bundles_list``, ``get_bundle_versions``, ``get_bundle_info``) against a
    model list served by the harness: the latest version is the highest version number. ``download`` from
    a local zip file gives the files of the bundle.
+9. ``tracking``: ``ConfigWorkflow.patch_bundle_tracking`` adds the tracking handler to each engine that the
+   configuration has, fills only the settings that are missing, and saves the executed configuration at the
+   place that ``save_execute_config`` names.
 6. ``helpers``: ``_get_fake_spatial_shape``, ``resolve_relative_ids``, ``match_refs_pattern``,
    ``_list_latest_versions``, ``_examine_monai_version`` and the component locator.
 """
@@ -1131,7 +1134,92 @@ def mode_pythonic(p, work):
     check(calls == calls_expected, "A get_<name> method runs more or fewer times than once per initialize and read", "pythonic: getters run once until the next initialize", calls_expected, calls, why)
 
 
+def mode_tracking(p, work):
+    """``ConfigWorkflow.patch_bundle_tracking``: the tracking handlers join the engines that the configuration has, the top-level settings fill only the gaps, and the
+    executed configuration is saved where ``save_execute_config`` says."""
+    from monai.bundle.utils import DEFAULT_MLFLOW_SETTINGS
+
+    why = "Experiment tracking is added to a bundle at run time. A handler on the wrong engine, or a setting of the user that is overwritten, logs the wrong run."
+    root = os.path.join(work, "bundle")
+    os.makedirs(root)
+    config = {"bundle_root": root}
+    has = {"trainer": p.bool(), "validator": p.bool(), "evaluator": p.bool()}
+    lists = {k: p.bool() for k in has}  # the engine already has a list of handlers
+    if has["trainer"]:
+        config["train"] = {"trainer": {"max_epochs": 1}}
+        if lists["trainer"]:
+            config["train"]["handlers"] = [{"name": "old"}]
+    if has["validator"]:
+        config["validate"] = {"evaluator": {"mode": "eval"}}
+        if lists["validator"]:
+            config["validate"]["handlers"] = [{"name": "old"}]
+    if has["evaluator"]:
+        config["evaluator"] = {"mode": "eval"}
+        if lists["evaluator"]:
+            config["handlers"] = [{"name": "old"}]
+    own_name = p.bool()
+    if own_name:
+        config["experiment_name"] = "mine"
+    save = p.pick(["default", "default", "off", "path", "own output_dir"])
+    if save == "off":
+        config["save_execute_config"] = False
+    elif save == "path":
+        config["save_execute_config"] = os.path.join(work, "kept", "run.json")
+    elif save == "own output_dir":
+        config["output_dir"] = os.path.join(work, "results")
+    custom = p.bool()
+    if custom:
+        settings = {"handlers_id": {"trainer": {"id": "train#trainer", "handlers": "train#handlers"}, "validator": {"id": "validate#evaluator", "handlers": "validate#handlers"},
+                                    "evaluator": {"id": "evaluator", "handlers": "handlers"}},
+                    "configs": {"experiment_name": "theirs", "extra": 5, "trainer": {"name": "T"}, "validator": {"name": "V"}, "evaluator": {"name": "E"}}}
+    else:
+        settings = copy.deepcopy(DEFAULT_MLFLOW_SETTINGS)
+    harness.note("case", dict(engines=has, existing_handler_lists=lists, own_experiment_name=own_name, save_execute_config=save, settings="custom" if custom else "mlflow defaults"))
+    harness.code(f"parser = ConfigParser({config!r})", f"ConfigWorkflow.patch_bundle_tracking(parser, {'settings' if custom else 'DEFAULT_MLFLOW_SETTINGS'})")
+    parser = ConfigParser(copy.deepcopy(config))
+    before = copy.deepcopy(settings)
+    with harness.rejects(strict=True) as r:
+        ConfigWorkflow.patch_bundle_tracking(parser=parser, settings=settings)
+    if not r.ok:
+        return
+    got = parser.get()
+    places = {"trainer": ("train", "trainer", "handlers", "train_handlers"), "validator": ("validate", "evaluator", "handlers", "val_handlers"), "evaluator": (None, "evaluator", "handlers", "val_handlers")}
+    for kind, (section, engine_key, list_key, fallback) in places.items():
+        scope = got.get(section, {}) if section else got
+        want = before["configs"][kind]
+        if not has[kind]:
+            check(section not in got if section else ("evaluator" not in got and "handlers" not in got), f"patch_bundle_tracking adds a {kind} that the configuration does not have",
+                  "tracking: no engine, no handler", got=sorted(got))
+            continue
+        if lists[kind]:
+            handlers = scope[list_key]
+            check(handlers == [{"name": "old"}, want] and fallback not in scope[engine_key], f"patch_bundle_tracking does not append the {kind} handler to the existing handlers",
+                  "tracking: handler appended", [{"name": "old"}, want], handlers, why)
+        else:
+            check(scope[engine_key].get(fallback) == [want], f"patch_bundle_tracking does not give a {kind} without handlers a list with the tracking handler",
+                  "tracking: handler list created", [want], scope[engine_key].get(fallback), why)
+    check(got.get("experiment_name") == ("mine" if own_name else before["configs"]["experiment_name"]), "patch_bundle_tracking overwrites a setting that the configuration already has, or leaves a gap",
+          "tracking: settings fill gaps only", "mine" if own_name else before["configs"]["experiment_name"], got.get("experiment_name"), why)
+    saved = [os.path.join(d, f) for d, _, files in os.walk(work) for f in files if f.endswith(".json")]
+    if save == "off":
+        check(not saved and got["save_execute_config"] is None, "patch_bundle_tracking saves the configuration although save_execute_config is False", "tracking: no save", [], saved)
+        return
+    folder = {"path": os.path.join(work, "kept"), "own output_dir": os.path.join(work, "results")}.get(save, os.path.join(root, "eval"))
+    check(len(saved) == 1 and os.path.dirname(saved[0]) == folder and (save != "path" or saved[0].endswith("run.json")), "patch_bundle_tracking saves the executed configuration in another place than asked",
+          "tracking: save location", folder, saved, why)
+    if len(saved) == 1:
+        with open(saved[0]) as f:
+            written = json.load(f)
+        check(written == json.loads(json.dumps(got)), "The saved configuration differs from the patched configuration", "tracking: saved content", sorted(got), sorted(written), why)
+        if save != "path":
+            check(parser.get_parsed_content("save_execute_config") == saved[0],
+                  "After patch_bundle_tracking, save_execute_config does not name the file that was written" + (" when output_dir is a plain path" if save == "own output_dir" else ""),
+                  "tracking: saved path in the configuration", saved[0], parser.get_parsed_content("save_execute_config"),
+                  "The tracking handler logs the file that save_execute_config names as an artifact of the run. A wrong name logs nothing or fails.")
+
+
 MODES.append("pythonic")
+MODES.append("tracking")
 RUN = {name: globals()["mode_" + name] for name in MODES}
 
 
