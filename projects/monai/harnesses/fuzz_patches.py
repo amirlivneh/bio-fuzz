@@ -11,6 +11,9 @@ all), ``num_patches``, ``sort_fn``, ``threshold`` and ``pad_mode``. Checks:
    edge), so a prediction stitched back by location lands where it came from.
 3. Patch locations step by the documented stride, ``round(patch_size * (1 - overlap))`` (at least 1).
 4. With padding, no offset, no ``num_patches`` and no threshold, the patches cover every voxel.
+5. ``RandGridPatch`` draws its offset between ``min_offset`` and ``max_offset``, gives the same patches
+   for the same seed, and with ``sort_fn="random"`` returns ``num_patches`` different patches. The
+   dictionary forms ``GridPatchd`` and ``RandGridPatchd`` return what the array forms return.
 """
 
 from biofuzz import harness
@@ -19,7 +22,7 @@ with harness.instrumented_imports("monai"):
     import numpy as np
     import torch
 
-    from monai.transforms import GridPatch
+    from monai.transforms import GridPatch, GridPatchd, RandGridPatch, RandGridPatchd
 
 import warnings  # noqa: E402
 
@@ -56,7 +59,47 @@ def test_one_input(data: bytes) -> None:
         imports=["import numpy as np", "import torch", "from monai.transforms import GridPatch"],
     )
 
-    out = GridPatch(**kw)(torch.from_numpy(values.copy()))
+    variant = p.pick(["grid", "grid", "grid", "random", "random", "grid dictionary", "random dictionary"])
+    harness.feature("variant", variant)
+    if variant.startswith("random"):
+        lo = [p.int(0, max(s - 1, 0)) for s in shape] if p.bool() else None
+        hi = [p.int(l, s - 1) for l, s in zip(lo or [0] * nd, shape)] if lo is not None or p.bool() else None  # a minimum above the default maximum is a caller error
+        if p.int(0, 3) == 0 and num_patches is not None:
+            sort_fn = "random"
+        offset = "drawn"  # the coverage check below needs a grid that starts at the corner
+        rkw = dict(patch_size=patch, min_offset=lo, max_offset=hi, num_patches=num_patches, overlap=overlap, sort_fn=sort_fn, threshold=threshold, pad_mode=pad_mode)
+        call = "RandGridPatch(" + ", ".join(f"{k}={v!r}" for k, v in rkw.items()) + f").set_random_state({seed % 1000})"
+        harness.note("random transform", call)
+        harness.code(f"patches = {call}(img)", "print(patches.shape, patches.meta['location'])", imports=["from monai.transforms import RandGridPatch"])
+        if variant == "random":
+            transform = RandGridPatch(**rkw).set_random_state(seed % 1000)
+            out = transform(torch.from_numpy(values.copy()))
+            again = RandGridPatch(**rkw).set_random_state(seed % 1000)(torch.from_numpy(values.copy()))
+            used = transform.offset
+        else:
+            transform = RandGridPatchd(keys="image", **rkw).set_random_state(seed % 1000)
+            out = transform({"image": torch.from_numpy(values.copy()), "other": 5})["image"]
+            again = RandGridPatchd(keys="image", **rkw).set_random_state(seed % 1000)({"image": torch.from_numpy(values.copy())})["image"]
+            used = transform.patcher.offset
+        harness.check(out.shape == again.shape and torch.equal(torch.as_tensor(out), torch.as_tensor(again)), "RandGridPatch gives other patches for the same seed",
+                      check="random grid: same seed", expected=tuple(out.shape), got=tuple(again.shape))
+        low = lo or [0] * nd
+        high = hi or [s % pp for s, pp in zip(shape, patch)]
+        harness.check(all(a <= o <= b for a, o, b in zip(low, used, high)), "RandGridPatch draws an offset outside min_offset to max_offset",
+                      check="random grid: offset range", expected=(low, high), got=list(used))
+        if sort_fn == "random":
+            arr0 = out.as_tensor().numpy()
+            filled = [a.tobytes() for a in arr0 if a.any()]
+            harness.check(arr0.shape[0] <= num_patches and len(set(filled)) == len(filled), "RandGridPatch with sort_fn='random' returns a patch twice or more patches than asked",
+                          check="random grid: random choice", expected=f"at most {num_patches} different patches", got=arr0.shape[0])
+    elif variant == "grid dictionary":
+        both = GridPatchd(keys=["image", "twin"], **kw)({"image": torch.from_numpy(values.copy()), "twin": torch.from_numpy(values.copy()), "other": 5})
+        out = both["image"]
+        plain = GridPatch(**kw)(torch.from_numpy(values.copy()))
+        harness.check(torch.equal(torch.as_tensor(out), torch.as_tensor(plain)) and torch.equal(torch.as_tensor(both["twin"]), torch.as_tensor(plain)) and both["other"] == 5,
+                      "GridPatchd returns other patches than GridPatch, or changes another entry", check="dictionary form equals array form", expected=tuple(plain.shape), got=tuple(out.shape))
+    else:
+        out = GridPatch(**kw)(torch.from_numpy(values.copy()))
     loc = np.asarray(out.meta["location"]).reshape(nd, -1) if hasattr(out, "meta") else None
     arr = out.as_tensor().numpy() if hasattr(out, "as_tensor") else np.asarray(out)
     fits = pad_mode is not None or all(pp <= s for pp, s in zip(patch, shape))  # else edge patches are cut short
