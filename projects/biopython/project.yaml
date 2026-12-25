@@ -39,4 +39,21 @@ targets:
   structure_tools: {timeout: 60}  # runs stand-ins for MSMS, DSSP, NACCESS and P-SEA as child processes; no real program is needed
   seq_tools: {timeout: 60}
   data_tools: {timeout: 60, max_len: 16384}  # the JASPAR client runs on an in-memory SQLite database; no database server is needed
-known_issues: []
+# Findings reported upstream already: recorded in the report, but no issue is filed here.
+known_issues:
+  - match: "^wrong result: GC123 equals direct count \\(RNA\\)$"
+    reason: GC123 leaves out U, so it returns too high a GC content for RNA. Biopython has a report of this already.
+    link: https://redirect.github.com/biopython/biopython/issues/5494
+    targets: [sequtils]
+# Bugs that were known when their test was written: the issue says so (docs/adding-a-project.md).
+known_when_written:
+  - {match: "^wrong result: flexibility windows$", how: local run, targets: [sequtils]}
+  - {match: "^wrong result: flexibility window count$", how: local run, targets: [sequtils]}
+  - {match: "^wrong result: six frames letter counts$", how: local run, targets: [sequtils]}
+  - {match: "^wrong result: compatible_end uses the batch$", how: local run, targets: [restriction]}
+  - {match: "^wrong result: elucidate draws the cuts$", how: local run, targets: [restriction]}
+  - {match: "^wrong result: overhang length from the cuts$", how: local run, targets: [restriction]}
+  - {match: "^wrong result: kcluster error is set$", how: local run, targets: [cluster]}
+  - {match: "^wrong result: globalmd finds an alignment$", how: local run, targets: [pairwise2]}
+  - {match: "^wrong result: midpoint root$", how: local run, targets: [phylo]}
+  - {match: "^wrong result: GC123 equals direct count \\(RNA\\)$", how: reported, targets: [sequtils]}

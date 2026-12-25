@@ -137,6 +137,29 @@ def find(widget, kind, description=None):
     return [w for w in walk(widget) if isinstance(w, kind) and (description is None or getattr(w, "description", None) == description)]
 
 
+def check_track(figure, data, categories, named, legend, ranges):
+    """One box per residue, in the color that the legend gives for its value, and one frame per highlighted range."""
+    axes = figure.axes[0]
+    boxes, frames = axes.patches[: len(data)], axes.patches[len(data):]
+    check([box.get_x() for box in boxes] == list(range(len(data))), "The track does not have one box per residue", "helpers: track boxes", len(data), len(axes.patches))
+    check([(f.get_x(), f.get_x() + f.get_width() - 1) for f in frames] == [(a, b) for a, b, _ in ranges], "The frames of the track are not at the highlighted ranges",
+          "helpers: track frames", ranges, [(f.get_x(), f.get_width()) for f in frames])
+    colors = [tuple(round(float(c), 6) for c in box.get_facecolor()[:3]) for box in boxes]
+    if categories:
+        check("a" not in named or all(c == (1.0, 1.0, 1.0) for c, v in zip(colors, data) if v == 0), "A category is not drawn in the color that was given for it",
+              "helpers: track category color", "white", colors)
+        if legend:
+            shown = axes.get_legend()
+            key = {t.get_text(): tuple(round(float(c), 6) for c in h.get_facecolor()[:3]) for t, h in zip(shown.get_texts(), shown.get_patches())}
+            want = [key.get(categories[v]) for v in data]
+            check(colors == want, "A residue is drawn in another color than the legend gives for its category", "helpers: track legend", want, colors)
+    elif legend and min(data) < max(data):  # last, so that it does not hide the checks above
+        scale = matplotlib.colors.Normalize(min(data), max(data))
+        want = [tuple(round(float(c), 6) for c in plt.get_cmap("tab20")(scale(v))[:3]) for v in data]
+        check(colors == want, "A residue is drawn in another color than the color bar gives for its value", "helpers: track color bar", want, colors,
+              why="A reader looks up the value of a residue, such as its solvent accessibility, in the color bar.")
+
+
 def done():
     plt.close("all")
 
@@ -643,9 +666,18 @@ def mode_helpers(p):
         out = widgets.Output()
         harness.note("settings", dict(data=data, categories=categories, highlighted_ranges=ranges))
         with harness.rejects(strict=True) as r:
-            draw_data_array(out, data_array=data, categories=categories if isinstance(data[0], int) else [], category_color_mapping={"a": "white"} if p.bool() else {},
-                            use_legend=p.bool(), highlighted_ranges=ranges, randomize_cmap=p.bool(), normalize_cmap=p.bool())
-            wrapped_print("x" * p.int(0, 200), width=p.pick([70, 10]))
+            named = {"a": "white"} if p.bool() else {}
+            legend = p.bool()
+            draw_data_array(out, data_array=data, categories=categories if isinstance(data[0], int) else [], category_color_mapping=named,
+                            use_legend=legend, highlighted_ranges=ranges, randomize_cmap=p.bool(), normalize_cmap=p.bool())
+            drawing = plt.gcf()
+            text, width, printed = "x" * p.int(0, 200), p.pick([70, 10]), io.StringIO()
+            with contextlib.redirect_stdout(printed):
+                wrapped_print(text, width=width)
+            lines = printed.getvalue().splitlines()
+            check("".join(lines) == text and all(len(line) <= width for line in lines), "wrapped_print drops characters or prints lines that are too long",
+                  "helpers: wrapped print", (text, width), lines)
+        drawn = r.ok
         if p.bool():
             notes = [FunctionAnnotation(label=p.pick(["IPR000719", "kinase", "IPR001245"]), start=1 + i, end=min(n, 2 + 2 * i)) for i in range(p.int(0, 3)) if 1 + i <= n]
             with harness.rejects(strict=True) as r:
@@ -656,6 +688,8 @@ def mode_helpers(p):
             chain, _ = esmgen.chain(p, min_len=2, max_len=8)
             with harness.rejects(strict=True) as r:
                 draw_protein_structure(widgets.Output(), chain, highlighted_ranges=[(0, len(chain) - 1, "red")] if p.bool() else [])
+        if drawn:  # last, because the color bar is often wrong
+            check_track(drawing, data, categories if isinstance(data[0], int) else [], named, legend, ranges)
         done()
     else:
         length = p.int(1, 30)

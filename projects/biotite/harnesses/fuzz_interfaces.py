@@ -629,8 +629,8 @@ def mode_pymol(p):
                 red = [i - 1 for i, c in zip(in_pymol(f"%{name}"), in_pymol(f"%{name}", "color")) if bpymol.cmd.get_color_tuple(c) == (1.0, 0.0, 0.0)]
                 check(red == want, "color() does not color exactly the selected atoms", "pymol: color", want, red)
             elif command == "alter":
-                obj.alter(mask, "b=77.0")
-                got = [i - 1 for i, b in zip(in_pymol(f"%{name}"), in_pymol(f"%{name}", "b")) if b == 77.0]
+                obj.alter(mask, "b=-77.5")  # not a value that btgen gives
+                got = [i - 1 for i, b in zip(in_pymol(f"%{name}"), in_pymol(f"%{name}", "b")) if b == -77.5]
                 check(got == want, "alter() does not change exactly the selected atoms", "pymol: alter", want, got)
             elif command == "label":
                 obj.label(mask, "here")
@@ -648,7 +648,11 @@ def mode_pymol(p):
                 check(got == want_shown, f"{command}() does not change the representation of exactly the selected atoms", f"pymol: {command}", want_shown, got)
             elif command == "set":
                 obj.set("sphere_transparency", 0.5, mask)
+                got = [i for i, v in enumerate(in_pymol(f"%{name}", "s.sphere_transparency")) if v == 0.5]
+                check(got == want, "set() does not change the setting of exactly the selected atoms", "pymol: set", want, got)
                 obj.unset("sphere_transparency", mask)
+                got = [i for i, v in enumerate(in_pymol(f"%{name}", "s.sphere_transparency")) if v == 0.5]
+                check(not got, "unset() does not take back the setting of the selected atoms", "pymol: unset", [], got)
                 obj.set_bond("stick_radius", 0.3, mask)
                 obj.unset_bond("stick_radius", mask)
             elif command == "select":
@@ -660,22 +664,36 @@ def mode_pymol(p):
                 obj.distance("dist", mask, other, cutoff=4.0, mode=0, show_label=p.bool(), width=1.0)
                 check(not want or not other.any() or "dist" in bpymol.cmd.get_names("all"), "distance() does not create the measurement object", "pymol: distance", priority=harness.MID)
             elif command == "smooth":
+                before = bpymol.cmd.get_coords(f"%{name}")
                 obj.smooth(mask, passes=1, window=3)
+                check(np.array_equal(before[~mask], bpymol.cmd.get_coords(f"%{name}")[~mask], equal_nan=True), "smooth() moves atoms that are not selected", "pymol: smooth")
             elif command == "dss":
                 obj.dss(mask)
                 obj.cartoon("loop", mask)
             elif command in ("zoom", "orient"):
                 view = bpymol.cmd.get_view()
                 (obj.zoom if command == "zoom" else obj.orient)(mask)
+                middle = atoms.coord[mask].astype(np.float64).mean(axis=0) if want else np.array([np.nan])
                 obj.center(mask)
+                bpymol.cmd.origin(position=[1.0, 2.0, 3.0])
                 obj.origin(mask)
+                got = np.array(bpymol.cmd.get_view()[12:15])
+                check(not np.isfinite(middle).all() or np.allclose(got, middle, rtol=1e-3, atol=1e-2), "origin() does not put the center of rotation in the middle of the selected atoms",
+                      "pymol: origin", middle.tolist(), got.tolist(), harness.MID)
                 check(len(bpymol.cmd.get_view()) == len(view), "The view of PyMOL is broken after zoom()", "pymol: view", priority=harness.LOW)
             else:
                 obj.disable()
+                hidden = name not in bpymol.cmd.get_names("objects", enabled_only=1)
                 obj.enable()
+                check(hidden and name in bpymol.cmd.get_names("objects", enabled_only=1), "disable() does not hide the object, or enable() does not show it again", "pymol: enable")
                 obj.indicate(mask)
+                got = [i - 1 for i in in_pymol("indicate")] if want else []
+                check(got == want, "indicate() does not mark exactly the selected atoms", "pymol: indicate", want, got)
                 obj.clip("near", 1.0, mask)
                 obj.surface_color("blue", mask)
+                blue = bpymol.cmd.get_color_index("blue")
+                got = [i for i, c in enumerate(in_pymol(f"%{name}", "s.surface_color")) if c == blue]
+                check(got == want, "surface_color() does not color exactly the selected atoms", "pymol: surface color", want, got)
                 obj.show("lines", mask)
         except ValueError as e:
             check(not want and harness.is_refusal(e), "A command with a selection of atoms is refused", "pymol: command refused", "the command", repr(e), harness.MID)

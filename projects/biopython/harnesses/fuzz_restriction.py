@@ -9,6 +9,11 @@ Each input is a DNA sequence, linear or circular, and one to four enzymes. Check
 3. For an enzyme with a palindromic site that cuts inside it, the cuts are exactly the places
    where the site occurs.
 4. ``RestrictionBatch.search`` and ``Analysis`` give each enzyme the cuts it finds alone.
+5. For every enzyme that cuts once per site, the cuts follow from the site on both strands and the
+   two cut positions of the enzyme, on linear and on circular DNA, in upper or lower case.
+6. What an enzyme says about itself: the cut positions drawn by ``elucidate``, ``overhang``,
+   ``frequency`` vs the letters of the site, isoschizomers (same site) divided into
+   equischizomers and neoschizomers, and compatible ends (same overhang), also for a batch.
 """
 
 import re
@@ -23,6 +28,7 @@ with harness.instrumented_imports("Bio"):
 
 # Enzymes that recognize one or two bases (AbaSI, EcoO157SI ...) cut far from the site and wrap around a short ring more than once.
 ENZYMES = sorted((e for e in AllEnzymes if len(e.site) >= 4), key=str)
+IUPAC_COMPLEMENT = str.maketrans(IUPACData.ambiguous_dna_complement)
 COMMON = [e for e in ENZYMES if str(e) in ("EcoRI", "BamHI", "HindIII", "NotI", "SmaI", "KpnI", "PstI", "BsaI", "BbsI", "TaqI",
                                            "HaeIII", "AluI", "MboI", "DpnI", "EcoRV", "BglII", "XhoI", "SacI", "BsmBI", "FokI")]
 WHY = ("Cloning is planned from these cut positions and fragments. A missed site or a wrong fragment means a construct "
@@ -31,6 +37,60 @@ WHY = ("Cloning is planned from these cut positions and fragments. A missed site
 
 def site_regex(site):
     return re.compile("(?=(" + "".join("[" + IUPACData.ambiguous_dna_values[c] + "]" for c in site.upper()) + "))")
+
+
+def cuts_from_site(e, text, linear):
+    """Cut positions of an enzyme that cuts once per site: the first base after each cut of the top strand, from 1."""
+    n = len(text)
+    top, bottom = e.fst5, e.size + e.fst3  # bases between the start of the site and the cut, on the site's strand and on the other one
+    around = text if linear else text + text[:e.size - 1]
+    pairs = [(m.start() + top, m.start() + bottom) for m in site_regex(e.site).finditer(around)]
+    if not e.is_palindromic():
+        other = e.site.upper().translate(IUPAC_COMPLEMENT)[::-1]
+        pairs += [(m.start() + e.size - bottom, m.start() + e.size - top) for m in site_regex(other).finditer(around)]
+    if linear:
+        return sorted({a + 1 for a, b in pairs if 0 < a < n and 0 < b < n})
+    return sorted({a % n + 1 for a, b in pairs})
+
+
+def check_facts(e, batch):
+    """What an enzyme says about itself, against its site and its two cut positions."""
+    why = "Enzymes are chosen and replaced by these properties before any DNA is cut."
+    harness.code(f"e = Restriction.{e}", "print(e.site, e.fst5, e.fst3, e.elucidate(), e.overhang(), e.ovhg, e.frequency())")
+    expected = 1.0
+    for c in e.site:
+        expected *= 4 / len(IUPACData.ambiguous_dna_values[c])
+    harness.check(abs(e.frequency() - expected) < 1e-6 * expected, f"The cutting frequency of {e} differs from the one its site {e.site} gives",
+                  check="frequency from the site", expected=expected, got=e.frequency(), why=why)
+    same, equal, new = set(e.isoschizomers()), set(e.equischizomers()), set(e.neoschizomers())
+    twins = {x for x in AllEnzymes if x is not e and x.site == e.site}
+    harness.check(same == twins and equal | new == same and not equal & new, f"The isoschizomers of {e} are not the enzymes with its site, divided into "
+                  "equischizomers and neoschizomers", check="isoschizomers share the site", expected=sorted(map(str, twins)),
+                  got=[sorted(map(str, group)) for group in (same, equal, new)], why=why)
+    harness.check(all((x.fst5, x.fst3) == (e.fst5, e.fst3) for x in equal), f"An equischizomer of {e} cuts at another position", check="equischizomers cut alike",
+                  got=sorted(map(str, equal)), why=why)
+    if e.is_unknown() or e.cut_twice():
+        return
+    top, bottom = e.fst5, e.size + e.fst3
+    kind = "blunt" if top == bottom else "5' overhang" if top < bottom else "3' overhang"
+    harness.check(e.overhang() == kind, f"The overhang of {e} does not follow from its cut positions", check="overhang from the cuts", expected=kind,
+                  got=e.overhang(), why=why)
+    if e.is_defined():
+        ends = {x for x in AllEnzymes if x.is_defined() and x.overhang() == kind and (kind == "blunt" or x.ovhgseq == e.ovhgseq)}
+        got = {x for x in e.compatible_end() if x.is_defined()}
+        harness.check(got == ends, f"The enzymes with ends compatible with {e} are not the ones with the same overhang", check="compatible ends share the overhang",
+                      expected=sorted(map(str, ends)), got=sorted(map(str, got)), why=why)
+    drawn = e.elucidate()
+    start = drawn.replace("^", "").replace("_", "").index(e.site)
+    shown = (drawn.replace("_", "").index("^") - start, drawn.replace("^", "").index("_") - start)
+    harness.check(shown == (top, bottom), f"elucidate draws the cuts of {e} at another place than the enzyme cuts", check="elucidate draws the cuts",
+                  expected=(top, bottom), got=(drawn, shown), priority=harness.MID, why=why)
+    harness.check(e.ovhg == top - bottom, f"The overhang length of {e} differs from the distance between its two cuts", check="overhang length from the cuts",
+                  expected=top - bottom, got=e.ovhg, why="Cuts near the end of linear DNA are kept or dropped by this number.")
+    harness.code(f"batch = Restriction.RestrictionBatch({[str(x) for x in batch]!r})", "print(e.compatible_end(batch), e.isoschizomers(batch))")
+    harness.check(set(e.compatible_end(batch)) <= set(batch), f"compatible_end lists enzymes that are not in the batch it was given",
+                  check="compatible_end uses the batch", expected=sorted(map(str, batch)), got=sorted(map(str, e.compatible_end(batch)))[:10], priority=harness.MID,
+                  why="The batch is how a user says which enzymes are in the freezer.")
 
 
 def test_one_input(data: bytes) -> None:
@@ -76,8 +136,7 @@ def test_one_input(data: bytes) -> None:
                 harness.check(len(joined) == len(text) and joined in text + text and len(fragments) == max(1, len(cuts)),
                               f"The fragments {e} cuts circular DNA into are not the ring cut at its sites", check="circular fragments rebuild the ring",
                               expected=text, got=fragments, why=WHY)
-        e.elucidate(), e.frequency(), e.characteristic(), e.isoschizomers()[:2], e.equischizomers()[:2], e.neoschizomers()[:2]
-        e.compatible_end()[:2] if e.is_defined() and not e.is_unknown() else None, e.overhang(), e.supplier_list(), e.all_suppliers
+        e.characteristic(), e.supplier_list(), e.all_suppliers
     batch = RestrictionBatch(enzymes)
     together = batch.search(seq, linear=linear)
     for e in enzymes:
@@ -102,6 +161,20 @@ def test_one_input(data: bytes) -> None:
                lambda: enzymes[0] / enzymes[-1], lambda: Restriction.FormattedSeq(seq, linear).circularise()):
         with harness.rejects():
             op()
+    style = p.int(0, 2)  # below: tail draws, so that saved inputs decode as before
+    given = [text, text.lower(), "".join(c.lower() if i % 3 else c for i, c in enumerate(text))][style]
+    for e in enzymes:
+        if e.is_unknown() or e.cut_twice():
+            continue
+        want = cuts_from_site(e, text, linear)
+        harness.code(f"print(Restriction.{e}.search(Seq({given!r}), linear={linear}))")
+        got = e.search(Seq(given), linear=linear)
+        if e.ovhg == e.fst5 - e.fst3 - e.size:  # otherwise check_facts reports the cause
+            harness.check(sorted(set(got)) == want, f"The cuts of {e} differ from the ones its site {e.site} and cut positions give",
+                          check=f"cuts from the site on both strands ({'linear' if linear else 'circular'})", expected=want, got=got, why=WHY)
+    harness.note("enzyme checked", str(enzymes[0]))
+    if set(enzymes[0].site) <= set(IUPACData.ambiguous_dna_values):
+        check_facts(enzymes[0], batch)
 
 
 if __name__ == "__main__":

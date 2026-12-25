@@ -65,8 +65,14 @@ def use(q, opt):
     kept = q.hit_filter(lambda hit: True)
     harness.check([h.id for h in kept] == [h.id for h in hits], "hit_filter with a test that accepts everything drops or reorders hits",
                   check="accept-all filter keeps hits", expected=[h.id for h in hits], got=[h.id for h in kept], why=WHY)
+    inside = [(h.id, len(h.hsps)) for h in hits]
+    for name, call in (("hsp_filter", lambda: q.hsp_filter(lambda hsp: True)), ("hit_map", lambda: q.hit_map(lambda hit: hit)),
+                       ("hsp_map", lambda: q.hsp_map(lambda hsp: hsp))):
+        with harness.rejects() as r:
+            got = [(h.id, len(h.hsps)) for h in call()]
+        harness.check(not r.ok or got == inside, f"{name} with a function that changes nothing drops or reorders hits", check=f"{name} keeps hits",
+                      expected=inside, got=got if r.ok else None, why=WHY)
     for op in (lambda: str(q), lambda: q.sort(), lambda: q[: len(q) // 2], lambda: q.hsps, lambda: q.fragments,
-               lambda: q.hsp_filter(lambda hsp: True), lambda: q.hit_map(lambda hit: hit), lambda: q.hsp_map(lambda hsp: hsp),
                lambda: [str(h) for h in hits[:3]], lambda: [str(hsp) for h in hits[:3] for hsp in h.hsps[:2]],
                lambda: [hsp.aln for h in hits[:3] for hsp in h.hsps[:2]],
                lambda: [(f.query, f.hit, f.aln_span, f.query_strand, f.hit_frame) for h in hits[:3] for f in h.fragments[:3]],

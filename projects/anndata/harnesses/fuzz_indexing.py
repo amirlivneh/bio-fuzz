@@ -424,14 +424,28 @@ def mode_tables(p, adata):
             text = ad_utils.join_english(words, p.pick(["or", "and"]))
             harness.check(all(w in text for w in words), "join_english drops a word", check="join_english keeps words",
                           expected=words, got=text, why="Error messages name the wrong options.")
-        with harness.rejects():
-            ad_utils.import_name(p.pick(["anndata.AnnData", "anndata.utils.asarray", "anndata.nope", "numpy.linalg.norm", "nope", "anndata.AnnData.shape"]))
+        why = "Readers, writers and tests go through these helpers."
+        wanted = {"anndata.AnnData": ad.AnnData, "anndata.utils.asarray": ad_utils.asarray, "numpy.linalg.norm": np.linalg.norm, "anndata.AnnData.shape": ad.AnnData.shape}
+        full = p.pick(["anndata.AnnData", "anndata.utils.asarray", "anndata.nope", "numpy.linalg.norm", "nope", "anndata.AnnData.shape"])
+        with harness.rejects() as r:
+            found = ad_utils.import_name(full)
+        harness.check(r.ok == (full in wanted) and (not r.ok or found is wanted[full]), "import_name does not return the object of that name, or accepts a name that does not exist",
+                      check="import_name", expected=repr(wanted.get(full, "an error")), got=repr(found) if r.ok else "an error", why=why)
         for value in (adata.X, adata.obs, None, np.zeros((2, 3)), sp.csr_matrix(np.eye(2))):
             with harness.rejects():
-                ad_utils.axis_len(value, p.int(0, 1)) if value is not None else None
-                ad_utils.asarray(value) if value is not None and not isinstance(value, pd.DataFrame) else None
-        with harness.rejects():
-            ad_utils.convert_to_dict(p.pick([None, {"a": 1}, [("a", 1)], np.zeros(2, dtype=[("x", "f8"), ("y", "i8")])]))
+                axis = p.int(0, 1) if value is not None else 0
+                size = ad_utils.axis_len(value, axis) if value is not None else None
+                harness.check(value is None or size == value.shape[axis], "axis_len returns another length than the shape", check="axis_len", expected=np.shape(value), got=size, why=why)
+                if value is not None and not isinstance(value, pd.DataFrame):
+                    dense = ad_utils.asarray(value)
+                    direct = value.toarray() if sp.issparse(value) else np.asarray(value)
+                    harness.check(type(dense) is np.ndarray and np.array_equal(dense, direct, equal_nan=direct.dtype.kind == "f"), "asarray changes the values of a matrix",
+                                  check="asarray keeps values", expected=direct.tolist(), got=np.asarray(dense).tolist(), why=why)
+        table = np.array([(0.5, 1), (1.5, 2)], dtype=[("x", "f8"), ("y", "i8")])
+        given, want = p.pick([(None, {}), ({"a": 1}, {"a": 1}), ([("a", 1)], {"a": 1}), (table, {"x": [0.5, 1.5], "y": [1, 2]})])
+        with harness.rejects(strict=True) as r:
+            got = {k: v.tolist() if isinstance(v, np.ndarray) else v for k, v in ad_utils.convert_to_dict(given).items()}
+        harness.check(not r.ok or got == want, "convert_to_dict changes the content", check="convert_to_dict", expected=want, got=got if r.ok else None, why=why)
     else:
         cols = [c for c in adata.obs.columns]
         key = p.pick(cols + list(adata.var_names[:3])) if cols or adata.n_vars else None

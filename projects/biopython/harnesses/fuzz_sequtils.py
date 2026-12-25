@@ -8,12 +8,17 @@ Each input is a DNA or protein sequence and the settings of one family of functi
    average or monoisotopic) is additive: joining two molecules loses exactly one water.
 3. Melting temperatures: ``Tm_Wallace`` vs its formula; ``Tm_NN`` and ``Tm_GC`` are finite over
    every thermodynamic table, salt correction and concentration, and a perfect duplex melts at
-   the same temperature whichever strand is given.
-4. ``ProteinAnalysis``: amino-acid counts and percentages, aromaticity, GRAVY and the extinction
-   coefficient vs their formulas; the net charge at the isoelectric point is zero.
-5. ``nt_search`` vs a direct scan, ``GC_skew`` vs a direct count, and windowed local composition
-   complexity (``lcc_mult``) vs the single-window function (``lcc_simp``).
-6. ``CodonAdaptationIndex``: the index is in (0, 1] and ``optimize`` keeps the protein.
+   the same temperature whichever strand is given. ``Tm_NN`` without salt correction vs the
+   nearest-neighbor sum, for the DNA, RNA and RNA/DNA tables, with T or U in the sequence.
+4. ``ProteinAnalysis``: amino-acid counts and percentages, aromaticity, GRAVY, the extinction
+   coefficient, instability index, secondary structure fractions, flexibility and
+   ``protein_scale`` vs their formulas; the net charge at the isoelectric point is zero.
+5. ``nt_search`` vs a direct scan, also with ambiguous letters; ``GC_skew`` and ``GC123`` vs a
+   direct count; the six frames of ``six_frame_translations`` vs a codon table; windowed local
+   composition complexity (``lcc_mult``) vs the single-window function (``lcc_simp``).
+   DNA and RNA, upper and lower case, with N.
+6. ``CodonAdaptationIndex``: the index vs the geometric mean of the codon weights, and
+   ``optimize`` keeps the protein.
 """
 
 import base64
@@ -25,6 +30,7 @@ import zlib
 from biofuzz import harness
 
 with harness.instrumented_imports("Bio"):
+    from Bio.Data import CodonTable, IUPACData
     from Bio.Seq import Seq
     from Bio.SeqUtils import (CheckSum, CodonAdaptationIndex, GC123, GC_skew, IsoelectricPoint, MeltingTemp as mt, lcc,
                               molecular_weight, nt_search, seq1, seq3, six_frame_translations)
@@ -37,6 +43,10 @@ warnings.filterwarnings("ignore")
 AA = "ACDEFGHIKLMNPQRSTVWY"
 COMP = str.maketrans("ACGT", "TGCA")
 NN_TABLES = ["DNA_NN1", "DNA_NN2", "DNA_NN3", "DNA_NN4"]
+MORE_NN_TABLES = NN_TABLES + ["RNA_NN1", "RNA_NN2", "RNA_NN3", "R_DNA_NN1"]
+CODONS = {**CodonTable.unambiguous_dna_by_id[1].forward_table, **dict.fromkeys(CodonTable.unambiguous_dna_by_id[1].stop_codons, "*")}
+WHY_GC = "The G+C content by codon position is used to find genes and to compare genomes."
+WHY_SCALE = "These profiles are read residue by residue, for example to choose peptides for antibodies."
 
 
 def draw_seq(p, letters, lo, hi):
@@ -81,6 +91,17 @@ def weights(p):
     harness.check(abs(molecular_weight(Seq(a), **kw) - wa) < 1e-9, "molecular_weight differs between a string and a Seq", check="weight of str equals Seq")
 
 
+def nearest_neighbor_tm(s, table, dnac1, dnac2):
+    """Melting temperature of a perfect duplex without salt correction: the sum over the table, in Celsius."""
+    terms = ["init", "init_oneG/C" if set(s) & set("GC") else "init_allA/T"]
+    terms += ["init_A/T" if c in "AT" else "init_G/C" for c in (s[0], s[-1])] + ["init_5T/A"] * ((s[0] == "T") + (s[-1] == "A"))
+    for i in range(len(s) - 1):
+        pair = f"{s[i:i + 2]}/{s[i:i + 2].translate(COMP)}"
+        terms.append(pair if pair in table else pair[::-1])
+    enthalpy, entropy = (sum(table[t][k] for t in terms) for k in (0, 1))
+    return 1000 * enthalpy / (entropy + 1.987 * math.log((dnac1 - dnac2 / 2) * 1e-9)) - 273.15
+
+
 def melting(p):
     s = draw_seq(p, "ACGT", 2, 40)
     harness.note("sequence", s)
@@ -120,10 +141,20 @@ def melting(p):
         base = mt.chem_correction(g1, DMSO=p.pick([0, 3, 10]), fmd=p.pick([0, 5]), fmdmethod=1)
         harness.check(base <= g1 + 1e-9, "DMSO or formamide raises the melting temperature", check="chemical correction lowers Tm",
                       expected=g1, got=base)
-    with harness.rejects(ValueError):
-        mt.Tm_NN(s, c_seq=rc[::-1][: len(s)], shift=p.int(-1, 1), check=p.bool(), strict=False)
-        mt.Tm_NN(s.replace("T", "U"), nn_table=mt.RNA_NN1)
-        mt.Tm_NN(s, nn_table=mt.R_DNA_NN1)
+    shift, clean = p.int(-1, 1), p.bool()
+    with harness.rejects(ValueError) as r:
+        shifted = mt.Tm_NN(s, c_seq=rc[::-1], shift=shift, check=clean, strict=False)
+    if r.ok and shift == 0:
+        harness.check(abs(shifted - mt.Tm_NN(s)) < 1e-6, "Tm_NN gives another melting temperature when the perfect complement is passed as c_seq",
+                      check="Tm_NN with the complement given", expected=mt.Tm_NN(s), got=shifted)
+    name = p.pick(MORE_NN_TABLES)
+    harness.code(f"print(mt.Tm_NN(s, nn_table=mt.{name}, dnac1={kw['dnac1']}, dnac2={kw['dnac2']}, saltcorr=0), "
+                 f"mt.Tm_NN(s.replace('T', 'U'), nn_table=mt.{name}, dnac1={kw['dnac1']}, dnac2={kw['dnac2']}, saltcorr=0))")
+    want = nearest_neighbor_tm(s, getattr(mt, name), kw["dnac1"], kw["dnac2"])
+    for text in (s, s.replace("T", "U")):
+        got = mt.Tm_NN(text, nn_table=getattr(mt, name), dnac1=kw["dnac1"], dnac2=kw["dnac2"], saltcorr=0)
+        harness.check(abs(got - want) < 1e-6, f"Tm_NN with the table {name} differs from the nearest-neighbor sum over that table", check="Tm_NN nearest-neighbor sum",
+                      expected=want, got=got, why="Primers and probes are chosen by this temperature.")
 
 
 def protein(p):
@@ -157,10 +188,83 @@ def protein(p):
     ip = IsoelectricPoint.IsoelectricPoint(s)
     harness.check(abs(ip.pi() - pi) < 1e-6, "IsoelectricPoint and ProteinAnalysis disagree on the isoelectric point", check="two pI routes agree",
                   expected=pi, got=ip.pi())
-    x.instability_index(), x.secondary_structure_fraction(), x.molecular_weight()
+    want = 10.0 / n * sum(ProtParamData.DIWV[a][b] for a, b in zip(s, s[1:]))
+    harness.check(abs(x.instability_index() - want) < 1e-6, "The instability index differs from 10 / length times the sum of the dipeptide weights",
+                  check="instability index", expected=want, got=x.instability_index(), why="A value above 40 is read as an unstable protein.")
+    want = [sum(counts[c] for c in group) / n for group in ("EMALK", "NPGSD", "VIYFWLT")]
+    got = list(x.secondary_structure_fraction())
+    harness.check(all(abs(a - b) < 1e-9 for a, b in zip(got, want)), "secondary_structure_fraction differs from the share of the documented helix, turn "
+                  "and sheet residues", check="secondary structure fractions", expected=want, got=got)
+    want = molecular_weight(s, "protein", monoisotopic=x.monoisotopic)
+    harness.check(abs(x.molecular_weight() - want) < 1e-6, "ProteinAnalysis and molecular_weight give one protein two molecular weights",
+                  check="two weight routes agree", expected=want, got=x.molecular_weight())
     if n >= 9:
-        x.flexibility()
-        x.protein_scale(ProtParamData.kd, p.int(2, 9), p.pick([1.0, 0.4]))
+        window, edge = p.int(2, 9), p.pick([1.0, 0.4])
+        got = x.protein_scale(ProtParamData.kd, window, edge)
+        if window % 2:  # an even window has no central residue
+            half = window // 2
+            weight = [edge + (1.0 - edge) * (half - abs(j - half)) / half for j in range(window)]
+            want = [sum(w * ProtParamData.kd[c] for w, c in zip(weight, s[i:i + window])) / sum(weight) for i in range(n - window + 1)]
+            harness.code(f"print(x.protein_scale(ProtParamData.kd, {window}, {edge}))", imports=["from Bio.SeqUtils import ProtParamData"])
+            harness.check(len(got) == len(want) and all(abs(a - b) < 1e-6 for a, b in zip(got, want)), "protein_scale differs from the weighted mean of the "
+                          "scale over each window", check="protein_scale windows", expected=want, got=got, why=WHY_SCALE)
+        # Vihinen 1994: a window of nine residues with these weights, whose sum is 5.25
+        weight = [0.25, 0.4375, 0.625, 0.8125, 1.0, 0.8125, 0.625, 0.4375, 0.25]
+        want = [sum(w * ProtParamData.Flex[c] for w, c in zip(weight, s[i:i + 9])) / 5.25 for i in range(n - 8)]
+        got = x.flexibility()
+        harness.code("print(x.flexibility())")
+        if p.bool():
+            harness.check(len(got) == len(want), "flexibility leaves out the last window of the protein", check="flexibility window count",
+                          expected=len(want), got=len(got), why=WHY_SCALE)
+        harness.check(all(abs(a - b) < 1e-6 for a, b in zip(got, want)), "flexibility differs from the weighted mean over each window of nine residues",
+                      check="flexibility windows", expected=want, got=got, why=WHY_SCALE)
+
+
+def check_gc123(s, kind):
+    """``GC123`` against a direct count: all letters, then the first, second and third codon positions."""
+    parts = [s.upper(), *(s.upper()[i::3] for i in range(3))]
+    known = [sum(x.count(c) for c in "ACGTU") for x in parts]
+    if not known[0]:
+        return  # no letter that counts
+    want = [100.0 * (x.count("G") + x.count("C")) / n if n else 0.0 for x, n in zip(parts, known)]
+    harness.code(f"print(GC123({s!r}))", imports=["from Bio.SeqUtils import GC123"])
+    try:
+        got = list(GC123(s))
+    except ZeroDivisionError:  # no letter that GC123 counts
+        got = None
+    harness.check(got is not None and all(abs(a - b) < 1e-9 for a, b in zip(got, want)), f"GC123 differs from a direct count of the letters of {kind}",
+                  check=f"GC123 equals direct count ({kind})", expected=want, got=got, why=WHY_GC)
+
+
+def check_six_frames(s):
+    """The letters of ``six_frame_translations``: both strands and the three frames of each."""
+    dna = s.upper().replace("U", "T")
+    other = dna.translate(COMP)
+    if "U" in s:
+        other = other.replace("T", "U")
+
+    def frame(strand, start):
+        return "".join(CODONS[strand[i:i + 3]] for i in range(start, len(strand) - 2, 3))
+
+    back = dna.translate(COMP)[::-1]
+    want = [frame(dna, 2), frame(dna, 1), frame(dna, 0), s.lower(), other.lower(), *(frame(back, k)[::-1] for k in (1, 0, 2))]
+    harness.code(f"print(six_frame_translations({s!r}))", imports=["from Bio.SeqUtils import six_frame_translations"])
+    report = six_frame_translations(s)
+    head, rows = report.split("\n")[:2], report.split("\n")[4:]
+    got = [""] * 8
+    for i in range(0, len(rows) - 1, 10):  # a line with the position, eight lines and an empty line for every 60 letters
+        for k in range(8):
+            line = rows[i + 1 + k]
+            got[k] += line.split()[0] if k == 3 else "".join(line.split())
+    harness.check(got == want, "six_frame_translations prints other letters than the two strands and their six reading frames", check="six frames",
+                  expected=want, got=got, why="Open reading frames are found by eye in this report.")
+    percent = f"{100.0 * (dna.count('G') + dna.count('C')) / len(dna):.2f} %GC"
+    harness.check(head[1].endswith(f"{len(s)} nt, {percent}"), "six_frame_translations prints another length or G+C content than the sequence has",
+                  check="six frames header", expected=f"{len(s)} nt, {percent}", got=head[1])
+    if not set(s) & set("Uu"):  # the header of RNA counts no U, as in the documentation
+        want = "GC_Frame: " + " ".join(f"{c.lower()}:{dna.count(c)}" for c in "ATGC")
+        harness.check(head[0].strip() == want, "six_frame_translations prints other letter counts than the sequence has", check="six frames letter counts",
+                      expected=want, got=head[0], priority=harness.LOW)
 
 
 def searching(p):
@@ -174,6 +278,9 @@ def searching(p):
     amb = draw_seq(p, "ACGTNRYWSMK", 1, 4)
     harness.check(all(0 <= i <= len(s) - len(amb) for i in nt_search(s, amb)[1:]), "nt_search returns a position outside the sequence",
                   check="nt_search positions in range", got=nt_search(s, amb))
+    want = [i for i in range(len(s) - len(amb) + 1) if amb and all(c in IUPACData.ambiguous_dna_values[a] for a, c in zip(amb, s[i:]))]
+    harness.check(nt_search(s, amb)[1:] == want, "nt_search with ambiguous letters misses or invents a match", check="nt_search ambiguous equals direct scan",
+                  expected=(amb, want), got=nt_search(s, amb))
     window = p.int(1, 30)
     skew = GC_skew(s, window)
     want = []
@@ -183,9 +290,9 @@ def searching(p):
         want.append((g - c) / (g + c) if g + c else 0.0)
     harness.check(len(skew) == len(want) and all(abs(a - b) < 1e-9 for a, b in zip(skew, want)), "GC_skew differs from (G - C) / (G + C) per window",
                   check="GC skew", expected=want, got=skew)
-    GC123(s)
+    check_gc123(s, "DNA")
     if len(s) >= 3:
-        six_frame_translations(s)
+        check_six_frames(s)
     wsize = p.int(2, 12)
     if len(s) >= wsize:
         many = lcc.lcc_mult(s, wsize)
@@ -196,6 +303,34 @@ def searching(p):
         harness.check(len(many) == len(each) and all(abs(a - b) < 1e-6 for a, b in zip(many, each)),
                       "lcc_mult gives a window a different complexity from lcc_simp on the same window", check="lcc_mult equals lcc_simp",
                       expected=each, got=many, why="Low-complexity filtering masks different regions depending on which function is used.")
+    share = [s.count(c) / len(s) for c in "ACGT" if c in s]
+    entropy = -sum(x * math.log(x, 4) for x in share)
+    harness.check(abs(lcc.lcc_simp(s) - entropy) < 1e-9, "lcc_simp differs from the entropy of the letters", check="lcc_simp is the entropy", expected=entropy,
+                  got=lcc.lcc_simp(s))
+    mixed = draw_seq(p, "ACGTNacgtn", 0, 40) or s.lower()
+    harness.note("mixed-case sequence", mixed)
+    letters = mixed.upper()
+    want = []
+    for i in range(0, len(letters), window):
+        g, c = letters[i:i + window].count("G"), letters[i:i + window].count("C")
+        want.append((g - c) / (g + c) if g + c else 0.0)
+    skew = GC_skew(mixed, window)
+    harness.check(len(skew) == len(want) and all(abs(a - b) < 1e-9 for a, b in zip(skew, want)), "GC_skew differs from (G - C) / (G + C) for lower-case letters",
+                  check="GC skew, mixed case", expected=want, got=skew)
+    check_gc123(mixed, "DNA in mixed case with N")
+    rna = s.replace("T", "U")
+    if len(rna) >= 3:
+        check_six_frames(rna)
+    last = p.int(0, 1)
+    if last and len(s) >= 3 and "N" not in letters and len(letters) >= 3:
+        check_six_frames(mixed)
+    check_gc123(rna, "RNA")  # last: it fails for most RNA (see known_issues in project.yaml)
+
+
+def relative_adaptiveness(genes, codon):
+    """Sharp and Li 1987: how often a codon is used, relative to the most used codon of its amino acid (0.5 for a codon that never occurs)."""
+    used = collections.Counter(g[i:i + 3] for g in genes for i in range(0, len(g), 3))
+    return (used[codon] or 0.5) / max(used[c] or 0.5 for c, aa in CODONS.items() if aa == CODONS[codon])
 
 
 def codons(p):
@@ -208,6 +343,10 @@ def codons(p):
     for g in genes:
         v = cai.calculate(Seq(g))
         harness.check(0.0 < v <= 1.0 + 1e-9, "The codon adaptation index of a reference gene is outside (0, 1]", check="CAI in range", got=v)
+        logs = [math.log(relative_adaptiveness(genes, g[i:i + 3])) for i in range(0, len(g), 3) if g[i:i + 3] not in ("ATG", "TGG")]
+        want = math.exp(sum(logs) / len(logs)) if logs else v
+        harness.check(abs(v - want) < 1e-9, "The codon adaptation index is not the geometric mean of the relative adaptiveness of the codons",
+                      check="CAI formula", expected=want, got=v, why="Genes are redesigned and compared for expression with this index.")
     with harness.rejects():
         best = cai.optimize(Seq(genes[0]), "DNA")
         harness.check(str(Seq(str(best)).translate()) == str(Seq(genes[0]).translate()), "CodonAdaptationIndex.optimize changes the protein",

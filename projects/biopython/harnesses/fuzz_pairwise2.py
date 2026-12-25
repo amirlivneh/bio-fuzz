@@ -8,6 +8,9 @@ scores, and the end-gap setting. Checks:
 2. The best score equals the score ``Bio.Align.PairwiseAligner`` finds with the same settings.
 3. Every alignment returned has the best score, is made of the two input sequences, and its
    score equals the score recomputed from its letters and gaps.
+4. The other entry points: identity scoring gives the longest common subsequence, and scores from
+   a dictionary, from callback functions and with separate gap scores per sequence equal the
+   scores of the same model in ``PairwiseAligner``.
 """
 
 from biofuzz import harness
@@ -36,6 +39,17 @@ def rescore(a, b, match, mismatch, open_, extend, local, start, end):
             score += match if x == y else mismatch
             gap_a = gap_b = False
     return score
+
+
+def common_subsequence(a, b):
+    """Length of the longest common subsequence."""
+    row = [0] * (len(b) + 1)
+    for x in a:
+        before = row
+        row = [0]
+        for j, y in enumerate(b):
+            row.append(before[j] + 1 if x == y else max(before[j + 1], row[j]))
+    return row[-1]
 
 
 def test_one_input(data: bytes) -> None:
@@ -79,20 +93,45 @@ def test_one_input(data: bytes) -> None:
         harness.check(abs(again - aln.score) < 1e-9, f"pairwise2 {name} reports a score its own alignment does not have",
                       check="score matches the alignment", expected=again, got=aln.score, why=WHY)
         pairwise2.format_alignment(*aln, full_sequences=p.bool())
-    # other entry points, for crashes: identity scoring, dictionaries, callbacks, end gaps
+    # other entry points: identity scoring, dictionaries, callbacks, separate gap scores
     extra = p.int(0, 5)
     harness.feature("extra", extra, local)
     if extra == 1:
-        pairwise2.align.globalxx(a, b, penalize_end_gaps=p.bool(), gap_char="-")
+        entry, args, found = "globalxx", "", pairwise2.align.globalxx(a, b, penalize_end_gaps=p.bool(), gap_char="-")
+        want = common_subsequence(a, b)
     elif extra == 2:
-        pairwise2.align.localxs(a, b, open_, extend)
+        entry, args, found = "localxs", f", {open_}, {extend}", pairwise2.align.localxs(a, b, open_, extend)
+        want = float(PairwiseAligner(mode="local", match_score=1, mismatch_score=0, open_gap_score=open_, extend_gap_score=extend).score(a, b))
     elif extra == 3:
-        pairwise2.align.globalcc(a, b, lambda x, y: match if x == y else mismatch, lambda i, n: open_ + extend * (n - 1),
-                                 lambda i, n: open_ + extend * (n - 1))
+        entry, found = "globalcc", pairwise2.align.globalcc(a, b, lambda x, y: match if x == y else mismatch, lambda i, n: open_ + extend * (n - 1),
+                                                            lambda i, n: open_ + extend * (n - 1))
+        args = f", lambda x, y: {match} if x == y else {mismatch}, *[lambda i, n: {open_} + {extend} * (n - 1)] * 2"
     elif extra == 4:
-        pairwise2.align.globalmd(a, b, match, mismatch, open_, extend, open_ - 1, extend, penalize_extend_when_opening=p.bool())
+        both = p.bool()
+        entry, args = "globalmd", f", {match}, {mismatch}, {open_}, {extend}, {open_ - 1}, {extend}, penalize_extend_when_opening={both}"
+        found = pairwise2.align.globalmd(a, b, match, mismatch, open_, extend, open_ - 1, extend, penalize_extend_when_opening=both)
+        first = extend if both else 0.0
+        separate = PairwiseAligner(mode="global", match_score=match, mismatch_score=mismatch)
+        separate.open_insertion_score, separate.extend_insertion_score = open_ + first, extend  # gaps in the first sequence
+        separate.open_deletion_score, separate.extend_deletion_score = open_ - 1 + first, extend
+        want = float(separate.score(a, b))
     elif extra == 5:
-        pairwise2.align.globalds(a, b, {(x, y): (match if x == y else mismatch) for x in letters for y in letters}, open_, extend)
+        scores = {(x, y): (match if x == y else mismatch) for x in letters for y in letters}
+        entry, args, found = "globalds", f", {{(x, y): {match} if x == y else {mismatch} for x in {letters!r} for y in {letters!r}}}, {open_}, {extend}", \
+            pairwise2.align.globalds(a, b, scores, open_, extend)
+    if not extra:
+        return
+    if extra in (3, 5):
+        want = float(PairwiseAligner(mode="global", match_score=match, mismatch_score=mismatch, open_gap_score=open_, extend_gap_score=extend).score(a, b))
+    harness.code(f"print(pairwise2.align.{entry}({a!r}, {b!r}{args})[:1])")
+    if want > 0 or extra != 2:
+        harness.check(bool(found), f"pairwise2 {entry} returns no alignment", check=f"{entry} finds an alignment", expected=f"an alignment with the score {want}", got=found, why=WHY)
+    got = found[0].score if found else 0.0
+    harness.check(abs(got - want) < 1e-9, f"pairwise2 {entry} reports another best score than the same scores give in an independent calculation",
+                  check=f"best score of {entry}", expected=want, got=got, why=WHY)
+    for aln in found[:20]:
+        harness.check(abs(aln.score - got) < 1e-9 and (extra == 2 or aln.seqA.replace("-", "") == a and aln.seqB.replace("-", "") == b),
+                      f"pairwise2 {entry} returns an alignment with another score or other sequences", check=f"alignments of {entry}", expected=(a, b, got), got=tuple(aln)[:3], why=WHY)
 
 
 if __name__ == "__main__":

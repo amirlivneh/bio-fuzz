@@ -460,9 +460,23 @@ def mode_matrix(p):
         check(back.alphabet == alphabet and np.array_equal(np.array(back), data), "A letter-indexed array changes when it is printed and read back",
               "matrix: read back", data.tolist(), np.array(back).tolist())
     with harness.rejects():
-        a.format("%.1f" if dims == 1 else ""), str(a), repr(a), dict(a.items()) if dims == 1 else list(a.keys()), a.copy(), a.transpose()
-        a.update({alphabet[0]: 1.0} if dims == 1 else {(alphabet[0], alphabet[0]): 1.0})
-        pickle.loads(pickle.dumps(a))
+        a.format("%.1f" if dims == 1 else ""), str(a), repr(a)
+    keys = list(alphabet) if dims == 1 else [(x, y) for x in alphabet for y in alphabet]
+    flat = dict(zip(keys, data.ravel().tolist()))
+    with harness.rejects(strict=True) as r:
+        listed, pickled, flipped, copied = dict(a.items()), pickle.loads(pickle.dumps(a)), a.transpose(), a.copy()
+    if r.ok:
+        check(listed == flat and dict(zip(a.keys(), a.values())) == flat, "items(), keys() or values() of a letter-indexed array differ from its data", "matrix: items", flat, listed)
+        check(pickled.alphabet == alphabet and np.array_equal(np.array(pickled), data), "A letter-indexed array changes when it is pickled", "matrix: pickle",
+              data.tolist(), np.array(pickled).tolist())
+        check(np.array_equal(np.array(flipped), data.T) and np.array_equal(np.array(copied), data) and copied.alphabet == alphabet,
+              "transpose() or copy() of a letter-indexed array gives other values", "matrix: transpose and copy", data.T.tolist(), np.array(flipped).tolist())
+    with harness.rejects(strict=True) as r:
+        a.update({keys[0]: 1.5})
+    if r.ok:
+        flat[keys[0]] = 1.5
+        check(np.array(a).ravel().tolist() == list(flat.values()), "update() of a letter-indexed array changes other entries than the ones it is given", "matrix: update",
+              list(flat.values()), np.array(a).ravel().tolist())
 
 
 RUN = {"table": mode_table, "edit": mode_edit, "map": mode_map, "reference": mode_reference, "score": mode_score, "matrix": mode_matrix}

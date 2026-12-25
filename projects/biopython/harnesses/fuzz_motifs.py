@@ -10,6 +10,9 @@ A damaged file may be refused; for a motif that is accepted, with counts that ar
 4. Every hit returned by ``pssm.search`` scores at least the threshold, and its score equals the
    score ``pssm.calculate`` gives at that position.
 5. A motif written as JASPAR or PFM and read back has the same counts.
+6. The anticonsensus, the relative entropy of each column, and the mean and standard deviation of
+   the scoring matrix equal their formulas; columns cut out of a motif keep their counts; a
+   scoring matrix has distance 0 from itself.
 """
 
 import io
@@ -40,6 +43,39 @@ def table(m):
     return {letter: [float(x) for x in m.counts[letter]] for letter in m.alphabet}
 
 
+def check_statistics(m, counts, pwm, pssm):
+    """Numbers that summarize a motif, against their formulas."""
+    length = len(m)
+    rarest = [min(counts[b][i] for b in "ACGT") for i in range(length)]
+    got = [counts[b][i] for i, b in enumerate(str(m.anticonsensus))]
+    harness.check(got == rarest, "The anticonsensus of a motif has a letter that is not the least frequent at its position", check="anticonsensus",
+                  expected=rarest, got=(str(m.anticonsensus), got), why=WHY)
+    if length >= 3:
+        part = table(m[1:-1])
+        harness.check(part == {b: row[1:-1] for b, row in counts.items()}, "Columns cut out of a motif have other counts than in the motif", check="motif slice",
+                      expected={b: row[1:-1] for b, row in counts.items()}, got=part, why=WHY)
+    share = dict(m.background)
+    column = np.array([[pwm[b][i] for b in "ACGT"] for i in range(length)])
+    base = np.array([share[b] / sum(share.values()) for b in "ACGT"])
+    if (base <= 0).any():
+        return
+    with np.errstate(divide="ignore", invalid="ignore"):
+        odds = np.where(column > 0, np.log2(column / base), 0.0)
+    entropy = (column * odds).sum(axis=1)
+    harness.check(np.allclose(m.relative_entropy, entropy, atol=1e-6), "The relative entropy of a motif differs from the sum of p log2(p / background) in each column",
+                  check="relative entropy", expected=entropy.tolist(), got=np.asarray(m.relative_entropy).tolist(), why="Sequence logos are drawn from this value.")
+    harness.check(abs(pssm.mean(share) - entropy.sum()) < 1e-6 * length, "The mean score of a scoring matrix differs from its relative entropy", check="pssm mean",
+                  expected=float(entropy.sum()), got=pssm.mean(share), why=WHY)
+    spread = float(max((column * odds ** 2).sum(axis=1).sum() - (entropy ** 2).sum(), 0.0)) ** 0.5
+    harness.check(abs(pssm.std(share) - spread) < 1e-4 * length, "The standard deviation of the scores of a scoring matrix differs from its formula", check="pssm std",
+                  expected=spread, got=pssm.std(share), why=WHY)
+    if (column > 0).all() and np.ptp(odds, axis=1).max() > 0.1:
+        with harness.rejects() as r:
+            far, _ = pssm.dist_pearson(pssm)
+        harness.check(not r.ok or abs(far) < 1e-6, "A scoring matrix does not have distance 0 from itself", check="pearson distance to itself", expected=0.0, got=far if r.ok else None,
+                      why="Motifs from different sources are matched by this distance.")
+
+
 def use(m, fmt, opt, body):
     with harness.rejects() as r:
         counts = table(m)
@@ -52,11 +88,10 @@ def use(m, fmt, opt, body):
     flat = [x for row in counts.values() for x in row]
     sane = all(np.isfinite(x) and 0 <= x < 1e9 for x in flat) and all(sum(counts[b][i] for b in "ACGT") > 0 for i in range(length))
     harness.feature("motif", fmt, sane, min(length, 12) // 4)
-    for op in (lambda: str(m), lambda: m.anticonsensus, lambda: m.degenerate_consensus, lambda: m.format("transfac"),
-               lambda: m.format("clusterbuster"), lambda: m.relative_entropy, lambda: m[1:-1], lambda: m.mask, lambda: m.background,
+    for op in (lambda: str(m), lambda: m.degenerate_consensus, lambda: m.format("transfac"),
+               lambda: m.format("clusterbuster"), lambda: m.mask, lambda: m.background,
                lambda: motifs.write([m], "transfac"), lambda: m.pseudocounts, lambda: m.num_occurrences if hasattr(m, "num_occurrences") else None,
-               lambda: m.alignment, lambda: m.counts.calculate_consensus(identity=0.7), lambda: m.pssm.dist_pearson(m.pssm),
-               lambda: m.pssm.mean(), lambda: m.pssm.std(), lambda: m.pssm.gc_content,
+               lambda: m.alignment, lambda: m.counts.calculate_consensus(identity=0.7), lambda: m.pssm.gc_content,
                lambda: m.pssm.distribution(precision=100).threshold_fpr(0.05),
                lambda: m.pssm.distribution(precision=100).threshold_balanced(10)):
         with harness.rejects():
@@ -83,6 +118,7 @@ def use(m, fmt, opt, body):
     harness.check(all(abs(s - 1.0) < 1e-9 for s in sums), "A column of the position-weight matrix does not sum to 1",
                   check="pwm columns sum to 1", expected=1.0, got=sums, why=WHY)
     pssm = m.pssm
+    check_statistics(m, counts, pwm, pssm)
     best = pssm.max
     uniform = len({round(float(v), 9) for v in (m.background or {"A": 0.25}).values()}) == 1
     if np.isfinite(best) and uniform:

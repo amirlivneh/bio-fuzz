@@ -9,11 +9,15 @@ A damaged file may be refused; for a tree that is accepted:
 3. Rooting, ladderizing or writing the tree as Newick and reading it back keeps the number of
    tips; the total branch length is kept by ladderizing.
 4. The strict consensus of a tree with itself has the same tips.
+5. ``depths`` equals the distance from the root and the number of branches; collapsing the inner
+   nodes keeps the distance to every tip; ``root_at_midpoint`` puts the root halfway between the
+   two tips that are farthest apart.
 
-Pruning, collapsing, splitting, ASCII drawing, conversion to phyloXML and writing in every format
+Pruning, splitting, ASCII drawing, conversion to phyloXML and writing in every format
 also run on every accepted tree, for hangs and crashes of the interpreter.
 """
 
+import copy
 import io
 import os
 import tempfile
@@ -53,6 +57,54 @@ def parse(fmt, body, limit=3):
                 break
         return out
     return filefuzz.open_both(run, body)
+
+
+def check_depths(tree, tips):
+    """Distances from the root, on copies of the tree, against a walk over its nodes."""
+    def walk(node, far, steps, out):
+        out[node] = (far, steps)
+        for child in node.clades:
+            walk(child, far + (child.branch_length or 0), steps + 1, out)
+        return out
+
+    first = tree.root.branch_length or 0
+    want = walk(tree.root, 0.0, 0, {})
+    scale = 1e-9 * max(1.0, *(d for d, _ in want.values()), first)
+    got, steps = tree.depths(), tree.depths(unit_branch_lengths=True)
+    base = steps[tree.root]
+    harness.check(all(abs(got[c] - first - d) <= scale and steps[c] - base == k for c, (d, k) in want.items()), "depths() differs from the branch lengths or the "
+                  "number of branches between the root and a node", check="depths from the root", expected=[want[t] for t in tips[:6]],
+                  got=[(got[t], steps[t]) for t in tips[:6]], why=WHY)
+    if tree.is_terminal() or len(want) > 80 or any(c.branch_length is None for c in tree.find_clades() if c is not tree.root):
+        return
+    with harness.rejects() as r:
+        flat = copy.deepcopy(tree)
+        flat.collapse_all()
+    if r.ok:
+        have, there = walk(flat.root, 0.0, 0, {}), sorted(want[t][0] for t in tips)
+        found = sorted(have[t][0] for t in flat.get_terminals())
+        harness.check(len(have) == len(tips) + 1 and all(abs(a - b) <= scale for a, b in zip(found, there)), "collapse_all does not leave only the tips, each at its "
+                      "distance from the root", check="collapse_all keeps depths", expected=there[:6], got=found[:6], why=WHY)
+
+
+def check_midpoint(tree, tips):
+    """The root that root_at_midpoint chooses, on a copy of the tree, against the distances between all tips."""
+    if len(tips) > 25 or any(c.branch_length is None for c in tree.find_clades() if c is not tree.root) or tree.root.branch_length:
+        return
+    lines = {t: tree.get_path(t) for t in tips}
+
+    def apart(a, b):
+        shared = sum(1 for x, y in zip(lines[a], lines[b]) if x is y)
+        return sum(c.branch_length for c in lines[a][shared:] + lines[b][shared:])
+
+    widest = max(apart(a, b) for i, a in enumerate(tips) for b in tips[:i])
+    with harness.rejects() as r:
+        middle = copy.deepcopy(tree)
+        middle.root_at_midpoint()
+    if r.ok and widest > 0:
+        far = max(sum(c.branch_length or 0 for c in middle.get_path(t)) for t in middle.get_terminals())
+        harness.check(abs(far - widest / 2) <= 1e-9 * max(1.0, widest), "root_at_midpoint does not put the root halfway between the two tips that are farthest apart",
+                      check="midpoint root", expected=widest / 2, got=far, why=WHY)
 
 
 def use_tree(tree, fmt, opt):
@@ -103,7 +155,10 @@ def use_tree(tree, fmt, opt):
                        __import__("Bio.Align", fromlist=["MultipleSeqAlignment"]).MultipleSeqAlignment([]), 1, None))):
             with harness.rejects():
                 op()
-    for op in (lambda: tree.depths(), lambda: tree.depths(unit_branch_lengths=True), lambda: tree.is_bifurcating(),
+    if plain and n >= 2:
+        check_depths(tree, tips)
+        intact = copy.deepcopy(tree)
+    for op in (lambda: tree.is_bifurcating(),
                lambda: tree.is_monophyletic(tips[:2]), lambda: tree.is_preterminal(), lambda: str(tree), lambda: tree.format("newick"),
                lambda: tree.format("nexus"), lambda: tree.format("phyloxml"), lambda: tree.format("nexml"),
                lambda: Phylo.draw_ascii(tree, file=io.StringIO()), lambda: tree.as_phyloxml(), lambda: tree.get_path(tips[-1]),
@@ -114,6 +169,8 @@ def use_tree(tree, fmt, opt):
                lambda: tree.randomized(4), lambda: tree.from_clade(tree.root), lambda: tree.rooted, lambda: tree.clade[0]):
         with harness.rejects():
             op()
+    if plain and n >= 2:
+        check_midpoint(intact, intact.get_terminals())  # last, because it fails often
 
 
 def use_nexus(nex):

@@ -5,7 +5,9 @@ Each input is a file and one of the 49 formats ``SeqIO.parse`` reads (GenBank, E
 UniProt XML, ABI traces, SFF, PDB, mmCIF, ACE, PHD, PIR, SnapGene, 2bit, GFA ...). A damaged file
 may be refused; a file that is accepted must give records that work:
 
-1. A slice or a reverse complement of a record has the right length.
+1. A slice or a reverse complement of a record has the right length. Upper case, lower case,
+   letter counts and translation equal the same operation on the text, and a feature without
+   parts gives the letters between its two ends.
 2. A record written in another format and read back has the same letters.
 3. Reading the files leaves no state that changes how later files are read.
 
@@ -64,13 +66,26 @@ def use(rec, opt):
         harness.check(len(part) == n - n // 4 - n // 4, "Slicing a record gives the wrong length", check="record slice length",
                       expected=n - n // 4 - n // 4, got=len(part), priority=harness.MID)
     with harness.rejects():
-        rec.upper(), rec.lower(), rec.count("A")
+        big, small, count = rec.upper(), rec.lower(), rec.count("A")
+        if seq is not None and seq.isascii():
+            harness.check(letters(big) == seq.upper() and letters(small) == seq.lower() and count == seq.count("A"),
+                          "upper, lower or count of a record differ from the same operation on its letters", check="record case and count",
+                          expected=(seq.upper()[:60], seq.count("A")), got=(letters(big)[:60], letters(small)[:60], count), priority=harness.MID)
+            harness.check((big.id, len(big.features), big.letter_annotations) == (rec.id, len(rec.features), rec.letter_annotations),
+                          "upper changes the annotation of a record", check="record case keeps annotation", expected=(rec.id, len(rec.features)),
+                          got=(big.id, len(big.features)), priority=harness.MID)
     for f in rec.features[:8]:
         with harness.rejects():
             str(f.location), f.location.start, f.location.end, len(f)
             if seq is not None:
-                f.extract(rec.seq)
-                f.extract(rec)
+                piece = str(f.extract(rec.seq))
+                harness.check(letters(f.extract(rec)) == piece, "A feature gives other letters from a record than from the sequence of the record",
+                              check="feature extract from record", expected=piece[:80], got=str(letters(f.extract(rec)))[:80], why=WHY)
+                here = len(f.location.parts) == 1 and f.location.ref is None and 0 <= f.location.start <= f.location.end <= n
+                if here and f.location.strand != -1:
+                    want = seq[int(f.location.start):int(f.location.end)]
+                    harness.check(piece == want, "A feature does not give the letters between its start and its end", check="feature extract",
+                                  expected=want[:80], got=piece[:80], why=WHY)
     if opt & 1 and seq is not None:
         with harness.rejects():
             rc = rec.reverse_complement()
@@ -78,7 +93,10 @@ def use(rec, opt):
                           expected=n, got=len(rc))
     if opt & 2 and seq is not None:
         with harness.rejects():
-            rec.translate()
+            protein = letters(rec.translate())
+            want = str(rec.seq.translate())
+            harness.check(protein == want, "Translating a record gives another protein than translating its sequence", check="record translate",
+                          expected=want[:80], got=str(protein)[:80], why=WHY)
     with harness.rejects():
         str(rec), repr(rec)
         for key in ("dbxrefs", "annotations", "letter_annotations"):

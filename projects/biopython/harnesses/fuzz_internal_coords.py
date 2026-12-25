@@ -399,9 +399,32 @@ def mode_vectors(p):
         check(np.allclose((a ** b).get_array(), np.cross(pts[0], pts[1])), "Vector ** Vector is not the cross product", "vectors: cross product")
         check(abs(a.norm() - np.linalg.norm(pts[0])) < 1e-9 and abs(a.normsq() - np.dot(pts[0], pts[0])) < 1e-9, "Vector.norm is not the length", "vectors: norm")
         with harness.rejects():
-            a.angle(b), a.normalized(), (a / 2.0), a.copy(), repr(a), -a, a[0], a.left_multiply(np.eye(3)), a.right_multiply(np.eye(3))
-            vectors.vector_to_axis(a, b), vectors.multi_rot_Z(np.array([0.1, 0.2])), vectors.multi_rot_Y(np.array([0.1, 0.2]))
-            vectors.multi_coord_space(np.array([np.array([[*pts[0], 1.0], [*pts[1], 1.0], [*pts[2], 1.0]])]), 1, True)
+            repr(a)
+        check(np.allclose((-a).get_array(), -pts[0]) and np.allclose((a / 2.0).get_array(), pts[0] / 2) and np.allclose(a.copy().get_array(), pts[0]) and a[0] == pts[0][0],
+              "Negating, dividing, copying or indexing a Vector gives other coordinates", "vectors: small operations")
+        matrix = np.array([pts[1], pts[2], pts[3]])
+        check(np.allclose(a.left_multiply(matrix).get_array(), matrix @ pts[0]) and np.allclose(a.right_multiply(matrix).get_array(), pts[0] @ matrix),
+              "left_multiply or right_multiply is not the product of the Vector with the matrix", "vectors: matrix products", (matrix @ pts[0]).tolist(),
+              a.left_multiply(matrix).get_array().tolist())
+        if min(np.linalg.norm(pts[0]), np.linalg.norm(pts[1])) > 1e-2:
+            check(np.allclose(a.normalized().get_array(), unit(pts[0])), "normalized() is not the Vector divided by its length", "vectors: normalized",
+                  unit(pts[0]).tolist(), a.normalized().get_array().tolist())
+            want = pts[1] - unit(pts[0]) * np.dot(unit(pts[0]), pts[1])
+            got = vectors.vector_to_axis(a, b).get_array()
+            check(np.allclose(got, want, atol=1e-5), "vector_to_axis is not the part of the point's Vector at a right angle to the line", "vectors: vector_to_axis",
+                  want.tolist(), got.tolist())
+        turns = np.array([0.1, -2.0])
+        for name, axis in (("multi_rot_Z", "z"), ("multi_rot_Y", "y")):
+            got = getattr(vectors, name)(turns)
+            check(all(np.allclose(got[i], vectors.homog_rot_mtx(t, axis)) for i, t in enumerate(turns)), f"{name} gives other matrices than homog_rot_mtx",
+                  f"vectors: {name}", vectors.homog_rot_mtx(turns[0], axis).tolist(), got[0].tolist())
+        if distinct and np.linalg.norm(np.cross(pts[0] - pts[1], pts[2] - pts[1])) > 1e-2:
+            sets = np.array([[[*pts[i], 1.0] for i in order] for order in ((0, 1, 2), (2, 1, 0))])
+            forward, back = vectors.multi_coord_space(sets, 2, True)
+            for k in range(2):
+                want = vectors.coord_space(*sets[k], True)
+                check(np.allclose(forward[k], want[0], atol=1e-6) and np.allclose(back[k], want[1], atol=1e-6), "multi_coord_space gives other matrices than coord_space "
+                      "for the same three atoms", "vectors: multi_coord_space", np.asarray(want[0]).tolist(), forward[k].tolist())
 
 
 def _parsed_peptide(seq):

@@ -4,27 +4,56 @@
 Each input is a small data matrix with optional missing values and weights, and the settings of
 one routine. Checks:
 
-1. ``distancematrix``: Euclidean and city-block distances equal the weighted mean of squared or
-   absolute differences over the values both rows have.
+1. ``distancematrix``: all eight distances equal their formulas over the values both rows have
+   (rank correlations vs SciPy).
 2. ``pca``: mean + coordinates x components gives the data back.
-3. ``kcluster``: every cluster id is in range and ``clustercentroids`` equals the mean (or median)
-   of the members of each cluster.
+3. ``kcluster``: every cluster id is in range, ``clustercentroids`` equals the mean (or median)
+   of the members of each cluster, and the error is the sum of the distances to the centroids.
+   ``clusterdistance`` equals its definition from the distances between items or centroids.
 4. ``treecluster``: a tree of n items has n - 1 nodes, cutting it into k gives k clusters, and the
-   node distances of single, complete and average linkage never decrease.
-5. ``kmedoids``: every item is assigned to a medoid, and each medoid is assigned to itself.
+   node distances of single, complete and average linkage never decrease and equal SciPy's.
+   ``scale`` divides them by the largest, and ``sort`` returns every item once.
+5. ``kmedoids``: every item is assigned to a medoid, each medoid is assigned to itself, and the
+   error is the sum of the distances to the medoids.
 
-``somcluster`` and ``clusterdistance`` run with every distance function, for crashes.
+``somcluster`` runs with every distance function, for crashes.
 """
 
 from biofuzz import harness
 
 with harness.instrumented_imports("Bio"):
     import numpy as np
+    import scipy.cluster.hierarchy
+    import scipy.stats
 
     from Bio import Cluster
 
 DISTS = "ebcauxsk"
 WHY = "Clusters of genes or samples are read as biology; a wrong distance or centroid changes which items group together."
+
+
+def distance(x, y, weight, dist):
+    """The distance between two rows without missing values, or None where a correlation is not defined or the weights of ranks matter."""
+    total = weight.sum()
+    if dist == "e":
+        return float((weight * (x - y) ** 2).sum() / total)
+    if dist == "b":
+        return float((weight * np.abs(x - y)).sum() / total)
+    if dist in "sk":
+        if len(x) < 2 or len(set(x)) < 2 or len(set(y)) < 2 or (weight != 1).any():
+            return None
+        return 1.0 - float((scipy.stats.spearmanr if dist == "s" else scipy.stats.kendalltau)(x, y)[0])
+    if dist in "ca":
+        x, y = x - (weight * x).sum() / total, y - (weight * y).sum() / total
+    size = float((weight * x * x).sum()), float((weight * y * y).sum())
+    if min(size) < 1e-3:
+        return None
+    r = float((weight * x * y).sum()) / (size[0] * size[1]) ** 0.5
+    return 1.0 - (abs(r) if dist in "ax" else r)
+
+
+def close(a, b):
+    return abs(a - b) <= 1e-7 * max(1.0, abs(a), abs(b))
 
 
 def test_one_input(data: bytes) -> None:
@@ -63,6 +92,13 @@ def test_one_input(data: bytes) -> None:
                     harness.check(abs(got[i][j] - want) <= 1e-9 * max(1.0, abs(want)), f"distancematrix(dist={dist!r}) differs from the weighted "
                                   f"mean of {'squared' if dist == 'e' else 'absolute'} differences", check=f"distance {dist}", expected=want,
                                   got=float(got[i][j]), why=WHY)
+        else:
+            for i in range(rows):
+                for j in range(i):
+                    both = (mask[i] * mask[j]).astype(bool)
+                    want = distance(values[i, both], values[j, both], weight[both], dist) if both.any() else None
+                    harness.check(want is None or close(got[i][j], want), f"distancematrix(dist={dist!r}) differs from the formula of this distance",
+                                  check=f"distance {dist}", expected=want, got=float(got[i][j]), why=WHY)
         return
     if routine == "pca":
         harness.code("mean, coordinates, components, eigenvalues = Cluster.pca(data)", "print(mean + coordinates @ components - data)")
@@ -80,7 +116,9 @@ def test_one_input(data: bytes) -> None:
         method = harness.setting("method", p.pick("am"), "a")
         harness.code(f"print(Cluster.kcluster(data, nclusters={k}, mask=mask, weight=weight, transpose={transpose}, npass=2, method={method!r}, dist={dist!r}))")
         w = weight if not transpose else np.ones(rows)
-        ids, error, nfound = Cluster.kcluster(values, nclusters=k, mask=mask, weight=w, transpose=transpose, npass=p.int(1, 3), method=method, dist=dist)
+        table = values.T if transpose else values
+        npass = p.int(1, 3)
+        ids, error, nfound = Cluster.kcluster(values, nclusters=k, mask=mask, weight=w, transpose=transpose, npass=npass, method=method, dist=dist)
         harness.check(len(ids) == n and all(0 <= int(c) < k for c in ids) and nfound >= 1, "kcluster returns a cluster id outside 0..k-1",
                       check="kcluster ids in range", expected=k, got=list(map(int, ids)), why=WHY)
         cdata, cmask = Cluster.clustercentroids(values, mask=mask, clusterid=ids, method=method, transpose=transpose)
@@ -91,7 +129,39 @@ def test_one_input(data: bytes) -> None:
                 harness.check(np.allclose(cdata[c], want, atol=1e-9 * (1 + float(np.abs(values).max()))),
                               f"clustercentroids differs from the {'mean' if method == 'a' else 'median'} of the cluster's members",
                               check=f"centroid {method}", expected=want, got=cdata[c], why=WHY)
-        Cluster.clusterdistance(values, mask=mask, weight=w, index1=[0], index2=[n - 1], method=p.pick("amsxv"), dist=dist, transpose=transpose)
+        how = p.pick("amsxv")
+        got = Cluster.clusterdistance(values, mask=mask, weight=w, index1=[0], index2=[n - 1], method=how, dist=dist, transpose=transpose)
+        if use_mask:
+            return
+        want = distance(table[0], table[n - 1], w, dist)
+        harness.check(want is None or close(got, want), "clusterdistance of two clusters of one item each is not the distance of the items",
+                      check="clusterdistance of single items", expected=want, got=got, why=WHY)
+        first = [i for i in range(n) if p.bool()] or [0]  # below: tail draws
+        second = [i for i in range(n) if i not in first] or [n - 1]
+        harness.code(f"print(Cluster.clusterdistance(data, mask=mask, weight={'weight' if not transpose else f'np.ones({rows})'}, index1={first}, index2={second}, "
+                     f"method={how!r}, dist={dist!r}, transpose={transpose}))")
+        got = Cluster.clusterdistance(values, mask=mask, weight=w, index1=first, index2=second, method=how, dist=dist, transpose=transpose)
+        if how in "am":
+            middle = np.mean if how == "a" else np.median
+            want = distance(middle(table[first], axis=0), middle(table[second], axis=0), w, dist)
+        else:
+            pairs = [distance(table[i], table[j], w, dist) for i in first for j in second]
+            want = None if None in pairs else {"s": min, "x": max, "v": np.mean}[how](pairs)
+        harness.check(want is None or close(got, want), "clusterdistance differs from its definition", check=f"clusterdistance {how}", expected=want, got=got, why=WHY)
+        centers = cdata.T if transpose else cdata
+        parts = [distance(table[i], centers[int(c)], w, dist) for i, c in enumerate(ids)]
+        if None not in parts:
+            harness.code(f"ids, error, nfound = Cluster.kcluster(data, nclusters={k}, mask=mask, weight={'weight' if not transpose else f'np.ones({rows})'}, "
+                         f"transpose={transpose}, npass={npass}, method={method!r}, dist={dist!r})",
+                         f"centers, _ = Cluster.clustercentroids(data, mask=mask, clusterid=ids, method={method!r}, transpose={transpose})", "print(ids, error, centers)")
+            harness.check(error < 1e300, "kcluster returns the largest floating-point number as the error of its solution", check="kcluster error is set",
+                          expected=sum(parts), got=error, priority=harness.MID, why="The error is compared between runs to choose the number of clusters.")
+            # The mean gives the smallest sum of squared distances and the median the smallest sum of absolute ones, so
+            # the last centers can only be better than those the error was computed with. Other pairs have no such rule.
+            best = (method, dist) in (("a", "e"), ("m", "b")) and bool(np.all(mask))
+            harness.check(not best or error >= sum(parts) - 1e-6 * max(1.0, sum(parts)), "The error that kcluster returns is smaller than the sum of the distances of the "
+                          "items to the centers of their clusters", check=f"kcluster error {method}", expected=sum(parts), got=error, priority=harness.MID,
+                          why="The error is compared between runs to choose the number of clusters.")
         return
     if routine == "treecluster":
         method = harness.setting("linkage", p.pick("smac"), "m")
@@ -107,7 +177,22 @@ def test_one_input(data: bytes) -> None:
         ids = tree.cut(k)
         harness.check(len(set(map(int, ids))) == k, "Cutting a tree into k clusters gives a different number of clusters", check="tree cut",
                       expected=k, got=sorted(set(map(int, ids))), why=WHY)
-        tree.scale(), tree.sort(), str(tree), tree[0].left, tree[:1]
+        pairs = Cluster.distancematrix(values, mask=mask, weight=w, transpose=transpose, dist=dist)
+        flat = np.array([pairs[j][i] for i in range(n) for j in range(i + 1, n)])
+        ordered = np.sort(flat)
+        apart = len(flat) < 2 or bool((np.diff(ordered) > 1e-6 * max(1.0, abs(ordered[-1]))).all())  # ties can be joined in any order
+        if method in "sma" and apart and np.isfinite(flat).all():
+            linkage = scipy.cluster.hierarchy.linkage(flat, {"s": "single", "m": "complete", "a": "average"}[method])
+            harness.check(all(close(a, b) for a, b in zip(sorted(dists), sorted(linkage[:, 2]))), f"The node distances of {method!r} linkage differ from SciPy's",
+                          check=f"linkage {method} equals SciPy", expected=sorted(linkage[:, 2]), got=sorted(dists), why=WHY)
+        order = tree.sort()
+        harness.check(sorted(map(int, order)) == list(range(n)), "Tree.sort does not return every item once", check="tree order", expected=n, got=list(map(int, order)), why=WHY)
+        top = max(dists)
+        tree.scale()
+        got = sorted(tree[i].distance for i in range(len(tree)))
+        harness.check(top <= 0 or all(close(a, d / top) for a, d in zip(got, sorted(dists))), "Tree.scale does not divide the node distances by the largest one",
+                      check="tree scale", expected=[d / top for d in sorted(dists)] if top > 0 else dists, got=got, why=WHY)
+        str(tree)
         return
     matrix = Cluster.distancematrix(values, mask=mask, dist=dist, transpose=transpose)
     if routine == "kmedoids":
@@ -118,6 +203,9 @@ def test_one_input(data: bytes) -> None:
         harness.check(all(0 <= m < n for m in medoids) and all(int(ids[m]) == m for m in medoids) and len(medoids) <= k,
                       "kmedoids assigns an item to something that is not a medoid of its own cluster", check="medoids are their own cluster",
                       got=list(map(int, ids)), why=WHY)
+        want = sum(float(matrix[max(i, int(m))][min(i, int(m))]) for i, m in enumerate(ids) if i != int(m))
+        harness.check(close(error, want), "The error that kmedoids returns is not the sum of the distances of the items to their medoids", check="kmedoids error",
+                      expected=want, got=error, why=WHY)
         return
     nx, ny = p.int(1, 3), p.int(1, 3)
     ids, cells = Cluster.somcluster(values, mask=mask, transpose=transpose, nxgrid=nx, nygrid=ny, inittau=0.02, niter=p.int(1, 5), dist=dist)

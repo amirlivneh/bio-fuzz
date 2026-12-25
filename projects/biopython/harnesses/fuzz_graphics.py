@@ -401,8 +401,13 @@ def mode_kgml(p):
             check(xmin <= min(xs) and max(xs) <= xmax and ymin <= min(ys) and max(ys) <= ymax, "The bounds of a pathway do not contain one of its shapes",
                   "kgml: bounds contain the shapes", (shape, value), pathway.bounds, priority=harness.HIGH)
     with harness.rejects():
-        str(pathway), [str(e) for e in pathway.entries.values()], pathway.genes, pathway.compounds, pathway.maps, pathway.orthologs, pathway.reaction_entries
+        str(pathway), [str(e) for e in pathway.entries.values()]
         [(r.reactant_ids, r.entry, str(r)) for r in pathway.reactions], [str(r) for r in pathway.relations]
+    for name, kind in (("genes", "gene"), ("compounds", "compound"), ("maps", "map"), ("orthologs", "ortholog")):
+        want, got = [e[0] for e in entries if e[1] == kind], sorted(e.id for e in getattr(pathway, name))
+        check(got == want, f"Pathway.{name} does not list the entries of type {kind}", "kgml: entries by type", want, got, priority=harness.HIGH)
+    want, got = sorted({r[0] for r in reactions}), sorted(e.id for e in pathway.reaction_entries)
+    check(got == want, "Pathway.reaction_entries does not list the entries with a reaction", "kgml: reaction entries", want, got, priority=harness.HIGH)
     options = {"label_compounds": p.bool(), "label_orthologs": p.bool(), "label_reaction_entries": p.bool(), "label_maps": p.bool(), "show_maps": p.bool(),
                "draw_relations": p.bool(), "show_orthologs": p.bool(), "show_compounds": p.bool(), "show_genes": p.bool(), "show_reaction_entries": p.bool(),
                "fontsize": p.pick([6, 12]), "margins": p.pick([(0.02, 0.02), (0.0, 0.3)])}

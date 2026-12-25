@@ -46,3 +46,6 @@ targets:
   distributed: {timeout: 180, workers: 2, rss_limit_mb: 6144}
   widgets: {timeout: 60}  # drawing the structure and track figures
 known_issues: []
+# Bugs that were known when their test was written: the issue says so (docs/adding-a-project.md).
+known_when_written:
+  - {match: "^wrong result: helpers: track color bar$", how: read, targets: [widgets]}

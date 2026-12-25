@@ -10,9 +10,11 @@ A damaged file may be refused; for a structure that is accepted:
 3. Every pair of atoms ``NeighborSearch`` reports is within the radius, and it reports every pair
    a direct distance computation finds.
 4. The centre of mass of the structure is inside the bounding box of its atoms.
+5. Peptide sequences, backbone angles (phi, psi, tau, theta), the number of CA atoms near a residue
+   and its split into half spheres equal a direct computation from the atoms.
 
-Polypeptide building, torsion angles, internal coordinates and back, solvent accessibility,
-half-sphere exposure, mmCIF writing and header parsing also run on every accepted structure, for
+Polypeptide building, internal coordinates and back, solvent accessibility,
+mmCIF writing and header parsing also run on every accepted structure, for
 hangs and crashes of the interpreter.
 """
 
@@ -38,6 +40,7 @@ with harness.instrumented_imports("Bio"):
     from Bio.PDB.cealign import CEAligner
     from Bio.PDB.parse_pdb_header import parse_pdb_header
     from Bio.PDB.qcprot import QCPSuperimposer
+    from Bio.Data import IUPACData
     from Bio.SVDSuperimposer import SVDSuperimposer
 
 FORMATS = ["pdb", "mmcif", "fast-mmcif", "pqr", "pdbml", "pic", "mmcif-dict", "pdb-header", "dssp", "naccess-rsa", "naccess-asa"]
@@ -79,6 +82,75 @@ def atom_table(structure):
     return [(a.get_full_id()[1:], tuple(round(float(x), 3) for x in a.coord)) for a in structure.get_atoms()]
 
 
+def dihedral(a, b, c, d):
+    """The torsion angle of four points in radians, or None where three of them are nearly on one line."""
+    u, v, w = b - a, c - b, d - c
+    x, y = np.cross(u, v), np.cross(v, w)
+    if min(np.linalg.norm(x), np.linalg.norm(y)) < 0.1 or min(map(np.linalg.norm, (u, v, w))) < 0.1:
+        return None
+    return float(np.arctan2(np.dot(np.cross(x, y), v / np.linalg.norm(v)), np.dot(x, y)))
+
+
+def check_peptides(structure, plain):
+    """Sequence and backbone angles of the peptides that Biopython finds, against the atoms."""
+    def place(residue, name):
+        return residue[name].coord.astype(np.float64)
+
+    def same(got, want):
+        return want is None or got is not None and abs((got - want + np.pi) % (2 * np.pi) - np.pi) < 2e-2
+
+    for pp in PPBuilder().build_peptides(structure):
+        sequence, angles, tau = str(pp.get_sequence()), pp.get_phi_psi_list(), pp.get_tau_list()
+        if not plain:
+            continue
+        want = "".join(IUPACData.protein_letters_3to1.get(r.get_resname().capitalize(), "?") for r in pp)
+        harness.check(len(sequence) == len(pp) and all(a == b or b == "?" for a, b in zip(sequence, want)), "The sequence of a peptide differs from its residues",
+                      check="peptide sequence", expected=want, got=sequence, why=WHY)
+        if not all(r.has_id(name) for r in pp for name in ("N", "CA", "C")):
+            continue
+        for i, (phi, psi) in enumerate(angles):
+            back = dihedral(place(pp[i - 1], "C"), *(place(pp[i], x) for x in ("N", "CA", "C"))) if i else None
+            ahead = dihedral(*(place(pp[i], x) for x in ("N", "CA", "C")), place(pp[i + 1], "N")) if i + 1 < len(pp) else None
+            harness.check(same(phi, back) and same(psi, ahead), "get_phi_psi_list gives other backbone angles than the coordinates of the atoms",
+                          check="phi and psi from the atoms", expected=(back, ahead), got=(phi, psi), why="Ramachandran plots are drawn from these angles.")
+        want = [dihedral(*(place(pp[i + k], "CA") for k in range(4))) for i in range(len(pp) - 3)]
+        harness.check(len(tau) == len(want) and all(map(same, tau, want)), "get_tau_list gives other angles than the CA atoms", check="tau from the atoms",
+                      expected=want, got=tau, why=WHY)
+    for pp in CaPPBuilder().build_peptides(structure):
+        theta = pp.get_theta_list()
+        if plain:
+            points = [a.coord.astype(np.float64) for a in pp.get_ca_list()]
+            for i, got in enumerate(theta):
+                u, v = points[i] - points[i + 1], points[i + 2] - points[i + 1]
+                size = np.linalg.norm(u) * np.linalg.norm(v)
+                if size > 0.1:
+                    want = float(np.dot(u, v) / size)
+                    harness.check(abs(np.cos(got) - want) < 1e-3, "get_theta_list gives other angles than the CA atoms", check="theta from the atoms",
+                                  expected=float(np.arccos(np.clip(want, -1, 1))), got=got, why=WHY)
+
+
+def check_exposure(structure, plain):
+    """Residue exposure: the number of CA atoms within 12 angstroms, and its split into two half spheres."""
+    near, half_ca, half_cb = ExposureCN(structure[0]), HSExposureCA(structure[0]), HSExposureCB(structure[0])
+    if not plain:
+        return
+    chosen = [r for pp in CaPPBuilder().build_peptides(structure[0]) for r in pp if r.has_id("CA")]
+    points = np.array([r["CA"].coord for r in chosen], dtype=np.float64).reshape(-1, 3)
+    apart = np.linalg.norm(points[:, None] - points[None], axis=-1)
+    np.fill_diagonal(apart, np.inf)
+    for i, residue in enumerate(chosen):
+        if (abs(apart[i] - 12.0) < 1e-3).any():
+            continue  # rounding decides
+        key, want = (residue.get_parent().id, residue.id), int((apart[i] < 12.0).sum())
+        if key in near:
+            harness.check(near[key] == want, "ExposureCN is not the number of CA atoms within 12 angstroms of the residue's CA atom", check="coordination number",
+                          expected=want, got=near[key], why="Buried and exposed residues are told apart by this number.")
+        for kind, half in (("HSExposureCA", half_ca), ("HSExposureCB", half_cb)):
+            if key in half:
+                harness.check(half[key][0] + half[key][1] == want, f"The two half spheres of {kind} do not hold all CA atoms within 12 angstroms",
+                              check=f"half spheres of {kind}", expected=want, got=half[key][:2], why="Buried and exposed residues are told apart by this number.")
+
+
 def use(structure, fmt, opt, body):
     atoms = list(structure.get_atoms())
     n = len(atoms)
@@ -92,13 +164,12 @@ def use(structure, fmt, opt, body):
              and not any(r.is_disordered() for r in structure.get_residues()) and len({a.get_full_id() for a in atoms}) == n)
     for op in (lambda: structure.header, lambda: Selection.unfold_entities(structure, "R"), lambda: structure.copy(),
                lambda: [r.get_resname() for r in structure.get_residues()], lambda: [c.id for c in structure.get_chains()],
-               lambda: PPBuilder().build_peptides(structure), lambda: [pp.get_sequence() for pp in CaPPBuilder().build_peptides(structure)],
-               lambda: [pp.get_phi_psi_list() for pp in PPBuilder().build_peptides(structure)],
-               lambda: [pp.get_tau_list() for pp in PPBuilder().build_peptides(structure)],
-               lambda: [pp.get_theta_list() for pp in CaPPBuilder().build_peptides(structure)],
-               lambda: ExposureCN(structure[0]), lambda: HSExposureCA(structure[0]), lambda: HSExposureCB(structure[0]),
                lambda: [a.get_bfactor() + a.get_occupancy() for a in atoms], lambda: repr(structure),
                lambda: [a.element + str(a.mass) + str(a.get_fullname()) for a in atoms]):
+        with harness.rejects():
+            op()
+
+    for op in (lambda: check_peptides(structure, plain), lambda: check_exposure(structure, plain)):
         with harness.rejects():
             op()
 

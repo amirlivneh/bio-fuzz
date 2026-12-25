@@ -8,7 +8,8 @@ Affymetrix CEL, phenotype microarrays, GenePop, ACE and PHD assemblies, UniProt 
 lists, Cluster data files and BGZF blocks. A damaged file may be refused; for an accepted file:
 
 1. A phenotype-microarray plate written as JSON and read back has the same wells and signals.
-2. A GenePop record written out and read back has the same populations and loci.
+2. A GenePop record written out and read back has the same populations and loci. Splitting it by
+   population or by locus gives every individual its own alleles, and removing one leaves the rest.
 3. BGZF data that Biopython compressed decompresses to the same bytes.
 
 Every record is also printed and walked, for hangs and crashes of the interpreter.
@@ -189,10 +190,18 @@ def use(name, rec, opt, body):
     if name.startswith("phenotype") and hasattr(rec, "id"):
         wells = {w.id: sorted(w._signals.items()) for w in rec}
         for op in (lambda: rec.subtract_control(), lambda: rec.get_row("A"), lambda: rec.get_column("01"), lambda: rec[0], lambda: rec + rec,
-                   lambda: rec - rec, lambda: [w.average() + w.max() + w.min() for w in rec], lambda: [w[1.5] for w in rec],
+                   lambda: rec - rec, lambda: [w[1.5] for w in rec],
                    lambda: [w.fit() for w in list(rec)[:2]]):
             with harness.rejects():
                 op()
+        for w in rec:
+            signals = list(w._signals.values())
+            if signals and all(isinstance(v, (int, float)) and abs(v) < 1e100 for v in signals):
+                want = (min(signals), max(signals), sum(signals) / len(signals))
+                w.fit(None)  # sets the three values without fitting a curve
+                got = (w.min, w.max, float(w.average_height))
+                harness.check(all(abs(a - b) <= 1e-9 * max(1.0, abs(b)) for a, b in zip(got, want)), "The min, max or average_height of a well differ from its signals",
+                              check="well statistics", expected=want, got=got, why="Phenotypes are called from these values.")
         handle = io.StringIO()
         with harness.rejects() as w:
             phenotype.write([rec], handle, "pm-json")
@@ -223,10 +232,28 @@ def use(name, rec, opt, body):
                               check="GenePop readers agree on alleles", expected=a[:1], got=b[:1],
                               why="The step-by-step reader is the one for large files, so large studies get other allele counts than small ones.")
     if name == "genepop" and hasattr(rec, "populations"):
-        for op in (lambda: rec.split_in_pops(["a"] * len(rec.populations)), lambda: rec.split_in_loci(),
-                   lambda: rec.remove_population(0), lambda: rec.remove_locus_by_position(0)):
-            with harness.rejects():
-                op()
+        why = "Studies are split by population and by locus before the statistics are computed."
+        pops, loci = [[(name, list(alleles)) for name, alleles in pop] for pop in rec.populations], list(rec.loci_list)
+        whole = all(len(alleles) == len(loci) for pop in pops for _, alleles in pop) and len(set(loci)) == len(loci)
+        with harness.rejects() as r:
+            by_pop = rec.split_in_pops([str(i) for i in range(len(pops))])
+        if r.ok:
+            got = [by_pop[str(i)].populations for i in range(len(pops))]
+            harness.check(got == [[pop] for pop in pops], "split_in_pops does not give each population its own individuals", check="GenePop split by population",
+                          expected=pops[:2], got=got[:2], why=why)
+        with harness.rejects() as r:
+            by_locus = rec.split_in_loci(rec)
+        if r.ok and whole:
+            got = [by_locus[locus].populations for locus in loci]
+            want = [[[(name, [alleles[i]]) for name, alleles in pop] for pop in pops] for i in range(len(loci))]
+            harness.check(got == want, "split_in_loci does not give each locus its own alleles", check="GenePop split by locus", expected=want[:1], got=got[:1], why=why)
+        with harness.rejects() as r:
+            rec.remove_population(0)
+            rec.remove_locus_by_position(0)
+        if r.ok and whole:
+            want = [[(name, alleles[1:]) for name, alleles in pop] for pop in pops[1:]]
+            harness.check((rec.loci_list, rec.populations) == (loci[1:], want), "Removing the first population and locus changes the rest of a GenePop record",
+                          check="GenePop removal", expected=(loci[1:], want[:1]), got=(rec.loci_list, rec.populations[:1]), why=why)
         with harness.rejects() as w:
             text = str(rec)
         clean = all(isinstance(x, str) and x.isalnum() for x in rec.loci_list) and all(
