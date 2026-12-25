@@ -22,14 +22,20 @@ Each input draws count data with a batch column, the settings preset, and one of
    up to 1, and a cell that carries one clear hashtag is assigned to it.
 6. ``sc.pp.normalize_shifted_clr`` (``alpha``) vs ``log1p(4 * alpha * x)`` minus its row mean;
    dense equals sparse.
+7. The ``sc.external`` wrappers for scanorama, MAGIC, TriMap, PHATE and PhenoGraph, with small stand-ins
+   for those packages (none is installed, and no input needs one): each wrapper hands the documented
+   data and settings to the package, and stores the result at the documented place, in place or as a copy.
 """
 
+import sys
+import types
 import warnings
 
 import anndata as ad
 import numpy as np
 import pandas as pd
 import scipy.sparse as sp
+from packaging.version import Version
 from scipy.spatial.distance import cdist
 
 from biofuzz import harness
@@ -37,6 +43,9 @@ from biofuzz import harness
 harness.no_jit_when_fuzzing("scanpy")
 with harness.instrumented_imports("scanpy"):
     import scanpy as sc
+    import scanpy.external as sce
+    import scanpy.external.pp._magic as magic_wrapper
+    import scanpy.external.tl._phenograph as phenograph_wrapper
 
 import scgen  # noqa: E402
 
@@ -422,7 +431,206 @@ def shifted_clr(p, adata):
                       expected=out, got=got)
 
 
-FUNCTIONS = [combat, harmony, bbknn, doublets, hashsolo, shifted_clr]
+CALLS = []
+
+
+def install_stand_ins():
+    """Put small stand-ins for the packages behind ``sc.external`` in ``sys.modules``. Each records its settings and returns a known function of its input."""
+    dense = lambda x: np.asarray(x.todense() if sp.issparse(x) else x, dtype=float)  # noqa: E731
+
+    def assemble(datasets, **kw):
+        CALLS.append(("scanorama", kw))
+        return [np.asarray(d, dtype=float) + 100.0 * (i + 1) for i, d in enumerate(datasets)]
+
+    class MAGIC:
+        def __init__(self, **kw):
+            CALLS.append(("magic", kw))
+
+        def fit_transform(self, adata, genes=None):
+            if genes == "pca_only":
+                return ad.AnnData(dense(adata.X)[:, :2] * 3.0, obs=adata.obs.copy())
+            out = adata.copy()
+            out.X = dense(adata.X) * 2.0
+            return out if genes in (None, "all_genes") else out[:, list(genes)].copy()
+
+    class TRIMAP:
+        def __init__(self, **kw):
+            CALLS.append(("trimap", kw))
+            self.n = kw["n_dims"]
+
+        def fit_transform(self, x):
+            return np.resize(np.asarray(x, dtype=float), (x.shape[0], self.n)) + 1.0
+
+    class PHATE:
+        def __init__(self, **kw):
+            CALLS.append(("phate", kw))
+            self.n = kw["n_components"]
+
+        def fit_transform(self, adata):
+            return dense(adata.X).sum(axis=1, keepdims=True).repeat(self.n, axis=1)
+
+    def cluster(data, **kw):
+        CALLS.append(("phenograph", kw))
+        n = np.asarray(data).shape[0]
+        return np.arange(n) % 3, sp.coo_matrix(np.eye(n)), 0.25
+
+    for name, members in (("scanorama", {"assemble": assemble}), ("magic", {"MAGIC": MAGIC}), ("trimap", {"TRIMAP": TRIMAP}), ("phate", {"PHATE": PHATE}),
+                          ("phenograph", {"cluster": cluster})):
+        module = types.ModuleType(name)
+        module.__dict__.update(members)
+        sys.modules[name] = module
+    # The wrappers ask the package metadata for the installed version; the stand-ins have none.
+    magic_wrapper.pkg_version = phenograph_wrapper.pkg_version = lambda name: Version("99.0")
+
+
+install_stand_ins()
+
+
+def wrappers(p, adata):
+    n, m = adata.shape
+    rng = np.random.default_rng(p.int(0, 999))
+    pca_key = "X_pca" if v1() else "pca"
+    pca = np.round(rng.normal(size=(n, 4)), 3)
+    which = p.pick(["scanorama", "magic", "trimap", "phate", "phenograph"])
+    harness.feature("wrapper", which)
+    why = "A wrapper that stores a result at the wrong cells or under another key gives later steps wrong data without an error."
+    X0 = scgen.dense(adata.X).astype(float)
+    CALLS.clear()
+    if which == "scanorama":
+        basis, adjusted = p.pick([("X_pca", "X_scanorama"), ("emb", "fixed")])
+        adata.obsm[basis] = pca
+        order = p.pick(["sorted", "as drawn"])
+        if order == "sorted":
+            adata = adata[np.argsort(adata.obs["group"].astype(str).to_numpy(), kind="stable")].copy()
+        labels = adata.obs["group"].astype(str).tolist()
+        runs = [labels[0]] + [b for a, b in zip(labels, labels[1:]) if a != b]
+        contiguous = len(runs) == len(set(runs))
+        kw = {"knn": p.int(2, 30), "alpha": p.pick([0.1, 0.5])}
+        harness.note("case", dict(batches=labels, basis=basis, adjusted_basis=adjusted, **kw))
+        harness.code(f"sce.pp.scanorama_integrate(adata, 'group', basis={basis!r}, adjusted_basis={adjusted!r}, **{kw!r})  # with a stand-in for scanorama.assemble")
+        given, given_X = np.array(adata.obsm[basis]), scgen.dense(adata.X).copy()
+        with harness.rejects(ValueError) as r:
+            sce.pp.scanorama_integrate(adata, "group", basis=basis, adjusted_basis=adjusted, **kw)
+        harness.check(r.ok == contiguous, "scanorama_integrate accepts batches that are not contiguous, or refuses contiguous ones", check="scanorama: contiguous batches",
+                      expected="accepted" if contiguous else "ValueError", got="accepted" if r.ok else repr(r.error), why=why)
+        if not r.ok:
+            return
+        name, sent = CALLS[-1]
+        want = adata.obsm[basis] + 100.0 * np.array([runs.index(b) + 1 for b in labels])[:, None]
+        harness.check(close(adata.obsm[adjusted], want), "scanorama_integrate stores the result of a batch at the cells of another batch", check="scanorama: rows go back to their cells",
+                      expected=want, got=adata.obsm[adjusted], why=why)
+        harness.check(sent["ds_names"] == runs and sent["knn"] == kw["knn"] and sent["alpha"] == kw["alpha"], "scanorama_integrate passes other batch names or settings to scanorama",
+                      check="scanorama: settings", expected=(runs, kw), got=sent)
+        harness.check(close(adata.obsm[basis], given) and close(scgen.dense(adata.X), given_X), "scanorama_integrate changes its input", check="scanorama: input kept")
+        return
+    if which == "magic":
+        genes = [str(g) for g in adata.var_names[sorted({p.int(0, m - 1) for _ in range(p.int(1, 3))})]]
+        name_list = p.pick([None, "all_genes", "pca_only", genes, "nonsense"])
+        copy = p.pick([None, True, False])
+        kw = {"knn": p.int(2, 9), "t": p.pick([3, "auto"])}
+        harness.note("case", dict(name_list=name_list, copy=copy, **kw))
+        harness.code(f"out = sce.pp.magic(adata, name_list={name_list!r}, copy={copy!r}, **{kw!r})  # with a stand-in for magic.MAGIC")
+        is_text = name_list is None or isinstance(name_list, str)
+        refused = name_list == "nonsense" or (not is_text and copy is False)
+        obsm_before = sorted(adata.obsm)
+        with harness.rejects(ValueError) as r:
+            out = sce.pp.magic(adata, name_list=name_list, copy=copy, **kw)
+        harness.check(r.ok != refused, "sc.external.pp.magic accepts a name_list or copy value that it documents as refused, or the reverse", check="magic: refusals",
+                      expected="ValueError" if refused else "accepted", got="accepted" if r.ok else repr(r.error))
+        if not r.ok:
+            harness.check(close(scgen.dense(adata.X), X0), "A refused sc.external.pp.magic call changes X", check="magic: refused call keeps X")
+            return
+        as_copy = (not is_text) if copy is None else copy
+        harness.check((out is None) != as_copy, "sc.external.pp.magic returns an object when it works in place, or nothing when it copies", check="magic: return value",
+                      expected="a copy" if as_copy else "None", got=type(out).__name__)
+        target = out if as_copy else adata
+        if as_copy:
+            harness.check(close(scgen.dense(adata.X), X0) and sorted(adata.obsm) == obsm_before, "sc.external.pp.magic(copy=True) changes the object it was given", check="magic: copy keeps the input", why=why)
+        if name_list == "pca_only":
+            harness.check(close(target.obsm["X_magic"], X0[:, :2] * 3.0) and close(scgen.dense(target.X), X0), "sc.external.pp.magic(name_list='pca_only') does not store the result in obsm['X_magic'] and keep X",
+                          check="magic: pca_only", expected=X0[:, :2] * 3.0, got=target.obsm.get("X_magic"), why=why)
+        else:
+            cols = list(range(m)) if is_text else [list(adata.var_names).index(g) for g in genes]
+            harness.check(close(scgen.dense(target.X), X0[:, cols] * 2.0) and list(target.var_names) == [adata.var_names[c] for c in cols],
+                          "sc.external.pp.magic does not store the smoothed values of the requested genes in X", check="magic: smoothed X", expected=X0[:, cols] * 2.0, got=scgen.dense(target.X), why=why)
+            harness.check(target.raw is not None and close(scgen.dense(target.raw.X), X0), "sc.external.pp.magic does not keep the values from before in raw", check="magic: raw keeps the input",
+                          expected=X0, got=None if target.raw is None else scgen.dense(target.raw.X), why=why)
+        sent = CALLS[0][1]
+        harness.check(sent["knn"] == kw["knn"] and sent["t"] == kw["t"], "sc.external.pp.magic passes other settings to MAGIC", check="magic: settings", expected=kw, got=sent)
+        return
+    if which == "trimap":
+        with_pca = p.bool()
+        if with_pca:
+            adata.obsm[pca_key] = pca
+        dims = p.int(1, 5)
+        copy = p.bool()
+        harness.note("case", dict(pca=with_pca, n_components=dims, copy=copy, sparse=sp.issparse(adata.X)))
+        harness.code(f"out = sce.tl.trimap(adata, n_components={dims}, copy={copy})  # with a stand-in for trimap.TRIMAP")
+        refused = not with_pca and sp.issparse(adata.X)
+        with harness.rejects(ValueError) as r:
+            out = sce.tl.trimap(adata, n_components=dims, copy=copy)
+        harness.check(r.ok != refused, "sc.external.tl.trimap accepts a sparse matrix without a PCA, or refuses another input", check="trimap: refusals",
+                      expected="ValueError" if refused else "accepted", got="accepted" if r.ok else repr(r.error))
+        if not r.ok:
+            return
+        target = out if copy else adata
+        source = pca if with_pca else X0
+        harness.check((out is None) != copy and ("X_trimap" in adata.obsm) != copy, "sc.external.tl.trimap(copy=...) changes or returns the wrong object", check="trimap: copy", got=type(out).__name__)
+        harness.check(close(target.obsm["X_trimap"], np.resize(source, (n, dims)) + 1.0), "sc.external.tl.trimap does not embed the PCA coordinates when they exist, or X otherwise",
+                      check="trimap: input and result", expected=np.resize(source, (n, dims)) + 1.0, got=target.obsm["X_trimap"], why=why)
+        return
+    if which == "phate":
+        dims = p.int(1, 4)
+        copy = p.bool()
+        kw = {"k": p.int(2, 9), "a": p.pick([15, None])}
+        harness.note("case", dict(n_components=dims, copy=copy, **kw))
+        harness.code(f"out = sce.tl.phate(adata, n_components={dims}, copy={copy}, **{kw!r})  # with a stand-in for phate.PHATE")
+        with harness.rejects(strict=True) as r:
+            out = sce.tl.phate(adata, n_components=dims, copy=copy, **kw)
+        if not r.ok:
+            return
+        target = out if copy else adata
+        want = X0.sum(axis=1, keepdims=True).repeat(dims, axis=1)
+        harness.check((out is None) != copy and ("X_phate" in adata.obsm) != copy, "sc.external.tl.phate(copy=...) changes or returns the wrong object", check="phate: copy", got=type(out).__name__)
+        harness.check(close(target.obsm["X_phate"], want), "sc.external.tl.phate does not store the coordinates in obsm['X_phate']", check="phate: result", expected=want, got=target.obsm["X_phate"], why=why)
+        sent = CALLS[0][1]
+        harness.check(sent["k"] == kw["k"] and sent["a"] == kw["a"] and sent["n_components"] == dims, "sc.external.tl.phate passes other settings to PHATE", check="phate: settings", expected=kw, got=sent)
+        return
+    source = p.pick(["object", "object", "array", "no pca"])
+    algo = p.pick(["louvain", "leiden", None])
+    jaccard = p.bool()
+    copy = p.bool()
+    if source != "no pca":
+        adata.obsm["X_pca"] = pca
+    harness.note("case", dict(input=source, clustering_algo=algo, jaccard=jaccard, copy=copy))
+    data_text = "adata" if source != "array" else "adata.obsm['X_pca']"
+    harness.code(f"out = sce.tl.phenograph({data_text}, clustering_algo={algo!r}, jaccard={jaccard}, copy={copy})  # with a stand-in for phenograph.cluster")
+    obs_before = list(adata.obs.columns)
+    with harness.rejects(KeyError) as r:
+        out = sce.tl.phenograph(pca if source == "array" else adata, clustering_algo=algo, jaccard=jaccard, copy=copy)
+    harness.check(r.ok == (source != "no pca"), "sc.external.tl.phenograph runs without PCA coordinates, or refuses an object that has them", check="phenograph: needs a PCA",
+                  expected="KeyError" if source == "no pca" else "accepted", got="accepted" if r.ok else repr(r.error))
+    if not r.ok:
+        return
+    flavor = "jaccard" if jaccard else "gaussian"
+    if copy or source == "array":
+        harness.check(isinstance(out, tuple) and len(out) == 3 and list(out[0]) == [i % 3 for i in range(n)] and out[2] == 0.25, "sc.external.tl.phenograph(copy=True) does not return the clusters, the graph and Q",
+                      check="phenograph: returned values", got=type(out).__name__, why=why)
+        harness.check(list(adata.obs.columns) == obs_before and not [k for k in adata.obsp if str(k).startswith("pheno")], "sc.external.tl.phenograph(copy=True) also writes to the object", check="phenograph: copy keeps the input")
+        return
+    key = f"pheno_{algo}" if algo else None
+    harness.check(out is None and f"pheno_{flavor}_ig" in adata.obsp and adata.uns.get(f"pheno_{flavor}_q") == 0.25, "sc.external.tl.phenograph does not store the graph and Q under the documented keys",
+                  check="phenograph: graph and Q keys", expected=[f"pheno_{flavor}_ig", f"pheno_{flavor}_q"], got=(sorted(adata.obsp), sorted(adata.uns)), why=why)
+    if key:
+        harness.check(key in adata.obs and [int(v) for v in adata.obs[key]] == [i % 3 for i in range(n)], "sc.external.tl.phenograph stores other clusters than the package returned", check="phenograph: clusters",
+                      expected=[i % 3 for i in range(n)], got=list(adata.obs.get(key, [])), why=why)
+    else:
+        harness.check(list(adata.obs.columns) == obs_before, "sc.external.tl.phenograph stores clusters although no clustering was asked for", check="phenograph: no clusters without an algorithm", got=list(adata.obs.columns))
+    sent = CALLS[0][1]
+    harness.check(sent["clustering_algo"] == algo and sent["jaccard"] == jaccard, "sc.external.tl.phenograph passes other settings to the package", check="phenograph: settings", got=sent)
+
+
+FUNCTIONS = [combat, harmony, bbknn, doublets, hashsolo, shifted_clr, wrappers]
 
 
 def test_one_input(data: bytes) -> None:
