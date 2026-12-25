@@ -387,7 +387,9 @@ def mode_decathlon(p, seed, work):
         with harness.rejects(strict=True) as r:
             parts = {}
             for i, section in enumerate(["training", "validation", "test"]):
-                ds = Local(root_dir=root, task=task, section=section, download=download and i == 0, **kw)
+                # The test cases have no label, and the default transform asks for one (checked at the end), so the test section loads images only.
+                extra = dict(transform=LoadImaged("image")) if section == "test" else {}
+                ds = Local(root_dir=root, task=task, section=section, download=download and i == 0, **extra, **kw)
                 parts[section] = (ds, [ds[j] for j in range(len(ds))])
     finally:
         apps_utils.requests = old
@@ -430,6 +432,12 @@ def mode_decathlon(p, seed, work):
     with harness.rejects(strict=True) as r:
         Local(root_dir=root, task="Task99_Unknown", section="training", download=False)
     check(not r.ok, "DecathlonDataset accepts an unknown task", "decathlon: unknown task", "an error", "Task99_Unknown")
+    if n_test and p.int(0, 7) == 0:  # a known finding, so only some inputs ask for it
+        with harness.rejects(RuntimeError, strict=True) as r:
+            Local(root_dir=root, task=task, section="test", download=False, **kw)[0]
+        check(r.ok, "DecathlonDataset(section='test') with its default transform cannot load a test case", "decathlon: test section with the default transform",
+              "the image of the first test case", "RuntimeError: the key `label` is missing",
+              why=WHY + " The default transform loads the keys image and label, and a test case of the Decathlon has no label.")
 
 
 def mode_deepgrow(p, seed, work):
