@@ -32,9 +32,11 @@ targets:
   sampling: {timeout: 60}
   complex: {timeout: 90}  # mmCIF writing and chain matching over several chains
   esmc: {timeout: 120}  # every input runs several forward passes
-  inputs: {timeout: 120}  # the featurizer reads the Chemical Component Dictionary
-  fold: {timeout: 120}  # every input builds a model and folds a complex several times
-  molecular: {timeout: 90}  # builds the input features and reads and writes mmCIF
+  # inputs, fold and molecular read the Chemical Component Dictionary, which takes about 3 GB in each
+  # process. Four processes on a runner get 3.1 GB each and run out of memory at the start, so two run.
+  inputs: {timeout: 120, workers: 2, rss_limit_mb: 6144}
+  fold: {timeout: 120, workers: 2, rss_limit_mb: 6144}  # every input builds a model and folds a complex several times
+  molecular: {timeout: 90, workers: 2, rss_limit_mb: 6144}  # builds the input features and reads and writes mmCIF
   esm3: {timeout: 120}  # the function tokenizer and decoder work on a vocabulary of 58,641 words
   assembly: {}
   guided: {timeout: 120}  # every input runs a search of several rounds on a small ESM3
