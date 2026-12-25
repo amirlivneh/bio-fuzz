@@ -27,7 +27,7 @@ install:
   - pip install jsonschema pandas matplotlib tensorboard
   # The integrations target: experiment tracking (mlflow), the LMDB cache, ONNX export and its check with
   # ONNX Runtime, Zarr patch merging and video files (OpenCV).
-  - pip install mlflow lmdb onnx onnxruntime onnxscript zarr opencv-python-headless
+  - pip install mlflow lmdb onnx onnxruntime onnxscript zarr opencv-python-headless psutil
 # Per-target settings: see projects/chemprop/project.yaml for the list.
 targets:
   network_zoo: {timeout: 90}  # builds and runs whole networks; a HoVerNet input takes about 30 s

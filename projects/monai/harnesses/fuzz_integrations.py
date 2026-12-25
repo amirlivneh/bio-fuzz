@@ -50,6 +50,7 @@ with harness.instrumented_imports("monai"):
     from monai.data.utils import dev_collate
     from monai.data.video_dataset import VideoFileDataset
     from monai.handlers import MLFlowHandler
+    import mlflow
     from monai.inferers import AvgMerger, PatchInferer, SlidingWindowSplitter, ZarrAvgMerger
     from monai.networks.utils import (
         CastTempType,
@@ -144,6 +145,24 @@ def mode_mlflow(p, seed, work):
     elif datasets == "empty":
         extra = dict(dataset_dict={})
     harness.note("datasets", {"how": datasets, "keys": dataset_keys, "sizes": sizes})
+    # Recording of CPU and memory use while the run goes on. It needs the tracking address as a process-wide
+    # setting, and has to put the old setting back when the run ends.
+    sampled = p.int(0, 3) == 0
+    harness.feature("mlflow system metrics", sampled)
+    if sampled:
+        extra.update(log_system_metrics=True)
+        if p.bool():
+            extra.update(system_metrics_sampling_interval=p.pick([1, 2]), system_metrics_samples_before_logging=p.pick([1, 3]))
+        harness.note("system metrics", {k: v for k, v in extra.items() if "system" in k})
+    uri_before, env_before = mlflow.get_tracking_uri(), os.environ.get("MLFLOW_TRACKING_URI")
+    during = {}
+
+    @engine.on(Events.ITERATION_COMPLETED)
+    def look(e):
+        during.setdefault("monitor", handler.system_metrics_monitor is not None)
+        during.setdefault("runs", set(MLFlowHandler._monitored_run_ids))
+
+    handler = None
     with harness.rejects(strict=True) as r:
         handler = MLFlowHandler(tracking_uri=STORE, iteration_log=iteration_log, epoch_log=epoch_log, tag_name=tag, experiment_name=name, run_name="run",
                                 experiment_param=params, state_attributes=attributes, artifacts=artifact if with_artifact else None,
@@ -152,6 +171,8 @@ def mode_mlflow(p, seed, work):
         handler.attach(engine)
         engine.run(list(range(length)), max_epochs=epochs)
     if not r.ok:
+        if handler is not None:
+            handler.close()  # a refused run still holds the store and the sampling of system metrics
         return
     client = handler.client
     run_id = client.search_runs([client.get_experiment_by_name(name).experiment_id])[0].info.run_id  # cur_run is gone after close_on_complete
@@ -201,6 +222,16 @@ def mode_mlflow(p, seed, work):
               "mlflow: run status", "FINISHED" if close_on_complete else "RUNNING", status)
     finally:
         handler.close()
+    if sampled:
+        check(during.get("monitor") is True and during.get("runs") == {run_id}, "MLFlowHandler with log_system_metrics does not sample the run while it goes on",
+              "mlflow: system metrics sampled", {"monitor": True, "runs": {run_id}}, during)
+    else:
+        check(during.get("monitor") is False and not during.get("runs"), "MLFlowHandler samples system metrics without being asked", "mlflow: no sampling by default",
+              {"monitor": False, "runs": set()}, during)
+    left = (handler.system_metrics_monitor, set(MLFlowHandler._monitored_run_ids), mlflow.get_tracking_uri(), os.environ.get("MLFLOW_TRACKING_URI"))
+    check(left == (None, set(), uri_before, env_before), "After the run, MLFlowHandler leaves the sampling on or the process-wide tracking address changed",
+          "mlflow: settings restored", (None, set(), uri_before, env_before), left,
+          "A tracking address that stays changed sends the next run of the process to another store.")
 
 
 def mode_lmdb(p, seed, work):
