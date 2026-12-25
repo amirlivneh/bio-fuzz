@@ -13,7 +13,9 @@ while every shape stays right. Each input draws logits and a configuration and c
    forbidden id, and leaves the caller's own tensor alone.
 3. ``get_sampling_mask`` never allows the first or last position, never allows a special
    token other than the mask, and only allows masked positions when asked to.
-4. ``sample_sasa_logits`` returns the mean of the bins it says it uses, with the ends set
+4. ``sample_function_logits`` (with a stand-in tokenizer) gives ``<none>`` where the heads agree on
+   it, and else the most likely other token of each head.
+5. ``sample_sasa_logits`` returns the mean of the bins it says it uses, with the ends set
    to zero.
 5. The noise schedules fall from 1 to 0 over the unit interval and never leave it.
 """
@@ -29,6 +31,7 @@ with harness.instrumented_imports("esm"):
     from esm.utils import noise_schedules
     from esm.utils.sampling import (
         get_sampling_mask,
+        sample_function_logits,
         sample_logits,
         sample_residue_annotation_logits,
         sample_sasa_logits,
@@ -283,7 +286,56 @@ def schedules(p):
                   why="The schedule has to start with everything masked and end with nothing masked.")
 
 
-FUNCTIONS = [nucleus, draw, masks, surface, annotations, schedules]
+def functions(p):
+    """The function track: a position is <none> when the heads agree on it, else each head gives its best other token."""
+    import types
+
+    batch, length, depth, vocab = p.int(1, 2), p.int(1, 3), p.int(1, 3), p.int(2, 6)
+    none = p.int(0, vocab - 1)
+    tokenizer = types.SimpleNamespace(depth=depth, vocab_to_index={"<none>": none})
+    logits = logits_tensor(p, batch * length * depth, vocab).reshape(batch, length, depth, vocab)
+    temperature = harness.setting("temperature", p.pick([1.0, 0.5, 2.0]), 1.0)
+    threshold = harness.setting("p_none_threshold", p.pick([0.05, 0.0, 0.5, 1.0]), 0.05)
+    top_p = harness.setting("top_p", p.pick([1.0, 1.0, 0.9, 0.3]), 1.0)
+    original = logits.clone()
+    harness.code("import types", "from esm.utils.sampling import sample_function_logits",
+                 f"tokenizer = types.SimpleNamespace(depth={depth}, vocab_to_index={{'<none>': {none}}})  # stands in for the InterPro tokenizer",
+                 f"logits = torch.tensor({np.round(logits.numpy(), 4).tolist()!r})",
+                 f"ids, log_p = sample_function_logits(logits.clone(), tokenizer, top_p={top_p!r}, temperature={temperature!r}, p_none_threshold={threshold!r})", imports=IMPORTS)
+    with harness.rejects(strict=True) as r:
+        ids, log_p = sample_function_logits(logits, tokenizer, top_p=top_p, temperature=temperature, p_none_threshold=threshold)
+    if not r.ok:
+        return
+    harness.check(tuple(ids.shape) == (batch, length, depth) and tuple(log_p.shape) == tuple(logits.shape), "sample_function_logits returns another shape than one token per head",
+                  check="function sampling: shape", expected=(batch, length, depth), got=tuple(ids.shape), why=WHY)
+    if top_p < 1.0:  # top-p is known to change its input, so the input is compared only without it
+        harness.check(bool(((ids >= 0) & (ids < vocab)).all()), "sample_function_logits returns a token outside the vocabulary", check="function sampling: token range", got=ids.tolist(), why=WHY)
+        return
+    harness.check(torch.equal(logits, original), "sample_function_logits changes the logits it was given", check="function sampling leaves the input alone",
+                  expected=original.numpy(), got=logits.numpy(), why="The caller reports these logits afterwards.", priority=harness.LOW)
+    scaled = original.double() / temperature
+    want_log_p = scaled - torch.logsumexp(scaled, dim=-1, keepdim=True)
+    p_none = want_log_p[..., none].exp().mean(dim=-1)
+    for b in range(batch):
+        for i in range(length):
+            if abs(float(p_none[b, i]) - threshold) < 1e-4:
+                continue  # at the threshold rounding decides
+            got = ids[b, i].tolist()
+            if p_none[b, i] > threshold:
+                harness.check(got == [none] * depth, "A position where the heads agree on <none> gets another function token", check="function sampling: none position",
+                              expected=[none] * depth, got=got, why=WHY)
+                continue
+            for d in range(depth):
+                others = want_log_p[b, i, d].clone()
+                others[none] = -float("inf")
+                best = float(others.max())
+                harness.check(got[d] != none and float(others[got[d]]) >= best - 1e-4, "A position with a function gets <none> or a token that is not the most likely one of its head",
+                              check="function sampling: best token", expected=int(others.argmax()), got=got[d], why=WHY)
+                harness.check(float(log_p[b, i, d, none]) == -float("inf"), "The returned log probabilities still allow <none> at a position with a function",
+                              check="function sampling: none ruled out", expected="-inf", got=float(log_p[b, i, d, none]), why=WHY)
+
+
+FUNCTIONS = [nucleus, draw, masks, surface, annotations, schedules, functions]
 
 
 def test_one_input(data: bytes) -> None:
