@@ -7,6 +7,8 @@ Each input picks a structure of Biotite's test data, a part of it, a motion and 
    are the same after the structure is turned (by quarter turns, which are exact in floating point).
 2. Superposition undoes any rotation and translation, and a structure has TM-score 1 with itself.
 3. Hydrogen bonds and base pairs have the elements and residues that their definitions ask for.
+4. ``infer_bond_types`` gives a molecule of the Chemical Component Dictionary its valences back, after its bond types were removed.
+5. Breaks of the backbone, atoms outside the box and the glycosidic angle of nucleotides follow their definitions.
 """
 
 import functools
@@ -62,7 +64,7 @@ def test_one_input(data: bytes) -> None:
     if harness.upstream("tests", "structure", "data") is None:
         return
     p = harness.Params(data)
-    [hbonds, pairs, secondary, superposition, chemistry, surface, sequence, homologs][p.int(0, 7)](p)
+    [hbonds, pairs, secondary, superposition, chemistry, surface, sequence, homologs, bond_orders, backbone][p.int(0, 9)](p)
 
 
 def equal(a, b, what, call):
@@ -273,5 +275,153 @@ def homologs(p):
 
 
 
+SMALL = ["ALA", "GLY", "TRP", "HIS", "ARG", "ASP", "PHE", "TYR", "MET", "CYS", "PRO", "ATP", "ADP", "GTP", "BEN", "SO4", "PO4", "GOL", "EDO", "ACT", "CIT", "NAG", "MAN",
+         "GLC", "PLP", "DMS", "EPE", "MES", "TRS", "IMD", "FMT", "ACE", "HOH", "CO3", "NO3", "AZI", "CYN", "OXY", "PEG", "BME", "URE", "SCN", "CLR", "SAM"]
+
+
+def _valence(length, bonds):
+    total = np.zeros(length, dtype=int)
+    np.add.at(total, bonds[:, 0], bonds[:, 2])
+    np.add.at(total, bonds[:, 1], bonds[:, 2])
+    return total
+
+
+def bond_orders(p):
+    """``infer_bond_types`` on a molecule of the Chemical Component Dictionary whose bond types were removed."""
+    import warnings
+
+    import biotite.structure.info as info
+
+    if not hasattr(struc, "infer_bond_types"):
+        return
+    why = ("Many files give the bonds of a molecule without their types. The function must find single, double and triple bonds that give "
+           "every atom a valence that its element and charge allow; wrong bond types give a wrong molecule to every tool that reads it.")
+    name = p.pick(SMALL)
+    with harness.rejects(KeyError, strict=False) as r:
+        reference = info.residue(name)
+    if not r.ok or reference.bonds is None:
+        return
+    keep_charge = p.int(0, 3) != 0
+    order = np.arange(reference.array_length())
+    if p.bool():  # the result must not depend on the order of the atoms
+        order = np.random.default_rng(p.int(0, 255)).permutation(order)
+    atoms = reference[order]
+    known = atoms.bonds.copy()
+    known.remove_aromaticity()
+    known = known.as_array()
+    blank = known.copy()
+    blank[:, 2] = struc.BondType.ANY if p.bool() else struc.BondType.SINGLE
+    atoms.bonds = struc.BondList(atoms.array_length(), blank)
+    total = int(reference.charge.sum())
+    if not keep_charge:
+        atoms.del_annotation("charge")
+    limit = p.pick([None, None, 20000, 1])
+    harness.note("molecule", dict(name=name, atoms=atoms.array_length(), charge_annotation=keep_charge, total_charge=total, max_iterations=limit, shuffled=not np.array_equal(order, np.sort(order))))
+    harness.code("import biotite.structure.info as info", f"atoms = info.residue({name!r})", "known = atoms.bonds.copy()", "known.remove_aromaticity()",
+                 "blank = known.as_array()", "blank[:, 2] = struc.BondType.ANY", "atoms.bonds = struc.BondList(atoms.array_length(), blank)",
+                 *([] if keep_charge else ["atoms.del_annotation('charge')"]),
+                 f"bonds, charges = struc.infer_bond_types(atoms, total_charge={total}, max_iterations={limit})", "print(bonds.as_array(), known.as_array(), charges)", imports=IMPORTS)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        bonds, charges = struc.infer_bond_types(atoms, total_charge=total, max_iterations=limit)
+    got = bonds.as_array()
+    gave_up = any("Inconsistent" in type(w.message).__name__ for w in caught)
+    harness.check(np.array_equal(got[:, :2], known[:, :2]), "infer_bond_types changes which atoms are bonded", check="bond orders: same bonds", expected=known[:, :2], got=got[:, :2], why=why)
+    harness.check(set(got[:, 2].tolist()) <= {int(struc.BondType.SINGLE), int(struc.BondType.DOUBLE), int(struc.BondType.TRIPLE)},
+                  "infer_bond_types returns another bond type than single, double or triple", check="bond orders: types", expected=[1, 2, 3], got=sorted(set(got[:, 2].tolist())), why=why)
+    if keep_charge:
+        harness.check(np.array_equal(charges, atoms.charge), "infer_bond_types changes the given formal charges", check="bond orders: given charges", expected=atoms.charge, got=charges, why=why)
+    if gave_up or limit == 1:
+        return
+    harness.check(int(np.sum(charges)) == total, "infer_bond_types returns formal charges that do not add up to the total charge, without a warning", check="bond orders: total charge",
+                  expected=total, got=int(np.sum(charges)), why=why)
+    if keep_charge:
+        want, have = _valence(atoms.array_length(), known), _valence(atoms.array_length(), got)
+        harness.check(np.array_equal(want, have), "infer_bond_types gives an atom another number of bonds than the molecule has in the Chemical Component Dictionary, without a warning",
+                      check="bond orders: valences", expected=dict(zip(atoms.atom_name.tolist(), want.tolist())), got=dict(zip(atoms.atom_name.tolist(), have.tolist())), why=why)
+
+
+def backbone(p):
+    """Breaks of the backbone, atoms outside the box, and the glycosidic angle of nucleotides."""
+    nucleic = p.bool()
+    atoms = part(p, NUCLEIC if nucleic else PROTEIN)
+    if atoms.array_length() < 4:
+        return
+    why = "A gap in a chain, or an atom outside the unit cell, changes how a structure is simulated and drawn; the checks must find exactly these places."
+    kind = p.pick(["continuity", "box", "chi"])
+    if kind == "continuity":
+        starts = struc.get_residue_starts(atoms)
+        cut = None
+        work = atoms
+        if len(starts) > 3 and p.bool():  # take one residue out of the middle
+            cut = p.int(1, len(starts) - 2)
+            mask = np.ones(atoms.array_length(), dtype=bool)
+            mask[starts[cut]:starts[cut + 1]] = False
+            work = atoms[mask]
+            harness.code(f"atoms = atoms[np.delete(np.arange(atoms.array_length()), np.arange({int(starts[cut])}, {int(starts[cut + 1])}))]")
+        harness.code("print(struc.check_backbone_continuity(atoms))")
+        before = struc.check_backbone_continuity(atoms)
+        after = struc.check_backbone_continuity(work)
+        moved = turned(p, work)
+        equal(after.tolist(), struc.check_backbone_continuity(moved).tolist(), "check_backbone_continuity", "struc.check_backbone_continuity({})")
+        is_backbone = struc.filter_peptide_backbone(work) | struc.filter_phosphate_backbone(work)
+        harness.check(bool(is_backbone[after].all()), "check_backbone_continuity names an atom that is not a backbone atom", check="continuity: backbone atoms", expected="backbone atoms",
+                      got=work.atom_name[after].tolist(), why=why)
+        whole = struc.filter_peptide_backbone(atoms) | struc.filter_phosphate_backbone(atoms)
+        if cut is not None and len(before) == 0 and whole[:starts[cut]].any() and whole[starts[cut]:starts[cut + 1]].any() and whole[starts[cut + 1]:].any():
+            harness.check(len(after) == 1, "check_backbone_continuity does not find the one gap where a residue was removed from an unbroken chain", check="continuity: removed residue",
+                          expected="one break", got=after.tolist(), why=why)
+        return
+    if kind == "box":
+        lengths = [float(p.int(5, 60)) for _ in range(3)]
+        angles = [p.pick([90.0, 90.0, 60.0, 110.0]) for _ in range(3)]
+        with harness.rejects(ValueError):  # three angles that no cell can have
+            box = struc.vectors_from_unitcell(*lengths, *np.deg2rad(angles))
+        if "box" not in dir() or not np.isfinite(box).all():
+            return
+        work = atoms.copy()
+        work.box = box
+        harness.code(f"atoms.box = struc.vectors_from_unitcell(*{lengths}, *np.deg2rad({angles}))", "print(struc.check_in_box(atoms))")
+        outside = struc.check_in_box(work)
+        fractions = np.linalg.solve(box.T.astype(np.float64), work.coord.T.astype(np.float64)).T
+        clear_in = ((fractions > 1e-4) & (fractions < 1 - 1e-4)).all(axis=1)
+        clear_out = ((fractions < -1e-4) | (fractions > 1 + 1e-4)).any(axis=1)
+        flagged = np.zeros(work.array_length(), dtype=bool)
+        flagged[outside] = True
+        harness.check(not (flagged & clear_in).any() and (flagged | ~clear_out).all(), "check_in_box does not name exactly the atoms outside the box", check="box: atoms outside",
+                      expected=np.where(clear_out)[0].tolist(), got=outside.tolist(), why=why)
+        inside = struc.move_inside_box(work.coord, box)
+        again = work.copy()
+        again.coord = inside
+        left = struc.check_in_box(again)
+        fr = np.linalg.solve(box.T.astype(np.float64), inside.T.astype(np.float64)).T
+        really = [i for i in left.tolist() if ((fr[i] < -1e-3) | (fr[i] > 1 + 1e-3)).any()]
+        harness.check(not really, "After move_inside_box, check_in_box still finds atoms outside the box", check="box: moved inside", expected=[], got=really, why=why)
+        bare = atoms.copy()
+        bare.box = None
+        with harness.rejects(TypeError) as r:
+            struc.check_in_box(bare)
+        harness.check(not r.ok, "check_in_box accepts a structure without a box", check="box: no box", expected="TypeError", got="a result", why=why)
+        return
+    if not hasattr(struc, "nucleotide_dihedral_side_chain"):
+        return
+    harness.code("print(struc.nucleotide_dihedral_side_chain(atoms))")
+    chi = struc.nucleotide_dihedral_side_chain(atoms)
+    starts = struc.get_residue_starts(atoms, add_exclusive_stop=True)
+    harness.check(len(chi) == len(starts) - 1, "nucleotide_dihedral_side_chain does not return one angle for each residue", check="chi: one per residue", expected=len(starts) - 1, got=len(chi), why=why)
+    want = np.full(len(chi), np.nan)
+    for i in range(len(starts) - 1):
+        res = atoms[starts[i]:starts[i + 1]]
+        names = res.atom_name.tolist()
+        quad = ["O4'", "C1'", "N9", "C4"] if "N9" in names else ["O4'", "C1'", "N1", "C2"]
+        if all(names.count(n) == 1 for n in quad) and struc.filter_nucleotides(res).all():
+            want[i] = struc.dihedral(*[res.coord[names.index(n)] for n in quad])
+    harness.check(np.allclose(chi, want, atol=1e-4, equal_nan=True), "nucleotide_dihedral_side_chain differs from the dihedral angle of the four atoms of its definition",
+                  check="chi: definition", expected=want, got=chi, why=why)
+    moved = turned(p, atoms)
+    again = struc.nucleotide_dihedral_side_chain(moved)
+    harness.check(np.allclose(chi, again, atol=1e-3, equal_nan=True), "The glycosidic angles change when the structure is turned", check="chi: turned", expected=chi, got=again, why=WHY)
+
+
 if __name__ == "__main__":
-    harness.run(test_one_input, about=__doc__, seeds=lambda: btgen.mode_seeds(8))
+    harness.run(test_one_input, about=__doc__, seeds=lambda: btgen.mode_seeds(10))
