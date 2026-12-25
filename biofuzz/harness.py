@@ -731,6 +731,32 @@ def instrumented_imports(*packages: str):
         yield
 
 
+class Skipped(BaseException):
+    """Ends an input with no result. A ``BaseException``, so that ``except Exception`` in a harness does not hide it."""
+
+
+def _skip_deprecated(packages: Iterable[str]) -> None:
+    """End an input silently when it calls a function that the project marks as deprecated.
+
+    Such a function is about to be removed, so upstream does not take fixes for it and an issue
+    would only be noise. Python marks it with ``__deprecated__`` (``warnings.deprecated``, PEP 702).
+    Only the public name is replaced: the project's own calls still run the real function.
+    """
+    def stub(name: str) -> Callable:
+        def skipped(*_args: Any, **_kw: Any) -> None:
+            raise Skipped(name)
+
+        return skipped
+
+    for module_name, module in list(sys.modules.items()):
+        parts = module_name.split(".")
+        if parts[0] not in packages or any(p.startswith("_") for p in parts):
+            continue
+        for name, value in list(vars(module).items()):
+            if getattr(value, "__deprecated__", None) and callable(value) and not isinstance(value, type):
+                setattr(module, name, stub(f"{module_name}.{name}"))
+
+
 class Panic(Exception):
     """A panic in Rust code: an index out of range or an ``unwrap`` that failed.
 
@@ -753,7 +779,7 @@ def _wrap(test_one_input: Callable[[bytes], None], time_limit: float = 0) -> Cal
     if not time_limit:
         def wrapped(data: bytes) -> None:
             _CTX.reset()
-            with _panics():
+            with contextlib.suppress(Skipped), _panics():
                 test_one_input(data)
 
         return wrapped
@@ -778,7 +804,7 @@ def _wrap(test_one_input: Callable[[bytes], None], time_limit: float = 0) -> Cal
         armed[0] = True
         signal.setitimer(signal.ITIMER_VIRTUAL, time_limit, HANG_SAMPLE_SECONDS)
         try:
-            with _panics():
+            with contextlib.suppress(Skipped), _panics():
                 test_one_input(data)
         finally:
             armed[0] = False
@@ -1307,6 +1333,7 @@ def run(test_one_input: Callable[[bytes], None], about: str | None = None, *, se
     if "--prepare" in sys.argv:
         _prepare(_arg_after("--prepare"), seeds, tokens)
         return
+    _skip_deprecated(_PACKAGES)
     if not _OFFLINE:
         try:
             _instrument_harness(test_one_input, sequences=bool(separator))

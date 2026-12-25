@@ -18,6 +18,9 @@ with a message (a *validation error*) is not filed at all; a wrong result that
 needs unusual settings starts lower than one at default settings; and a finding that also fails on
 the latest release is raised one step by the readiness pass below.
 
+A function that the project marks as deprecated (`warnings.deprecated`) is not tested: an input that
+calls it ends without a result. Projects remove these functions instead of fixing them.
+
 ## Getting more out of each hour
 
 * Each job runs one libFuzzer worker per CPU on a shared corpus (`--workers`, or `workers:` per

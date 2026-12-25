@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from biofuzz import harness
 
 
@@ -217,3 +219,27 @@ def test_no_jit_for_named_packages_keeps_the_jit_of_other_libraries(monkeypatch)
     for decorate in (numba.njit, numba.njit(cache=True), numba.jit(nopython=True), extending.register_jitable):
         assert decorate(ours) is ours
         assert decorate(theirs) == ("compiled", theirs)
+
+
+def test_a_call_of_a_deprecated_function_is_not_a_finding(monkeypatch):
+    import sys
+    import types
+
+    def old():
+        raise ZeroDivisionError
+
+    def kept():
+        raise ZeroDivisionError
+
+    old.__deprecated__ = "will be removed"
+    public, private = types.ModuleType("someproject.api"), types.ModuleType("someproject._old")
+    public.old = private.old = old
+    public.kept = kept
+    monkeypatch.setitem(sys.modules, public.__name__, public)
+    monkeypatch.setitem(sys.modules, private.__name__, private)
+    harness._skip_deprecated(["someproject"])
+    for limit in (0, 5):
+        harness._wrap(lambda data: public.old(), limit)(b"")
+        with pytest.raises(ZeroDivisionError):
+            harness._wrap(lambda data: public.kept(), limit)(b"")
+    assert private.old is old
