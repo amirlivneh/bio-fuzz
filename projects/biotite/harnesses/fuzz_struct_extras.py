@@ -1052,7 +1052,84 @@ def mode_alphabets(p):
     check(worst < 0.01, "A rotated copy of a chain is not superimposed exactly on the original", "alphabets: superimpose", 0.0, worst)
 
 
-MODES = [mode_assembly, mode_unit_cell, mode_pdb_records, mode_cif_fields, mode_stacks, mode_load_save, mode_alphabets]
+def mode_equality(p):
+    """Two objects with the same content are equal, and a change of content makes them unequal."""
+    import biotite.sequence as seq
+    import biotite.sequence.align as align
+    import biotite.structure.io.mol as mol
+
+    size = p.int(1, 4)
+    values = [p.int(0, 9) for _ in range(size)]
+    texts = [str(v) for v in values]
+    dna = seq.NucleotideSequence("".join("ACGT"[v % 4] for v in values) + "AC")
+    matrix = align.SubstitutionMatrix.std_nucleotide_matrix()
+
+    def category(v, binary):
+        if binary:
+            return pdbx.BinaryCIFCategory({"x": np.array(values) + v, "label": np.array(texts)})
+        return pdbx.CIFCategory({"x": [value + v for value in values], "label": texts})
+
+    def alignment(v):
+        other = seq.NucleotideSequence(str(dna)[: len(dna) - v] if len(dna) - v > 0 else "A")
+        return align.align_optimal(dna, other, matrix)[0]
+
+    makers = {
+        "CIFData": lambda v: pdbx.CIFData([str(value + v) for value in values]),
+        "CIFColumn": lambda v: pdbx.CIFColumn(texts, mask=[v] * size),
+        "CIFCategory": lambda v: category(v, False),
+        "CIFBlock": lambda v: pdbx.CIFBlock({"cat": category(v, False)}),
+        "CIFFile": lambda v: pdbx.CIFFile({"block": pdbx.CIFBlock({"cat": category(v, False)})}),
+        "BinaryCIFData": lambda v: pdbx.BinaryCIFData(np.array(values) + v),
+        "BinaryCIFColumn": lambda v: pdbx.BinaryCIFColumn(np.array(values), mask=np.full(size, v)),
+        "BinaryCIFCategory": lambda v: category(v, True),
+        "BinaryCIFBlock": lambda v: pdbx.BinaryCIFBlock({"cat": category(v, True)}),
+        "BinaryCIFFile": lambda v: pdbx.BinaryCIFFile({"block": pdbx.BinaryCIFBlock({"cat": category(v, True)})}),
+        "FixedPointEncoding": lambda v: pdbx.FixedPointEncoding(factor=10 + v),
+        "encoding kinds": lambda v: pdbx.RunLengthEncoding() if v else pdbx.DeltaEncoding(),
+        "Metadata": lambda v: mol.Metadata({"key": str(values[0] + v)}),
+        "SDRecord": lambda v: mol.SDRecord(metadata={"key": str(values[0] + v)}),
+        "SDFile": lambda v: mol.SDFile({"mol": mol.SDRecord(metadata={"key": str(values[0] + v)})}),
+        "SubstitutionMatrix": lambda v: align.SubstitutionMatrix(matrix.get_alphabet1(), matrix.get_alphabet2(), matrix.score_matrix() + v),
+        "Alignment": alignment,
+        "SequenceProfile": lambda v: seq.SequenceProfile.from_alignment(alignment(v)),
+        "KmerAlphabet": lambda v: align.KmerAlphabet(dna.alphabet, 2 + v),
+        "spaced KmerAlphabet": lambda v: align.KmerAlphabet(dna.alphabet, 3, spacing=[0, 1, 2 + v]),
+        "RigidTransformation": lambda v: struc.RigidTransformation(np.eye(3), np.array(values[:1] * 2 + [v], dtype=float)),
+        "Feature": lambda v: seq.Feature("gene", [seq.Location(1 + values[0], 20 + v)], {"note": texts[0]}),
+        "Annotation": lambda v: seq.Annotation([seq.Feature("gene", [seq.Location(1, 5 + v)])]),
+        "LetterAlphabet": lambda v: seq.LetterAlphabet("ABC" + "D" * v),
+    }
+    name = p.pick(sorted(makers))
+    harness.feature("equality", name)
+    harness.note("equality", dict(kind=name, values=values))
+    harness.code(f"# two {name} objects built from the same content ({values}), and one built from changed content")
+    make = makers[name]
+    first, same, changed = make(0), make(0), make(1)
+    why = ("Code compares these objects to decide whether a file or a result changed. Equal content that compares unequal, or changed content that compares equal, makes "
+           "such a decision wrong without an error.")
+    harness.check(bool(first == same) and not bool(first != same), f"Two {name} objects with the same content are not equal", check=f"equality: same content is equal ({name})",
+                  expected=True, got=False, why=why)
+    harness.check(not bool(first == changed), f"Two {name} objects with different content are equal", check=f"equality: changed content is unequal ({name})",
+                  expected=False, got=True, why=why)
+    for foreign in (None, 3, "text", [first]):
+        with harness.rejects(strict=True) as r:
+            verdict = first == foreign
+        harness.check(r.ok and not bool(verdict), f"A {name} object is equal to an object of another kind, or the comparison fails", check="equality: another kind is unequal",
+                      expected=False, got=repr(foreign), why=why)
+    if name in ("CIFCategory", "CIFBlock"):
+        return  # a category or block alone has no name, so it has no text form
+    text = str(first)
+    harness.check(isinstance(text, str) and isinstance(repr(first), str), f"A {name} object has no text form", check="equality: text form", expected="text", got=type(text).__name__, why=why)
+    if name == "Feature":
+        harness.check((first < changed) != (first > changed) or first == changed, "The order of two features is not one of before and after", check="equality: features have one order",
+                      expected="one of < and >", got=(first < changed, first > changed), why=why)
+    if name in ("CIFFile", "Metadata"):  # a block or category alone has no name to write; a record without atoms gains an empty table
+        again = type(first).deserialize(first.serialize())
+        harness.check(again == first, f"A {name} object is not equal to itself after it is written and read", check=f"equality: written and read ({name})",
+                      expected=str(first.serialize())[:200], got=str(again.serialize())[:200], why=why)
+
+
+MODES = [mode_assembly, mode_unit_cell, mode_pdb_records, mode_cif_fields, mode_stacks, mode_load_save, mode_alphabets, mode_equality]
 
 if __name__ == "__main__":
     harness.run(test_one_input, about=__doc__, seeds=lambda: btgen.mode_seeds(len(MODES)))
