@@ -260,3 +260,44 @@ def test_mode_seeds_reach_every_combination_of_the_first_draws():
         seen.add((p.pick("abc"), p.int(0, 4)))
     assert len(seen) == 15
 
+
+
+def test_the_fuzzer_gets_feedback_from_a_module_that_is_loaded_on_first_use(tmp_path):
+    """A module that the project imports inside a function is instrumented too.
+
+    The nested comparisons are out of reach for blind mutation in this number of runs, so the
+    fuzzer finds the last branch only with coverage feedback from the module.
+    """
+    pytest.importorskip("atheris")
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    package = tmp_path / "lazydemo"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "late.py").write_text(
+        "def nested(data):\n"
+        "    if len(data) > 3 and data[0] == 70:\n"
+        "        if data[1] == 85:\n"
+        "            if data[2] == 90:\n"
+        "                if data[3] == 90:\n"
+        "                    raise RuntimeError('reached the last branch')\n")
+    script = tmp_path / "fuzz_lazy.py"
+    script.write_text(
+        "import sys\n"
+        "from biofuzz import harness\n"
+        "with harness.instrumented_imports('lazydemo'):\n"
+        "    import lazydemo\n"
+        "def test_one_input(data):\n"
+        "    from lazydemo import late\n"
+        "    late.nested(data)\n"
+        "harness.run(test_one_input)\n")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("BIOFUZZ_")}
+    env["PYTHONPATH"] = os.pathsep.join([str(tmp_path), str(Path(harness.__file__).parent.parent)])
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    res = subprocess.run([sys.executable, str(script), "-runs=400000", "-seed=1", str(corpus)], env=env, cwd=tmp_path,
+                         capture_output=True, text=True, timeout=300)
+    assert "reached the last branch" in res.stdout + res.stderr

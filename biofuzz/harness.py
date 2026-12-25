@@ -731,6 +731,21 @@ def instrumented_imports(*packages: str):
         yield
 
 
+def _instrument_late_imports() -> None:
+    """Keep Atheris' import hook for the project's packages until the process ends.
+
+    A project loads some modules on first use, with an import inside a function. The block of
+    :func:`instrumented_imports` has ended by then, so Atheris left such a module without
+    instrumentation and the fuzzer got no feedback from its lines. Atheris registers the counters
+    of a module that is loaded during fuzzing before the next input runs.
+    """
+    if not _PACKAGES:
+        return
+    import atheris
+
+    atheris.instrument_imports(include=list(_PACKAGES)).__enter__()
+
+
 class Skipped(BaseException):
     """Ends an input with no result. A ``BaseException``, so that ``except Exception`` in a harness does not hide it."""
 
@@ -1386,6 +1401,7 @@ def run(test_one_input: Callable[[bytes], None], about: str | None = None, *, se
         return
     import atheris
 
+    _instrument_late_imports()
     atheris.Setup(sys.argv, test_one_input)
     atheris.Fuzz()
 
