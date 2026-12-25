@@ -26,7 +26,9 @@ import numpy as np
 from biofuzz import harness
 
 with harness.instrumented_imports("esm"):
+    import esm.models.esmfold2.paired_msa as paired_msa
     from esm.utils.msa.msa import MSA, FastMSA, a3m_deletion_counts
+    from esm.utils.parsing import FastaEntry
 
 import esmgen  # noqa: E402
 
@@ -362,7 +364,135 @@ def fast(p, msa, rows, headers, how):
                   check=f"fast {which}", expected=want, got=got.sequences, why=WHY)
 
 
-FUNCTIONS = [deletions, round_trip, stockholm, selection, joining, identity, greedy, fast]
+def pairing(p, msa, rows, headers, how):
+    """The paired alignment of several chains: rows join sequences of one species, the others follow one chain at a time."""
+    letters = paired_msa.protein_letter_to_res_type()
+    gap = letters["-"]
+    n_chains = p.int(1, 4)
+    chains, query_types, asym, res, text = {}, {}, [], [], []
+    tables = {}  # chain -> list of (residue types, deletion counts, species) per sequence
+    for c in range(n_chains):
+        length = p.int(1, 5)
+        depth = p.int(0, 5)
+        query = [p.pick("ACDEFGHIKLMNPQRSTVWY") for _ in range(length)]
+        query_types[c] = np.array([letters[x] for x in query], dtype=np.int64)
+        asym += [c] * length
+        res += list(range(length))
+        if p.int(0, 5) == 0:  # a token of a modified residue past the query length
+            asym.append(c)
+            res.append(length + p.int(0, 1))
+        if depth == 0:
+            chains[c] = None if p.bool() else MSA([])
+            tables[c] = [(tuple(query_types[c]), tuple([0.0] * length), -1)]
+            text.append(f"chain {c}: no alignment, query {''.join(query)}")
+            continue
+        entries, table = [], []
+        for i in range(depth):
+            matches = query if i == 0 else [p.pick("ACDEFGHIKLMNPQRSTVWY-X") for _ in range(length)]
+            sequence, counts = "", []
+            for x in matches:
+                inserted = p.int(1, 2) if p.int(0, 7) == 0 else 0
+                sequence += "".join(p.pick("acdy.") for _ in range(inserted)) + x
+                counts.append(float(inserted))
+            species = p.pick([-1, None, 1, 2, 3])
+            header = f"seq{i}" + ("" if species is None else f" key={species}") + (" extra" if p.bool() else "")
+            entries.append(FastaEntry(header, sequence))
+            table.append((tuple(letters[x] for x in matches), tuple(counts), -1 if species is None else species))
+        chains[c] = MSA(entries)
+        tables[c] = table
+        text.append(f"chain {c}: " + "; ".join(f">{e.header} {e.sequence}" for e in entries))
+    limits = {}
+    if p.int(0, 4) == 0:
+        limits = {p.pick(["max_pairs", "max_total", "max_seqs"]): p.int(1, 6)}
+    token_asym, token_res = np.array(asym, dtype=np.int64), np.array(res, dtype=np.int64)
+    harness.note("chains", text)
+    harness.note("tokens", {"asym": asym, "residue": res, **limits})
+    harness.code("from esm.models.esmfold2.paired_msa import construct_paired_msa", "from esm.utils.parsing import FastaEntry",
+                 "# chains: one MSA([FastaEntry(header, sequence), ...]) per chain as listed, None for a chain without alignment",
+                 f"residues, deletions, paired = construct_paired_msa(chains, query_types, np.array({asym}), np.array({res}), **{limits!r})", imports=IMPORTS)
+    with harness.rejects(strict=True) as r:
+        residues, deleted, paired = paired_msa.construct_paired_msa(chains, query_types, token_asym, token_res, **limits)
+    if not r.ok:
+        return
+    rows_out, tokens = residues.shape
+    harness.check(residues.shape == deleted.shape == paired.shape and tokens == len(asym) and rows_out >= 1, "The paired alignment does not have one column per token",
+                  check="paired: shape", expected=(">= 1", len(asym)), got=[residues.shape, deleted.shape, paired.shape], why=WHY)
+    if "max_seqs" in limits:
+        harness.check(rows_out <= limits["max_seqs"], "The paired alignment has more rows than max_seqs", check="paired: max_seqs", expected=limits["max_seqs"], got=rows_out, why=WHY)
+    again = paired_msa.construct_paired_msa(dict(reversed(list(chains.items()))), query_types, token_asym, token_res, **limits)
+    harness.check(all(np.array_equal(a, b) for a, b in zip((residues, deleted, paired), again)), "The paired alignment depends on the order in which the chains are given",
+                  check="paired: chain order", why=WHY)
+    # Which sequence of each chain does each row show? Only decided when the rows of a chain differ.
+    shared: dict[int, int] = {}
+    for c, table in tables.items():
+        for i, (_, _, species) in enumerate(table):
+            if i and species != -1:
+                shared[species] = shared.get(species, 0) + 1
+    shared_species = {s for s, count in shared.items() if count > 1}
+    seen: dict[tuple, int] = {}
+    last_paired_row, first_unpaired_row = 0, None
+    for row in range(rows_out):
+        species_of_row = set()
+        for c, table in tables.items():
+            columns = np.flatnonzero(token_asym == c)
+            width = len(table[0][0])
+            source = np.minimum(token_res[columns], width - 1)
+            flags = set(paired[row, columns].tolist())
+            harness.check(len(flags) == 1 and flags <= {0.0, 1.0}, "The paired flag is not one value of 0 or 1 for all tokens of a chain", check="paired: flag per chain",
+                          expected="0 or 1", got=sorted(flags), why=WHY)
+            flag = paired[row, columns[0]] == 1
+            shown = (tuple(residues[row, columns].tolist()), tuple(deleted[row, columns].tolist()))
+            options = [i for i, (types, counts, _) in enumerate(table) if (tuple(types[k] for k in source), tuple(counts[k] for k in source)) == shown]
+            empty = all(x == gap for x in shown[0]) and not any(shown[1])
+            harness.check(bool(options) or empty, "A row of the paired alignment shows residues or deletion counts that no sequence of the chain has", check="paired: row from the chain",
+                          expected=[t[0] for t in table], got=shown, why=WHY)
+            if row == 0:
+                harness.check(0 in options and flag, "The first row of the paired alignment is not the query of every chain, marked as paired", check="paired: query row",
+                              expected=table[0][0], got=shown, why=WHY)
+                continue
+            if len(options) != 1 or (empty and options):
+                if flag:
+                    species_of_row.add(None)  # cannot tell which sequence this is
+                continue
+            i = options[0]
+            seen[(c, i)] = seen.get((c, i), 0) + 1
+            species = table[i][2]
+            harness.check(i != 0, "A later row of the paired alignment shows the query of a chain again", check="paired: query once", got=row, why=WHY)
+            if flag:
+                species_of_row.add(species)
+                harness.check(species in shared_species, "A row marks a chain as paired, but its sequence there has no species that another sequence shares", check="paired: flag needs species",
+                              expected=sorted(shared_species), got=species, why=WHY)
+            else:
+                harness.check(species not in shared_species, "A sequence whose species another sequence shares is shown as not paired", check="paired: species gets the flag",
+                              expected="paired", got={"chain": c, "sequence": i, "species": species}, why=WHY)
+        if row == 0:
+            continue
+        known = species_of_row - {None}
+        harness.check(len(known) <= 1, "One row of the paired alignment joins sequences of different species as paired", check="paired: one species per row", expected="one species",
+                      got=sorted(known), why=WHY)
+        if paired[row].any():
+            last_paired_row = row
+        elif first_unpaired_row is None:
+            first_unpaired_row = row
+    harness.check(first_unpaired_row is None or first_unpaired_row > last_paired_row, "A row without any paired chain comes before a paired row", check="paired: paired rows first",
+                  expected="paired rows, then the rest", got={"first row without pairs": first_unpaired_row, "last paired row": last_paired_row}, why=WHY)
+    if limits:
+        return
+    for c, table in tables.items():
+        distinct = len({(t[0], t[1]) for t in table}) == len(table) and not any(all(x == gap for x in t[0]) and not any(t[1]) for t in table)
+        if not distinct or np.any(token_res[token_asym == c] >= len(table[0][0])):
+            continue
+        for i in range(1, len(table)):
+            count = seen.get((c, i), 0)
+            if table[i][2] in shared_species:
+                harness.check(count >= 1, "A sequence with a shared species is missing from the paired alignment", check="paired: nothing lost", expected=">= 1 row",
+                              got={"chain": c, "sequence": i, "rows": count}, why=WHY)
+            else:
+                harness.check(count == 1, "A sequence without a shared species is not in the paired alignment exactly once", check="paired: unpaired once", expected="1 row",
+                              got={"chain": c, "sequence": i, "rows": count}, why=WHY)
+
+
+FUNCTIONS = [deletions, round_trip, stockholm, selection, joining, identity, greedy, fast, pairing]
 
 
 def test_one_input(data: bytes) -> None:
