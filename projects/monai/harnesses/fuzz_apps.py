@@ -17,6 +17,9 @@ Every download reads a ``file://`` address inside the work folder. No request le
    ``monai_to_itk_affine`` and ``itk_to_monai_affine`` undo each other; ``monai_to_itk_ddf``.
 7. ``tcia``: ``TciaDataset`` on a local collection folder lists every series once, and its
    sections and cross validation folds are disjoint and complete.
+8. ``nnunet``: ``analyze_data``, ``create_new_data_copy`` and ``create_new_dataset_json`` on small
+   NIfTI files: one output file per image channel with the same voxels and affine, labels kept, one
+   new name per case, and a data set description that matches the arguments.
 """
 
 import hashlib
@@ -40,6 +43,7 @@ with harness.instrumented_imports("monai"):
     from monai.apps import CrossValidation, DecathlonDataset, MedNISTDataset, check_hash, download_and_extract, download_url, extractall
     import monai.apps.utils as apps_utils
     from monai.apps.deepgrow.dataset import create_dataset
+    from monai.apps.nnunet.utils import analyze_data, create_new_data_copy, create_new_dataset_json
     from monai.apps.utils import create_temp_dir, get_filename_from_url
     from monai.data import MetaTensor
     from monai.data.itk_torch_bridge import (
@@ -616,7 +620,75 @@ def mode_tcia(p, seed, work):
     check(not r.ok, f"TciaDataset accepts a wrong location ({refusal})", "tcia: wrong location is refused", "an error", refusal)
 
 
+def mode_nnunet(p, seed, work):
+    """The helpers that copy a MONAI data list into the folder layout of nnU-Net: one file per image channel, labels as whole numbers, and a new data set description."""
+    rng = np.random.default_rng(seed)
+    channels = p.int(1, 3)
+    shape = tuple(p.int(2, 5) for _ in range(3))
+    n_train, n_test = p.int(1, 3), p.int(0, 2)
+    test_key = p.pick(["testing", "validation"])
+    plain_test = p.bool()  # test cases as plain file names instead of dictionaries
+    affine = np.diag([p.pick([1.0, 2.0, 0.5]), p.pick([1.0, 1.5]), p.pick([1.0, 3.0]), 1.0])
+    affine[:3, 3] = [p.int(-5, 5), 0.0, p.int(-5, 5)]
+    data_dir, out_dir = os.path.join(work, "raw"), os.path.join(work, "nnunet")
+    for folder in (data_dir, *(os.path.join(out_dir, name) for name in ("imagesTr", "imagesTs", "labelsTr", "labelsTs"))):
+        os.makedirs(folder)
+    images, labels, datalist = {}, {}, {"training": [], test_key: []}
+    top = 0
+    for i in range(n_train + n_test):
+        key = "training" if i < n_train else test_key
+        array = np.round(rng.normal(size=(*shape, channels) if channels > 1 else shape), 3).astype(np.float32)
+        nib.save(nib.Nifti1Image(array, affine), os.path.join(data_dir, f"img{i}.nii.gz"))
+        images[i] = array
+        entry = {"image": f"img{i}.nii.gz"}
+        if key == "training" or p.bool():
+            label = rng.integers(0, p.int(1, 4), size=shape).astype(np.uint8)
+            nib.save(nib.Nifti1Image(label, affine), os.path.join(data_dir, f"seg{i}.nii.gz"))
+            labels[i] = label
+            entry["label"] = f"seg{i}.nii.gz"
+            if key == "training":
+                top = max(top, int(label.max()))
+        datalist[key].append(entry["image"] if key != "training" and plain_test and "label" not in entry else entry)
+    harness.note("case", dict(channels=channels, shape=shape, training=n_train, test=n_test, test_key=test_key))
+    harness.code(f"# {n_train + n_test} NIfTI images of shape {shape} with {channels} channel(s) in raw/, and a data list with the keys 'training' and {test_key!r}",
+                 "channels, classes = analyze_data(datalist, 'raw')", f"create_new_data_copy({test_key!r}, datalist, 'raw', channels, 'nnunet')")
+    got = analyze_data(datalist, data_dir)
+    check(tuple(got) == (channels, top), "analyze_data reports another number of channels or classes than the files hold", "nnunet: analyze_data", (channels, top), tuple(got))
+    create_new_data_copy(test_key, datalist, data_dir, channels, out_dir)
+    with open(os.path.join(out_dir, "datalist.json")) as f:
+        new_list = json.load(f)
+    names = [e["new_name"] for key in ("training", test_key) for e in new_list[key]]
+    check(names == [f"case_{i}" for i in range(n_train + n_test)] and [len(new_list["training"]), len(new_list[test_key])] == [n_train, n_test],
+          "create_new_data_copy does not give every case one new name in order", "nnunet: new names", [f"case_{i}" for i in range(n_train + n_test)], names)
+    for i in range(n_train + n_test):
+        folder, label_folder = ("imagesTr", "labelsTr") if i < n_train else ("imagesTs", "labelsTs")
+        for c in range(channels):
+            path = os.path.join(out_dir, folder, f"case_{i}_{c:04d}.nii.gz")
+            check(os.path.exists(path), "create_new_data_copy does not write one file per channel", "nnunet: channel files", path, sorted(os.listdir(os.path.join(out_dir, folder))))
+            copy = nib.load(path)
+            want = images[i][..., c] if channels > 1 else images[i]
+            check(np.allclose(np.asarray(copy.dataobj), want, atol=1e-6) and np.allclose(copy.affine, affine), "create_new_data_copy writes other voxels or another affine than the image has",
+                  "nnunet: image copy", want.flatten()[:6].tolist(), np.asarray(copy.dataobj).flatten()[:6].tolist())
+        label_path = os.path.join(out_dir, label_folder, f"case_{i}.nii.gz")
+        check(os.path.exists(label_path) == (i in labels), "create_new_data_copy writes a label for a case without one, or drops a label", "nnunet: label files", i in labels, os.path.exists(label_path))
+        if i in labels:
+            copy = nib.load(label_path)
+            check(np.array_equal(np.asarray(copy.dataobj), labels[i]) and np.allclose(copy.affine, affine), "create_new_data_copy writes another label volume", "nnunet: label copy")
+    modality = p.pick(["CT", ["T1", "T2", "FLAIR"]])
+    use_channels = 1 if isinstance(modality, str) else channels
+    target = os.path.join(out_dir, "dataset.json")
+    harness.code(f"create_new_dataset_json({modality!r}, {top}, {use_channels}, {n_train}, 'nnunet/dataset.json')")
+    create_new_dataset_json(modality, top, use_channels, n_train, target)
+    with open(target) as f:
+        described = json.load(f)
+    names = [modality] if isinstance(modality, str) else modality
+    want = {"channel_names": {str(c): names[c] for c in range(use_channels)}, "labels": {"background": 0, **{f"class{k + 1}": k + 1 for k in range(top)}}, "numTraining": n_train,
+            "file_ending": ".nii.gz"}
+    check(described == want, "create_new_dataset_json writes another description than its arguments give", "nnunet: dataset.json", want, described)
+
+
 MODES.append("tcia")
+MODES.append("nnunet")
 RUN = {name: globals()["mode_" + name] for name in MODES}
 
 
