@@ -431,7 +431,75 @@ def cleaning(p, items, prediction, lines):
                               why="The alignment steers the fold. Columns of another chain give a worse structure with no error.")
 
 
-FUNCTIONS = [round_trip, entities, features, alignment, cleaning]
+# Modified residues with their number of heavy atoms (from the chemical formula of the free compound).
+MODIFIED = {
+    "protein": {"SEP": 11, "TPO": 12, "PTR": 17, "MSE": 9, "HYP": 9, "MLY": 12, "CSO": 8},
+    "rna": {"5MC": 22, "PSU": 21, "OMG": 25, "H2U": 21},
+    "dna": {"5CM": 21},
+}
+
+
+def modified(p, items, prediction, lines):
+    """A modified residue becomes one token per atom, and the other residues stay as they are."""
+    kind = p.pick(["protein", "protein", "rna", "dna"])
+    length = p.int(2, 5)
+    if kind == "protein":
+        sequence, cls = esmgen.sequence(p, length), ProteinInput
+    else:
+        sequence, cls = "".join(p.pick("ACGU" if kind == "rna" else "ACGT") for _ in range(length)), RNAInput if kind == "rna" else DNAInput
+    spots = sorted({p.int(0, length - 1) for _ in range(p.int(1, 2))})
+    unknown = p.int(0, 5) == 0
+    mods = [Modification(position=i, ccd="UNL" if unknown else p.pick(sorted(MODIFIED[kind]))) for i in spots]
+    harness.feature("modified", kind, len(mods), unknown, spots[-1] == length - 1)
+    harness.note("modified chain", dict(kind=kind, sequence=sequence, modifications=[(m.position, m.ccd) for m in mods]))
+    harness.code(f"chain = {cls.__name__}(id='A', sequence={sequence!r}, modifications={mods!r})",
+                 "features, chains = prepare_esmfold2_input(StructurePredictionInput(sequences=[chain]), seed=0)",
+                 "print(features['residue_index'].tolist())", imports=IMPORTS)
+    with harness.rejects(strict=True) as r:
+        features, chains = prepare_esmfold2_input(
+            StructurePredictionInput(sequences=[cls(id="A", sequence=sequence, modifications=mods)]), seed=0)
+    if not r.ok:
+        return
+    why = ("A modified residue is given atom by atom, because the model has no single token for it. Atoms that are "
+           "missing, doubled or named for another atom describe another molecule than the user's.")
+    residue_index = features["residue_index"].reshape(-1).tolist()
+    counts = [residue_index.count(i) for i in range(length)]
+    by_spot = {m.position: m.ccd for m in mods}
+    if not unknown:
+        want = [MODIFIED[kind][by_spot[i]] - (0 if i == length - 1 else 1) if i in by_spot else 1 for i in range(length)]
+        harness.check(counts == want, "a chain with a modified residue has another number of tokens than its residues and atoms",
+                      check="modified token counts", expected=want, got=counts, why=why)
+    else:
+        harness.check(all(counts[i] == 1 for i in range(length) if i not in by_spot) and all(counts[i] >= 1 for i in by_spot),
+                      "an unmodified residue beside an unknown modification is not one token", check="unknown modification keeps the rest",
+                      expected=1, got=counts, why=why)
+    valid = features["atom_attention_mask"].reshape(-1).bool()
+    owner = features["atom_to_token"].reshape(-1)[valid].tolist()
+    names = ["".join(chr(int(c) + 32) for c in row).strip() for row in features["ref_atom_name_chars"].reshape(-1, 4)[valid].tolist()]
+    for spot in by_spot:
+        tokens = [t for t, i in enumerate(residue_index) if i == spot]
+        per_token = [owner.count(t) for t in tokens]
+        harness.check(per_token == [1] * len(tokens), "a token of a modified residue does not hold exactly one atom",
+                      check="modified one atom per token", expected=[1] * len(tokens), got=per_token, why=why)
+        atom_names = [n for n, t in zip(names, owner) if t in set(tokens)]
+        harness.check(len(set(atom_names)) == len(atom_names), "two atoms of a modified residue carry the same name",
+                      check="modified atom names are distinct", expected="distinct names", got=atom_names,
+                      why="The atom name is what the model and the written structure use to tell atoms apart. "
+                          "Two atoms with one name cannot be told apart, and one of them is read as the other.")
+        if unknown and kind == "protein":
+            harness.check(atom_names == ["N", "CA", "C", "O"], "an unknown protein modification is not given as its backbone atoms",
+                          check="unknown modification backbone", expected=["N", "CA", "C", "O"], got=atom_names, why=why)
+    res_type = features["res_type"].reshape(-1).tolist()
+    plain = StructurePredictionInput(sequences=[cls(id="A", sequence=sequence)])
+    base_features, _ = prepare_esmfold2_input(plain, seed=0)
+    base_type = base_features["res_type"].reshape(-1).tolist()
+    kept = [res_type[residue_index.index(i)] for i in range(length) if i not in by_spot]
+    harness.check(kept == [base_type[i] for i in range(length) if i not in by_spot],
+                  "a modification changes the type of another residue", check="modified keeps other residues",
+                  expected=[base_type[i] for i in range(length) if i not in by_spot], got=kept, why=why)
+
+
+FUNCTIONS = [round_trip, entities, features, alignment, cleaning, modified]
 
 
 def test_one_input(data: bytes) -> None:
