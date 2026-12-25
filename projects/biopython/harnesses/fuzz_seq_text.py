@@ -15,12 +15,15 @@
    changing case, replacing letters, complementing and transcribing such a sequence must give the
    letters and the unknown regions that the same steps give on a plain list of letters, and
    reading an unknown position must fail instead of returning a letter.
+3. ``lazy``: a sequence may keep its letters in a file and load them on demand. Biopython offers a
+   base class for such storage, with the methods of ``bytes``. Each of those methods, and each
+   ``Seq`` method on top of such storage, must give the result that the loaded letters give.
 """
 
 from biofuzz import harness
 
 with harness.instrumented_imports("Bio"):
-    from Bio.Seq import MutableSeq, Seq, UndefinedSequenceError
+    from Bio.Seq import MutableSeq, Seq, SequenceDataAbstractBaseClass, UndefinedSequenceError
 
 WHY = ("Sequences are cut, joined and searched in every analysis. A text method that differs from Python's, or an unknown region that "
        "turns into letters, gives wrong sequences with no error.")
@@ -332,18 +335,104 @@ def mode_partial(p):
         check(str(seq) == "".join(model), "A sequence whose letters are all known does not give them as text", "partial: text", "".join(model), str(seq))
 
 
+class Lazy(SequenceDataAbstractBaseClass):
+    """Letters that are read on demand, as a file-backed sequence does."""
+
+    def __init__(self, stored: bytes):
+        self.stored = stored
+        super().__init__()
+
+    def __len__(self):
+        return len(self.stored)
+
+    def __getitem__(self, key):
+        return self.stored[key]
+
+
+LAZY_SETUP = ["class Lazy(SequenceDataAbstractBaseClass):", "    def __init__(self, stored):", "        self.stored = stored", "        super().__init__()",
+              "    def __len__(self):", "        return len(self.stored)", "    def __getitem__(self, key):", "        return self.stored[key]"]
+
+
+def outcome(fn):
+    """The result of a call, or the type of error it raises."""
+    try:
+        return plain(fn())
+    except (ValueError, TypeError, IndexError, UndefinedSequenceError, OverflowError) as error:
+        return type(error).__name__
+
+
+def mode_lazy(p):
+    text = word(p, 14)
+    loaded = text.encode()
+    lazy = Lazy(loaded)
+    other = word(p, 4).encode()
+    start = p.pick([None, 0, 1, -2, 5])
+    end = p.pick([None, 3, -1, 20])
+    count = p.int(-1, 3)
+    table = bytes.maketrans(b"ACGT", b"TGCA")
+    data_calls = {
+        "bytes": lambda d: bytes(d),
+        "hash": lambda d: hash(d),
+        "==": lambda d: d == other, "<": lambda d: d < other, "<=": lambda d: d <= other, ">": lambda d: d > other, ">=": lambda d: d >= other,
+        "+": lambda d: d + other, "radd": lambda d: other + d, "*": lambda d: d * count, "in": lambda d: other in d,
+        "decode": lambda d: d.decode("ASCII"),
+        "count": lambda d: d.count(other, start, end), "find": lambda d: d.find(other, start, end), "rfind": lambda d: d.rfind(other, start, end),
+        "index": lambda d: d.index(other, start, end), "rindex": lambda d: d.rindex(other, start, end),
+        "startswith": lambda d: d.startswith(other, start, end), "endswith": lambda d: d.endswith(other, start, end),
+        "split": lambda d: d.split(other or None, count), "rsplit": lambda d: d.rsplit(other or None, count),
+        "strip": lambda d: d.strip(other or None), "lstrip": lambda d: d.lstrip(other or None), "rstrip": lambda d: d.rstrip(other or None),
+        "removeprefix": lambda d: d.removeprefix(other), "removesuffix": lambda d: d.removesuffix(other),
+        "upper": lambda d: d.upper(), "lower": lambda d: d.lower(), "isupper": lambda d: d.isupper(), "islower": lambda d: d.islower(),
+        "replace": lambda d: d.replace(other, b"N"), "translate": lambda d: d.translate(table, other),
+    }
+    name = p.pick(sorted(data_calls))
+    harness.note("lazy", dict(letters=text, method=name, argument=other, start=start, end=end, count=count))
+    harness.code(*LAZY_SETUP, f"data = Lazy({loaded!r})", f"# method {name} with argument {other!r}, start {start}, end {end}, count {count}",
+                 imports=["from Bio.Seq import Seq, SequenceDataAbstractBaseClass"])
+    got, want = outcome(lambda: data_calls[name](lazy)), outcome(lambda: data_calls[name](loaded))
+    check(got == want, f"A sequence that loads its letters on demand gives another result for {name} than its loaded letters", f"lazy: storage method {name} equals bytes", want, got)
+    check(lazy.defined is True and lazy.defined_ranges == (((0, len(text)),) if text else ()), "Storage that holds every letter does not report all of them as known",
+          "lazy: all letters are reported as known", ((0, len(text)),), (lazy.defined, lazy.defined_ranges))
+
+    # The same letters behind a Seq: every Seq method must agree with a Seq of loaded letters.
+    argument, _ = wrap(p, other.decode())
+    seq_calls = {
+        "str": lambda q: str(q), "len": lambda q: len(q), "==": lambda q: q == argument, "<": lambda q: q < argument, ">=": lambda q: q >= argument,
+        "+": lambda q: q + argument, "radd": lambda q: argument + q, "*": lambda q: q * count, "in": lambda q: argument in q,
+        "item": lambda q: q[start or 0], "slice": lambda q: q[start:end], "step": lambda q: q[::-1],
+        "count": lambda q: q.count(argument), "count_overlap": lambda q: q.count_overlap(argument), "find": lambda q: q.find(argument, start or 0),
+        "rfind": lambda q: q.rfind(argument), "index": lambda q: q.index(argument), "startswith": lambda q: q.startswith(argument), "endswith": lambda q: q.endswith(argument),
+        "split": lambda q: q.split(argument or None), "rsplit": lambda q: q.rsplit(argument or None, count), "strip": lambda q: q.strip(argument or None),
+        "lstrip": lambda q: q.lstrip(argument or None), "rstrip": lambda q: q.rstrip(argument or None), "removeprefix": lambda q: q.removeprefix(argument),
+        "removesuffix": lambda q: q.removesuffix(argument), "upper": lambda q: q.upper(), "lower": lambda q: q.lower(), "isupper": lambda q: q.isupper(), "islower": lambda q: q.islower(),
+        "replace": lambda q: q.replace(argument, "N"), "complement": lambda q: q.complement(), "reverse_complement": lambda q: q.reverse_complement(),
+        "transcribe": lambda q: q.transcribe(), "translate": lambda q: q.translate(), "hash": lambda q: hash(q), "join": lambda q: q.join([argument, argument]),
+        "search": lambda q: list(q.search([argument])) if len(argument) else [], "mutable": lambda q: MutableSeq(q), "bytes": lambda q: bytes(q),
+        "defined": lambda q: (q.defined, q.defined_ranges),
+    }
+    name = p.pick(sorted(seq_calls))
+    harness.note("lazy Seq method", name)
+    harness.code(f"seq = Seq(Lazy({loaded!r}))", f"# Seq method {name} with argument {argument!r}, start {start}, end {end}, count {count}")
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        got, want = outcome(lambda: seq_calls[name](Seq(lazy))), outcome(lambda: seq_calls[name](Seq(text)))
+    check(got == want, f"A Seq over letters that load on demand gives another result for {name} than a Seq of the same letters", f"lazy: Seq method {name} equals a plain Seq", want, got)
+
+
 def test_one_input(data: bytes) -> None:
     p = harness.Params(data)
-    mode = p.pick(["text", "partial"])
+    mode = p.pick(["text", "partial", "lazy"])
     harness.feature("mode", mode)
-    (mode_text if mode == "text" else mode_partial)(p)
+    {"text": mode_text, "partial": mode_partial, "lazy": mode_lazy}[mode](p)
 
 
 def seeds():
     short = [bytes([j * 29 % 256] * (6 + 3 * j)) + bytes([j % 23]) for j in range(24)]
     # Long inputs with mixed bytes: every option of a mode gets a seed, not only its default.
     mixed = [bytes((j * 53 + k * (2 * j + 7) + (k * k) % 11) % 256 for k in range(40 + 12 * j)) + bytes([j % 23]) for j in range(23)]
-    return [fill + bytes([i]) for i in range(2) for fill in short + mixed]
+    return [fill + bytes([i]) for i in range(3) for fill in short + mixed]
 
 
 if __name__ == "__main__":
