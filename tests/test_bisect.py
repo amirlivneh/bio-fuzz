@@ -195,7 +195,8 @@ def test_labels_follow_from_the_answer(repo):
     assert labels(status="found") == both
     assert labels(status="found", signature="demo|t|behavior change: x") == culprit
     assert labels(status="origin", kind="absent", why="`demo.f` does not exist") == culprit
-    assert labels(status="oldest", kind="root") == culprit
+    assert labels(status="oldest", kind="root", commit=ids["first"]) == culprit
+    assert labels(status="oldest", kind="root") == set()  # the package had another name before
     assert labels(status="masked", why="KeyError", candidates=[ids["first"]]) == regression
     assert labels(status="range", kind=PASSES, candidates=[ids["bad"]]) == regression
     for kw in ({"kind": "absent", "why": "`demo.f` does not exist", "proven": False}, {"kind": "parameter", "why": new_parameter},

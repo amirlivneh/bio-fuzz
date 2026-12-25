@@ -982,6 +982,9 @@ def lines_for(project: Project, history: History, r: Result, dev: str) -> list[s
         if len(r.candidates) <= 10:
             out += [f"  - {link(project, history.info(c))}" for c in r.candidates]
         out.append(f"- {held}")
+    elif r.kind == "root" and history.parents(r.commit):  # the project was renamed, or added the package later
+        out += [f"- **No introducing commit found.** The bug is at least as old as {link(project, bad)}",
+                "- That is the first commit that has the package under its present name.", f"- {held}"]
     elif r.kind == "root":
         out += [f"- **Present since the first commit of the package:** {link(project, bad)}", f"- {held}"]
     else:
