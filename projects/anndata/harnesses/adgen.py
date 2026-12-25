@@ -432,3 +432,22 @@ def misaligned(adata) -> list[str]:
     if adata.raw is not None and adata.raw.X is not None and (adata.raw.X.shape[0] != n or adata.raw.X.shape[1] != len(adata.raw.var_names)):
         bad.append(f"raw.X {adata.raw.X.shape}")
     return bad
+
+
+def seeds(*counts: int, per: int = 4) -> list[bytes]:
+    """Starting inputs for a harness whose first draws select a mode.
+
+    ``counts`` holds the number of options of the first draw, of the second draw, and so on.
+    The result has ``per`` inputs of several sizes for each combination, so a short run reaches
+    every mode at once. Values are read from the end of an input: the last byte holds the first draw.
+    """
+    import itertools
+    import random
+
+    out = []
+    for number, picks in enumerate(itertools.product(*(range(count) for count in counts))):
+        for index in range(per):
+            rng = random.Random(number * 1000 + index)
+            size = (24, 96, 256, 600)[index % 4]
+            out.append(bytes(rng.randrange(256) for _ in range(size)) + bytes(reversed(picks)))
+    return out

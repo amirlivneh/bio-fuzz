@@ -247,4 +247,4 @@ def test_one_input(data: bytes) -> None:
 
 
 if __name__ == "__main__":
-    harness.run(test_one_input, about=__doc__)
+    harness.run(test_one_input, about=__doc__, seeds=lambda: adgen.seeds(2))

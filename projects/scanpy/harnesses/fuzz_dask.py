@@ -275,4 +275,4 @@ def run(p, name, mem, lazy):
 
 
 if __name__ == "__main__":
-    harness.run(test_one_input, about=__doc__)
+    harness.run(test_one_input, about=__doc__, seeds=lambda: scgen.seeds(2, 11))
