@@ -23,6 +23,9 @@ input draws tensors or sequences and checks one helper against a plain reference
    token masking keeps special tokens, and the documented refusals hold.
 10. ``SequentialDataclass``: a slice or a join of a record moves every field together, and a
    field of another length is refused.
+11. The fp8 (8-bit float) copies of the ESM C projections: a stored weight stays within 8-bit
+   rounding of its source, each copy gives the output of its stored weights, and
+   ``convert_esmc_to_fp8_`` swaps every projection inside the transformer blocks and nothing else.
 """
 
 import types
@@ -682,7 +685,153 @@ def sequential(p):
     harness.check(not r.ok, "A record accepts a field that is longer than its sequence", check="record refuses a length mismatch", expected="ValueError", got="a record", why=why)
 
 
-FUNCTIONS = [slicing, stacking, packing, gathering, neighbours, radial, ranges, joining, adapter, sequential]
+def eight_bit(p):
+    """The fp8 (8-bit float) copy of the ESM C projections gives the output of its own stored weights."""
+    import torch.nn as nn
+    import torch.nn.functional as F
+
+    from esm.models.esmc.layers import EsmcLayerNormLinear, EsmcLayerNormMLP
+    from esm.models.esmfold2 import fp8
+
+    generator = torch.Generator().manual_seed(p.int(0, 10_000))
+    width = p.int(1, 12)
+    scale = p.pick([1e-6, 0.02, 1.0, 300.0])
+    rows = p.int(1, 5)
+    kind = p.pick(["rows", "linear", "norm linear", "mlp", "convert"])
+    harness.note("fp8", dict(kind=kind, width=width, weight_scale=scale, rows=rows))
+    why = ("The fp8 copy replaces the model's projections to halve memory. A weight that is stored in the wrong scale, or a layer that is swapped for another kind, changes "
+           "every prediction of the folded structure without an error.")
+
+    def draw(*shape):
+        values = torch.randn(*shape, generator=generator) * scale
+        if p.bool() and values.numel():
+            values[p.int(0, shape[0] - 1)] = 0.0  # a row of zeros has no largest value to scale by
+        return values
+
+    def stored(linear):
+        return linear.weight_fp8.view(torch.float8_e4m3fn).float() * linear.weight_scale.view(torch.float32)
+
+    def close_to_source(got, want, what):
+        # e4m3 keeps 3 mantissa bits: one part in 16 of the value, plus the smallest step of the row
+        step = want.abs().amax(dim=-1, keepdim=True).clamp(min=1e-12) / fp8._FP8_MAX
+        bad = (got - want).abs() > want.abs() / 16 + step * 2.0**-9 + 1e-30
+        harness.check(not bool(bad.any()), f"The fp8 copy of {what} is further from the source values than 8-bit rounding allows", check=f"fp8: {what} within rounding",
+                      expected=want[bad][:4].tolist(), got=got[bad][:4].tolist(), why=why)
+
+    if kind == "rows":
+        x = draw(rows, width * 2)
+        swiglu, norm = p.bool(), p.bool()
+        weight, bias = torch.rand(width * (1 if swiglu else 2), generator=generator) + 0.5, torch.randn(width * (1 if swiglu else 2), generator=generator)
+        want = x
+        if swiglu:
+            gate, up = x.chunk(2, dim=-1)
+            want = F.silu(gate) * up
+        if norm:
+            want = F.layer_norm(want, want.shape[-1:], weight, bias, 1e-5)
+        harness.code(f"q, scale = fp8._quantize_rows(x, swiglu={swiglu}, norm={'(weight, bias, 1e-5)' if norm else None})")
+        q, row_scale = fp8._quantize_rows(x, swiglu=swiglu, norm=(weight, bias, 1e-5) if norm else None)
+        harness.check(q.dtype == torch.float8_e4m3fn and q.shape == want.shape and row_scale.shape == (rows, 1), "Row quantization returns another type or shape",
+                      check="fp8: quantized rows have the fp8 type and one scale per row", expected=(tuple(want.shape), (rows, 1)), got=(str(q.dtype), tuple(q.shape), tuple(row_scale.shape)), why=why)
+        back = q.float() * row_scale
+        harness.check(bool(torch.isfinite(back).all()), "Row quantization gives a value that is not finite", check="fp8: quantized rows are finite", expected="finite", got=back.flatten()[:6].tolist(), why=why)
+        close_to_source(back, want, "a row of activations")
+        return
+    if kind == "linear":
+        out_width = p.int(1, 8)
+        source = nn.Linear(width, out_width, bias=False)
+        with torch.no_grad():
+            source.weight.copy_(draw(out_width, width))
+        copy = fp8._fp8_counterpart(source)
+        with_bias = fp8._fp8_counterpart(nn.Linear(width, out_width, bias=True))
+        harness.check(isinstance(copy, fp8.Fp8Linear) and with_bias is None, "A Linear layer with a bias gets an fp8 copy, or one without a bias gets none",
+                      check="fp8: only a Linear without a bias is replaced", expected=("Fp8Linear", None), got=(type(copy).__name__, type(with_bias).__name__), why=why)
+        close_to_source(stored(copy), source.weight.detach(), "a Linear weight")
+        dtype = p.pick([torch.float32, torch.float64, torch.bfloat16])
+        copy = copy.to(dtype)
+        harness.check(copy.weight_fp8.dtype == torch.uint8 and copy.weight_scale.dtype == torch.int32, "A cast of the module changes the stored fp8 weight",
+                      check="fp8: a cast of the module keeps the stored weight", expected=("uint8", "int32"), got=(str(copy.weight_fp8.dtype), str(copy.weight_scale.dtype)), why=why)
+        x = torch.randn(rows, width, generator=generator).to(dtype)
+        got = copy(x)
+        want = F.linear(x, stored(copy).to(dtype))
+        harness.check(got.dtype == dtype and torch.allclose(got.double(), want.double(), rtol=1e-4, atol=1e-6, equal_nan=True), "Fp8Linear gives another output than its stored weight does",
+                      check="fp8: Fp8Linear equals a Linear with the stored weight", expected=want.flatten()[:4].tolist(), got=got.flatten()[:4].tolist(), why=why)
+        return
+
+    def set_norm(module):
+        with torch.no_grad():
+            module.layer_norm_weight.copy_(torch.rand(module.layer_norm_weight.shape, generator=generator) + 0.5)
+            module.layer_norm_bias.copy_(torch.randn(module.layer_norm_bias.shape, generator=generator))
+
+    def norm_linear():
+        module = EsmcLayerNormLinear(width, p.int(1, 8))
+        set_norm(module)
+        with torch.no_grad():
+            module.weight.copy_(draw(*module.weight.shape))
+        return module
+
+    def mlp():
+        module = EsmcLayerNormMLP(width, p.int(1, 6))
+        set_norm(module)
+        with torch.no_grad():
+            module.fc1_weight.copy_(draw(*module.fc1_weight.shape))
+            module.fc2_weight.copy_(draw(*module.fc2_weight.shape))
+        return module
+
+    def reference(copy, x):
+        """The same layer in plain float32 with the weights that the fp8 copy stores."""
+        if isinstance(copy, fp8.Fp8Linear):
+            return F.linear(x, stored(copy))
+        x = F.layer_norm(x, x.shape[-1:], copy.layer_norm_weight, copy.layer_norm_bias, copy.eps)
+        if isinstance(copy, fp8.Fp8LayerNormLinear):
+            return F.linear(x, stored(copy.linear))
+        gate, up = F.linear(x, stored(copy.fc1)).chunk(2, dim=-1)
+        return F.linear(F.silu(gate) * up, stored(copy.fc2))
+
+    x = torch.randn(rows, p.int(1, 3), width, generator=generator)
+    if kind in ("norm linear", "mlp"):
+        source = norm_linear() if kind == "norm linear" else mlp()
+        copy = fp8._fp8_counterpart(source)
+        expected_type = fp8.Fp8LayerNormLinear if kind == "norm linear" else fp8.Fp8LayerNormMLP
+        harness.check(type(copy) is expected_type, "A projection is replaced by the fp8 copy of another kind of layer", check="fp8: each layer gets the copy of its own kind",
+                      expected=expected_type.__name__, got=type(copy).__name__, why=why)
+        for name, weight in ([("the projection weight", (copy.linear, source.weight))] if kind == "norm linear" else
+                             [("the first MLP weight", (copy.fc1, source.fc1_weight)), ("the second MLP weight", (copy.fc2, source.fc2_weight))]):
+            close_to_source(stored(weight[0]), weight[1].detach(), name)
+        with torch.no_grad():
+            got, want = copy(x), reference(copy, x)
+        harness.check(got.shape == want.shape and torch.allclose(got, want, rtol=1e-4, atol=1e-6, equal_nan=True), f"The fp8 copy of the {kind} layer gives another output than its stored weights do",
+                      check=f"fp8: {kind} copy equals the plain layer with the stored weights", expected=want.flatten()[:4].tolist(), got=got.flatten()[:4].tolist(), why=why)
+        return
+
+    class Block(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.qkv = norm_linear() if p.bool() else nn.Identity()
+            self.out = nn.Linear(width, width, bias=p.bool())
+            self.ffn = nn.Sequential(mlp()) if p.bool() else mlp()
+
+    model = nn.Module()
+    model.transformer = nn.Module()
+    blocks = [Block() for _ in range(p.int(0, 3))]
+    model.transformer.blocks = nn.ModuleList(blocks)
+    model.head = nn.Linear(width, 3, bias=False)  # outside the transformer blocks: stays as it is
+    expected = sum((not isinstance(b.qkv, nn.Identity)) + (b.out.bias is None) + 1 for b in blocks)
+    kinds_before = [(type(b.qkv).__name__, b.out.bias is None) for b in blocks]
+    harness.code("swapped = fp8.convert_esmc_to_fp8_(model)")
+    swapped = fp8.convert_esmc_to_fp8_(model)
+    harness.check(swapped == expected, "convert_esmc_to_fp8_ reports another number of swapped layers than the model holds", check="fp8: number of swapped layers", expected=expected, got=swapped, why=why)
+    harness.check(isinstance(model.head, nn.Linear), "convert_esmc_to_fp8_ changes a layer outside the transformer blocks", check="fp8: layers outside the blocks stay", expected="Linear",
+                  got=type(model.head).__name__, why=why)
+    for (qkv_kind, no_bias), block in zip(kinds_before, model.transformer.blocks):
+        ffn = block.ffn[0] if isinstance(block.ffn, nn.Sequential) else block.ffn
+        got = (type(block.qkv).__name__, type(block.out).__name__, type(ffn).__name__)
+        want = ("Identity" if qkv_kind == "Identity" else "Fp8LayerNormLinear", "Fp8Linear" if no_bias else "Linear", "Fp8LayerNormMLP")
+        harness.check(got == want, "convert_esmc_to_fp8_ leaves a projection in float32, or swaps a layer that it must keep", check="fp8: every projection of a block is swapped", expected=want, got=got, why=why)
+    again = fp8.convert_esmc_to_fp8_(model)
+    harness.check(again == 0, "A second conversion swaps layers that are fp8 already", check="fp8: converting twice changes nothing", expected=0, got=again, why=why)
+
+
+FUNCTIONS = [slicing, stacking, packing, gathering, neighbours, radial, ranges, joining, adapter, sequential, eight_bit]
 
 
 def test_one_input(data: bytes) -> None:
