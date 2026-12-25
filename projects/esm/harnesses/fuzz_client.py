@@ -57,6 +57,7 @@ from biofuzz import harness
 with harness.instrumented_imports("esm"):
     import esm.sdk.api as api
     from esm.sdk import base_forge_client
+    from esm.sdk import sagemaker as sagemaker_clients
     from esm.sdk.batch import BatchError, BatchSubmission, BatchTimeoutError
     from esm.sdk.forge import (
         ESM3ForgeInferenceClient,
@@ -2128,7 +2129,121 @@ def task_handles(p):
         close(client)
 
 
-FUNCTIONS = [values, esm3, sampling, esmc, folding, errors, batch, parallel, handles, refusals, proteins, task_handles]
+class _Endpoint:
+    """Stand-in for the boto3 SageMaker runtime: it answers an invocation from ``server.reply``."""
+
+    def __init__(self, server: Server, wrong_endpoint: bool, fails: bool) -> None:
+        self.server, self.wrong_endpoint, self.fails = server, wrong_endpoint, fails
+        self.calls: list[dict] = []
+
+    def invoke_endpoint(self, **kwargs):
+        self.calls.append(kwargs)
+        if self.fails:
+            raise ConnectionError("stand-in failure")
+        body = json.loads(kwargs["Body"])
+        endpoint = body["endpoint"]
+        reply = self.server.reply(endpoint, body[endpoint], {})
+        self.server.sent.append(reply)
+        named = "other" if self.wrong_endpoint else endpoint
+        return {"Body": io.BytesIO(json.dumps({"endpoint": named, endpoint: reply}).encode())}
+
+
+def sagemaker(p):
+    """A SageMaker client returns what the Forge client returns for the same reply."""
+    call = p.pick(["encode", "decode", "fold"])
+    trouble = p.pick(["", "", "", "wrong endpoint", "failure"])
+    harness.feature("sagemaker", call, trouble)
+    server = Server("json")
+    runtime = _Endpoint(server, trouble == "wrong endpoint", trouble == "failure")
+    name = p.pick(["endpoint-a", "esm3-open-endpoint"])
+    model = p.pick(FOLD_MODELS) if call == "fold" else p.pick(["esm3-open", "esm3-medium-2024-08"])
+    import boto3
+
+    real = boto3.client
+    boto3.client = lambda *args, **kwargs: runtime
+    try:
+        if call == "fold":
+            client = sagemaker_clients.SequenceStructureSageMakerClient(name, model=model)
+            forge_client = SequenceStructureForgeInferenceClient(model=model, url=URL, token="token", min_retry_wait=0, max_retry_wait=0)
+        else:
+            client = sagemaker_clients.ESM3SageMakerClient(name, model=model)
+            forge_client = ESM3ForgeInferenceClient(model, url=URL, token="token", min_retry_wait=0, max_retry_wait=0)
+    finally:
+        boto3.client = real
+    connect(forge_client, server)
+    try:
+        if call == "encode":
+            prot, length = protein(p)
+            structure = [p.int(0, 4100) for _ in range(length)] if prot.coordinates is not None else None
+            server.reply = lambda endpoint, body, headers: {"outputs": {
+                "sequence": None if body["inputs"]["sequence"] is None else [ord(c) for c in body["inputs"]["sequence"]],
+                "structure": structure, "coordinates": body["inputs"]["coordinates"], "secondary_structure": None,
+                "sasa": None, "function": None, "residue_annotation": None},
+                "potential_sequence_of_concern": bool(body.get("potential_sequence_of_concern", False))}
+            args, kwargs, setup = (prot,), {}, protein_setup(prot)
+        elif call == "decode":
+            prot, length = protein_tensor(p)
+            server.reply = lambda endpoint, body, headers: {"outputs": {
+                "sequence": None if body["inputs"]["sequence"] is None else "".join(chr(65 + t % 26) for t in body["inputs"]["sequence"]),
+                "secondary_structure": None, "sasa": None, "function": None, "coordinates": body["inputs"]["coordinates"],
+                "plddt": None, "ptm": None}}
+            args, kwargs, setup = (prot,), {}, tensor_setup(prot)
+        else:
+            chains, kwargs = fold_inputs(p)
+            server.reply = lambda endpoint, body, headers: fold_reply(body)
+            args, setup = (), [f"kwargs = {kwargs!r}"]
+        made = "SequenceStructureSageMakerClient" if call == "fold" else "ESM3SageMakerClient"
+        harness.code(
+            "import io, json, boto3",
+            "import esm.sdk.api as api",
+            "from esm.sdk import sagemaker",
+            "class Runtime:",
+            "    def invoke_endpoint(self, **kwargs):",
+            "        body = json.loads(kwargs['Body'])",
+            "        return {'Body': io.BytesIO(json.dumps({'endpoint': body['endpoint'], body['endpoint']: reply}).encode())}",
+            "boto3.client = lambda *args, **kwargs: Runtime()  # no AWS account is needed",
+            f"client = sagemaker.{made}({name!r}, model={model!r})",
+            *setup,
+            "reply = ...  # the answer of the endpoint",
+            f"got = client.{call}({'protein' if args else '**kwargs'})",
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            want = getattr(forge_client, call)(*args, **kwargs)
+            with harness.rejects(RuntimeError, AssertionError, TypeError, strict=False) as r:
+                got = getattr(client, call)(*args, **kwargs)
+        if trouble:
+            harness.check(not r.ok or isinstance(got, api.ESMProteinError),
+                          f"a SageMaker {call} returns a result after the endpoint failed or answered for another call",
+                          check="sagemaker reports a bad answer", expected="an error", got=repr(got)[:300] if r.ok else None,
+                          why="A result that belongs to another call is a wrong prediction with no error.")
+            return
+        harness.check(r.ok, f"a SageMaker {call} raises for a valid answer of the endpoint", check="sagemaker call succeeds",
+                      expected="a result", got=repr(r.error), why=WHY)
+        if not r.ok:
+            return
+        harness.check(same(got, want), f"a SageMaker {call} and a Forge {call} return different results for the same reply",
+                      check="sagemaker matches forge", expected=plain(want), got=plain(got),
+                      why="Both clients are documented as the same client with another transport, so the same reply "
+                          "must give the same protein.")
+        sent = runtime.calls[0]
+        body = json.loads(sent["Body"])
+        forge_body = server.calls[0][1]
+        harness.check(sent["EndpointName"] == name and body["endpoint"] == call and body["api_ver"] == "v1",
+                      "a SageMaker call names another endpoint than the caller's", check="sagemaker names the endpoint",
+                      expected=[name, call], got=[sent["EndpointName"], body.get("endpoint")],
+                      why="The request reaches another model than the one the caller chose.")
+        mine = {k: v for k, v in body[call].items() if k != "potential_sequence_of_concern"}
+        theirs = {k: v for k, v in forge_body.items() if k != "potential_sequence_of_concern"}
+        harness.check(mine == theirs and body["model"] == body[call]["model"],
+                      "a SageMaker call sends another request than the Forge call",
+                      check="sagemaker sends the request", expected=theirs, got=mine,
+                      why="A field that is lost on the way is replaced by the default of the server, and the result differs.")
+    finally:
+        close(forge_client)
+
+
+FUNCTIONS = [values, esm3, sampling, esmc, folding, errors, batch, parallel, handles, refusals, proteins, task_handles, sagemaker]
 
 
 def test_one_input(data: bytes) -> None:
