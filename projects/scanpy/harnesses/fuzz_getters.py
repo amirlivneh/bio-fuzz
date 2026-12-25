@@ -18,6 +18,10 @@ and arrays in ``obsm`` and ``varm`` (dense, sparse and data frames), the setting
    pandas ``groupby``.
 6. ``sc.get.rank_genes_groups_df`` (``group`` list, ``pval_cutoff``, ``log2fc_min`` / ``log2fc_max``,
    ``gene_symbols``): exactly the rows of ``uns`` that pass the cutoffs.
+7. The ``mask`` argument of ``pca`` (genes) and ``scale`` (cells) as text, as an accessor, as a
+   boolean array and in the legacy spelling: all forms agree, the genes outside the mask get
+   zero loadings, the cells outside the mask keep their values, and the documented refusals of
+   ``mask`` and ``use`` hold.
 """
 
 import sys
@@ -587,7 +591,98 @@ def online_queries(p, adata):
                           got=(servers, [call[1] for call in queries]), why=why)
 
 
-FUNCTIONS = [obs_df, var_df, get_pca, routing, aggregate, rank_df, online_queries]
+def selections(p, adata):
+    from anndata.acc import A
+
+    n, m = adata.shape
+    if n < 5 or m < 4:
+        return
+    fn = p.pick(["pca", "scale", "refusals"])
+    dim, size = ("obs", n) if fn == "scale" else ("var", m)
+    flags = np.array([p.bool() for _ in range(size)])
+    flags[: 3] = True  # enough cells or genes inside the mask
+    frame = adata.obs if dim == "obs" else adata.var
+    frame["flag"] = flags
+    frame["number"] = np.arange(size)
+    adata.X = scgen.dense(adata.X).astype(np.float64)
+    harness.code(f"adata.{dim}['flag'] = {flags.tolist()!r}", "adata.X = np.asarray(adata.X.todense() if sp.issparse(adata.X) else adata.X, dtype=float)")
+    legacy = f"mask_{dim}"
+    forms = {"text": {"mask": f"{dim}.flag"}, "accessor": {"mask": getattr(A, dim)["flag"]}, "array": {"mask": flags.copy()}, "legacy": {legacy: "flag"}, "legacy array": {legacy: flags.copy()}}
+    if fn == "refusals":
+        target = p.pick([sc.pp.pca, sc.pp.scale])
+        dim = "var" if target is sc.pp.pca else "obs"
+        other = "obs" if dim == "var" else "var"
+        frame, size = (adata.var, m) if dim == "var" else (adata.obs, n)
+        frame["flag"], frame["number"] = np.array([True] * 3 + [False] * (size - 3)), np.arange(size)
+        getattr(adata, other)["elsewhere"] = True
+        bad = {
+            "mask and its legacy spelling together": ({"mask": f"{dim}.flag", f"mask_{dim}": "flag"}, TypeError),
+            "a mask of another length": ({"mask": np.ones(size + 1, dtype=bool)}, ValueError),
+            "a mask column that does not exist": ({"mask": f"{dim}.missing"}, ValueError),
+            "a legacy mask column that does not exist": ({f"mask_{dim}": "missing"}, ValueError),
+            "a mask column of numbers": ({"mask": f"{dim}.number"}, ValueError),
+            "a mask column of the other axis": ({"mask": f"{other}.elsewhere"}, ValueError),
+            "use together with layer": ({"use": "layers.counts", "layer": "counts"}, TypeError),
+            "use that names an annotation column": ({"use": getattr(A, dim)["flag"]}, TypeError),
+            "use that is not an accessor path": ({"use": "counts"}, ValueError),
+        }
+        name = p.pick(sorted(bad))
+        kw, error = bad[name]
+        harness.note("refusal", f"sc.pp.{target.__name__} with {name}")
+        harness.code(f"sc.pp.{target.__name__}(adata, **{kw!r})")
+        before = snapshot(adata)
+        with harness.rejects(error) as r:
+            target(adata, **kw)
+        harness.check(not r.ok, f"sc.pp.{target.__name__} accepts {name}", check="mask and use refusals", expected=error.__name__, got="accepted", priority=harness.LOW)
+        after = snapshot(adata)
+        changed = [k for k in before if not close(before[k], after.get(k, np.zeros(0)), rtol=0, atol=0)]
+        harness.check(not changed, f"sc.pp.{target.__name__} changes the object before it refuses {name}", check="refused call leaves the object", got=changed)
+        return
+    form = p.pick(sorted(forms))
+    if "legacy" in form and not v1():
+        form = "text"
+    harness.feature("mask form", fn, form)
+    extra = {"n_comps": p.int(1, 2), "rng": 0, "svd_solver": "full"} if fn == "pca" else {"zero_center": p.bool()}
+    f = getattr(sc.pp, fn)
+    harness.code(f"sc.pp.{fn}(adata, **{dict(forms[form], **extra)!r})")
+    ref, got = adata.copy(), adata.copy()
+    with harness.rejects(strict=True) as r0:
+        f(ref, mask=flags.copy(), **extra)
+    with harness.rejects(strict=True) as r:
+        f(got, **forms[form], **extra)
+    if not (r0.ok and r.ok):
+        harness.check(r0.ok == r.ok, f"sc.pp.{fn} accepts the mask as {form} but not as a boolean array, or the reverse", check="mask forms: accepted alike",
+                      expected=f"array: {'ok' if r0.ok else r0.error!r}", got=f"{form}: {'ok' if r.ok else r.error!r}")
+        return
+    why = "A mask restricts a calculation to chosen genes or cells; every way to name the same mask must select the same ones."
+    if fn == "pca":
+        key = "X_pca" if v1() else "pca"
+        loadings_key = "PCs" if v1() else "pca"
+        harness.check(close(np.abs(got.obsm[key]), np.abs(ref.obsm[key]), rtol=1e-4, atol=1e-6), f"sc.pp.pca gives other coordinates for the mask as {form} than as a boolean array",
+                      check="mask forms: same result", expected=ref.obsm[key], got=got.obsm[key], why=why)
+        loadings = np.asarray(got.varm[loadings_key])
+        harness.check(not np.any(loadings[~flags]) and loadings.shape[0] == m, "sc.pp.pca gives a gene outside the mask a loading that is not zero", check="pca mask: loadings outside the mask",
+                      expected="zero rows for the genes outside the mask", got=loadings[~flags], why=why)
+        alone = adata[:, flags].copy()
+        with harness.rejects(strict=True) as r1:
+            sc.pp.pca(alone, **extra)
+        if r1.ok:
+            harness.check(close(np.abs(got.obsm[key]), np.abs(alone.obsm[key]), rtol=1e-4, atol=1e-6), "sc.pp.pca with a mask differs from sc.pp.pca of the masked genes alone",
+                          check="pca mask: equals the subset", expected=alone.obsm[key], got=got.obsm[key], why=why)
+        return
+    X0 = np.asarray(adata.X)
+    harness.check(close(got.X, ref.X), f"sc.pp.scale gives another result for the mask as {form} than as a boolean array", check="mask forms: same result", expected=ref.X, got=got.X, why=why)
+    harness.check(close(np.asarray(got.X)[~flags], X0[~flags], rtol=0, atol=0), "sc.pp.scale changes cells outside the mask", check="scale mask: cells outside the mask",
+                  expected=X0[~flags], got=np.asarray(got.X)[~flags], why=why)
+    alone = adata[flags].copy()
+    with harness.rejects(strict=True) as r1:
+        sc.pp.scale(alone, **extra)
+    if r1.ok:
+        harness.check(close(np.asarray(got.X)[flags], alone.X), "sc.pp.scale with a mask differs from sc.pp.scale of the masked cells alone", check="scale mask: equals the subset",
+                      expected=alone.X, got=np.asarray(got.X)[flags], why=why)
+
+
+FUNCTIONS = [obs_df, var_df, get_pca, routing, aggregate, rank_df, online_queries, selections]
 
 
 def test_one_input(data: bytes) -> None:
