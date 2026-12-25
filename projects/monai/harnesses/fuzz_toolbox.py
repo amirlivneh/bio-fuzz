@@ -19,7 +19,8 @@ The last byte of the input picks the mode:
 5. ``versions``: the version and import helpers that every MONAI module uses: ``version_leq``,
    ``version_geq`` and ``pytorch_after`` against the ``packaging`` library; ``optional_import`` of a
    missing module, a missing name and a version that is too old; ``instantiate`` in each mode;
-   ``look_up_option`` with a near miss.
+   ``look_up_option`` with a near miss; the ``deprecated`` decorators for functions, classes, arguments
+   and default values against the documented rules.
 6. ``perceptual``: ``PerceptualLoss`` with networks that need no download (a ResNet-50 with random
    weights, and small stand-ins for the networks that MONAI loads from a model hub): the loss of an image
    with itself is zero, the loss is symmetric and not negative, the inputs are not changed, and the
@@ -84,6 +85,7 @@ with harness.instrumented_imports("monai"):
         map_and_generate_sampling_centers,
         resize_center,
     )
+    from monai.utils.deprecate_utils import DeprecatedError, deprecated, deprecated_arg, deprecated_arg_default
     from monai.utils.enums import TraceKeys
     from monai.utils.module import (
         OptionalImportError,
@@ -444,10 +446,104 @@ def version_text(p):
     return text + p.pick(["", "", "", "rc1", "a0", "+cpu", ".post1", ".dev3", "+cu121"])
 
 
+def deprecations(p):
+    """The decorators that mark a function, a class, an argument or a default value as deprecated, against the documented rules."""
+    why = "These decorators decide whether a user of an old name gets a warning, an error or nothing."
+    number = lambda: f"{p.int(1, 3)}.{p.int(0, 3)}"  # noqa: E731
+    since, removed, now = p.pick([None, number()]), p.pick([None, number()]), number()
+    key = lambda v: tuple(int(x) for x in v.split("."))  # noqa: E731
+    kind = p.pick(["function", "class", "argument", "renamed argument", "default"])
+    harness.note("case", dict(kind=kind, since=since, removed=removed, version=now))
+    invalid = since is not None and removed is not None and key(since) > key(removed)
+    untouched = since is not None and key(now) < key(since)
+    is_removed = (since is None and removed is None) or (removed is not None and key(removed) <= key(now))
+    is_deprecated = (since is None and removed is None) or (since is not None and key(since) <= key(now))
+    want = "ValueError" if invalid else "plain" if untouched else "error" if is_removed else "warning" if is_deprecated else "plain"
+    if kind == "default" and want in ("error", "warning"):
+        want = "warning" if is_deprecated else "plain"  # a changed default never raises, and warns only from `since` on
+    calls = []
+
+    def make():
+        if kind == "function":
+            @deprecated(since=since, removed=removed, version_val=now)
+            def thing(a, b=2):
+                calls.append((a, b))
+                return a + b
+
+            return lambda: thing(1, b=5)
+        if kind == "class":
+            @deprecated(since=since, removed=removed, version_val=now)
+            class Thing:
+                def __init__(self, a, b=2):
+                    calls.append((a, b))
+                    self.total = a + b
+
+            return lambda: Thing(1, b=5).total
+        if kind == "argument":
+            @deprecated_arg("old", since=since, removed=removed, version_val=now)
+            def thing(a, b=2, old=None):
+                calls.append((a, b))
+                return a + b
+
+            return lambda: thing(1, 5, old=3) if positional else thing(1, b=5, old=3)
+        if kind == "renamed argument":
+            @deprecated_arg("old", since=since, removed=removed, new_name="b", version_val=now)
+            def thing(a, b=2, old=None):
+                calls.append((a, b))
+                return a + b
+
+            return lambda: thing(1, old=5)
+
+        @deprecated_arg_default("b", old_default=2, new_default=7, since=since, replaced=removed, version_val=now)
+        def thing(a, b=2):
+            calls.append((a, b))
+            return a + b
+
+        return lambda: thing(1) + 3
+
+    positional = p.bool()
+    harness.code(f"# a {kind} marked with since={since!r}, removed={removed!r}, used with version_val={now!r}")
+    try:
+        call = make()
+    except ValueError as e:
+        check(invalid, f"A deprecation decorator refuses since={since}, removed={removed}", "deprecations: valid versions", "a decorated object", repr(e), why)
+        return
+    check(not invalid, f"A deprecation decorator accepts since={since} later than removed={removed}", "deprecations: since after removed", "ValueError", "a decorated object", why)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        try:
+            result = call()
+            got = "warning" if any(issubclass(w.category, FutureWarning) for w in caught) else "plain"
+        except DeprecatedError:
+            result, got = None, "error"
+    check(got == want, f"A deprecated {kind} gives {got} where the documented rule gives {want}", "deprecations: outcome", want, got, why)
+    if got != "error":
+        b_seen = 2 if kind == "default" or (kind == "renamed argument" and untouched) else 5  # before `since`, the old name is not forwarded
+        check(result == 1 + b_seen + (3 if kind == "default" else 0) and calls == [(1, b_seen)], f"A deprecated {kind} passes other arguments to the wrapped code or returns another value",
+              "deprecations: call goes through", [(1, b_seen)], (result, calls), why)
+    if kind in ("argument", "default") and want != "ValueError":
+        calls.clear()
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            if kind == "argument":  # the old argument is not used: nothing to report
+                @deprecated_arg("old", since=since, removed=removed, version_val=now)
+                def quiet(a, b=2, old=None):
+                    return a + b
+            else:  # the default is given by the caller
+                @deprecated_arg_default("b", old_default=2, new_default=7, since=since, replaced=removed, version_val=now)
+                def quiet(a, b=2):
+                    return a + b
+            value = quiet(1, b=5)
+        check(value == 6 and not caught, f"A call that does not use the deprecated {kind} still warns", "deprecations: silent when unused", "no warning", [str(w.message)[:60] for w in caught], why)
+
+
 def mode_versions(p):
     why = "MONAI picks code paths by library version. A wrong comparison runs code that the installed library does not support."
-    part = p.pick(["compare", "compare", "pytorch_after", "optional_import", "instantiate", "look_up_option"])
+    part = p.pick(["compare", "compare", "pytorch_after", "optional_import", "instantiate", "look_up_option", "deprecations"])
     harness.feature("versions", part)
+    if part == "deprecations":
+        deprecations(p)
+        return
     if part == "compare":
         left, right = version_text(p), version_text(p)
         if p.int(0, 5) == 0:
