@@ -19,6 +19,8 @@ layers and annotation arrays, and gene names that overlap in random ways. The la
 * ``strategies``: annotation arrays and ``uns`` entries that agree in some inputs and differ in others,
   with every ``merge`` and ``uns_merge`` strategy. Checks: ``uns`` equals a reference merge of the nested
   dictionaries; with equal gene names, ``varm`` and ``varp`` keep exactly the arrays the strategy names.
+* ``jax``: every dense array as a JAX array (the library of anndata's own array API tests). Checks: the
+  result equals ``concat`` of the NumPy twins, X and layers stay JAX arrays, and the result can be written.
 """
 
 import os
@@ -41,7 +43,7 @@ import adgen  # noqa: E402
 
 warnings.filterwarnings("ignore")
 TMP = tempfile.mkdtemp(prefix="anndata-merge-")
-MODES = ["disk", "dask", "lazy", "awkward", "strategies"]
+MODES = ["disk", "dask", "lazy", "awkward", "strategies", "jax"]
 GENES = ["g0", "g1", "g2", "g3", "g4", "g5"]
 STRATEGIES = [None, "same", "unique", "first", "only"]
 WHY = "Combining data sets is the first step of most studies; a wrong value here reaches every later result."
@@ -87,11 +89,11 @@ def uns_tree(p, depth=0):
 def family(p, mode):
     """Objects with one layout, and the source lines that build them as ``a0``, ``a1``, ..."""
     count = p.int(2, 4) if mode != "disk" else p.int(1, 4)
-    xkind = p.pick(["dense", "csr", "csc", "none"] if mode != "lazy" else ["dense", "csr", "csc"])
+    xkind = p.pick(["dense", "dense", "dense", "none"] if mode == "jax" else ["dense", "csr", "csc", "none"] if mode != "lazy" else ["dense", "csr", "csc"])
     dtype = p.pick(["float32", "float64", "int64", "int32", "bool"])
     same_genes = p.bool()
     layer = p.bool()
-    mkinds = {slot: p.pick(["none", "dense", "sparse", "frame"]) for slot in ("obsm", "varm")}
+    mkinds = {slot: p.pick(["none", "dense", "dense", "frame"] if mode == "jax" else ["none", "dense", "sparse", "frame"]) for slot in ("obsm", "varm")}
     pairwise = {slot: p.bool() for slot in ("obsp", "varp")}
     obs_kinds = [p.pick(adgen.COLUMN_KINDS) for _ in range(p.int(0, 3))]
     var_kinds = [p.pick(adgen.COLUMN_KINDS) for _ in range(p.int(0, 2))]
@@ -149,7 +151,7 @@ def family(p, mode):
             lines.append(f"a{i}.{slot}['e'] = {s}")
         for slot, size in (("obsp", n), ("varp", m)):
             if pairwise[slot] and p.int(0, 5):
-                v, s = adgen.matrix(p, (size, size), kinds=["csr", "dense"], dtypes=["float64"], nan=False)
+                v, s = adgen.matrix(p, (size, size), kinds=["dense"] if mode == "jax" else ["csr", "dense"], dtypes=["float64"], nan=False)
                 getattr(a, slot)["d"] = v
                 lines.append(f"a{i}.{slot}['d'] = {s}")
         if with_uns:
@@ -515,7 +517,92 @@ def mode_strategies(p, objects):
                       check=f"merge={kw['merge']!r} on {slot}", expected=sorted(want), got="; ".join(diffs)[:1200], why=WHY)
 
 
-RUN = {"disk": mode_disk, "dask": mode_dask, "lazy": mode_lazy, "awkward": mode_awkward, "strategies": mode_strategies}
+def _each_array(a):
+    if a.X is not None:
+        yield "X", None, a.X
+    for slot in ("layers", "obsm", "varm", "obsp", "varp"):
+        mapping = getattr(a, slot)
+        for key in [k for k in mapping.keys() if k is not None]:
+            yield slot, key, mapping[key]
+
+
+def _to_jax(a):
+    """Every NumPy array of the object as a JAX array (64-bit types are on, so no value changes)."""
+    import jax
+
+    jax.config.update("jax_enable_x64", True)
+    import jax.numpy as jnp
+
+    for slot, key, v in list(_each_array(a)):
+        if isinstance(v, np.ndarray) and v.dtype.kind in "fiub":
+            if slot == "X":
+                a.X = jnp.asarray(v)
+            else:
+                getattr(a, slot)[key] = jnp.asarray(v)
+    return a
+
+
+def _from_jax(a):
+    b = a.copy()
+    for slot, key, v in list(_each_array(b)):
+        if type(v).__module__.startswith("jax"):
+            if slot == "X":
+                b.X = np.asarray(v)
+            else:
+                getattr(b, slot)[key] = np.asarray(v)
+    return b
+
+
+def mode_jax(p, objects):
+    """Concatenate objects whose arrays are JAX arrays (the array library that anndata's tests use for the Python array API standard)."""
+    count = len(objects)
+    axis, kw = settings(p, count)
+    with harness.rejects(strict=True) as r:
+        want = ad.concat(objects, axis=axis, **kw)
+    if not r.ok:
+        return
+    others = [_to_jax(a.copy()) for a in objects]
+    harness.note("concat", {"axis": axis, **kw})
+    harness.code("import jax", "jax.config.update('jax_enable_x64', True)", f"want = ad.concat([{_names(count)}], axis={axis!r}, {_kw_src(kw)})",
+                 f"for a in [{_names(count)}]:", "    a.X = None if a.X is None else jax.numpy.asarray(a.X)",
+                 "    for m in (a.layers, a.obsm, a.varm, a.obsp, a.varp):", "        for k in [k for k in m if k is not None and isinstance(m[k], np.ndarray)]:", "            m[k] = jax.numpy.asarray(m[k])",
+                 f"out = ad.concat([{_names(count)}], axis={axis!r}, {_kw_src(kw)})")
+    why = "A pipeline on another array library (for example on a GPU) must combine data sets to the same values as NumPy does."
+    try:
+        out = ad.concat(others, axis=axis, **kw)
+        got = _from_jax(out)
+    except Exception as e:  # noqa: BLE001 - any error is the finding: the same objects with NumPy arrays were combined
+        harness.check(False, f"concat works on NumPy arrays and fails on JAX arrays: {type(e).__name__}", check="concat of JAX arrays runs", expected="the result of the NumPy arrays",
+                      got=f"{type(e).__name__}: {str(e)[:300]}", why=why)
+        return
+    _fail("concat of JAX arrays equals concat of NumPy arrays", adgen.differences(want, got, strict_dtypes=False), why=why)
+    lost = [f"{slot}[{key!r}]" if key else slot for slot, key, v in _each_array(out)
+            if isinstance(v, np.ndarray) and all(type(w).__module__.startswith("jax") for a in others for s2, k2, w in _each_array(a) if (s2, k2) == (slot, key))
+            and any((s2, k2) == (slot, key) for a in others for s2, k2, w in _each_array(a)) and kw.get("join", "inner") == "inner" and slot in ("X", "layers")]
+    harness.check(not lost, "concat of JAX arrays returns NumPy arrays", check="concat of JAX arrays keeps the library", expected="JAX arrays", got=lost,
+                  why="A matrix on another device or library must stay there; a silent change to NumPy moves data off its device.")
+    fmt = p.pick(["none", "h5ad", "zarr"])
+    if fmt == "none":
+        return
+    _fresh()
+    path, ref_path = os.path.join(TMP, f"jax.{fmt}"), os.path.join(TMP, f"ref.{fmt}")
+    with harness.rejects(strict=True) as r:
+        _write(want, ref_path, fmt)
+    if not r.ok:
+        return
+    harness.code(f"out.write_{fmt}('jax.{fmt}')", f"back = ad.read_{fmt}('jax.{fmt}')")
+    try:
+        _write(out, path, fmt)
+        back = _read(path, fmt)
+    except Exception as e:  # noqa: BLE001 - the NumPy twin was written just above
+        harness.check(False, f"an object with JAX arrays cannot be written as {fmt}: {type(e).__name__}", check="write of JAX arrays runs", expected="a file", got=f"{type(e).__name__}: {str(e)[:300]}",
+                      why="The result of a pipeline on another array library must be storable.")
+        return
+    _fail("an object with JAX arrays reads back as its NumPy twin", adgen.differences(_read(ref_path, fmt), back, strict_dtypes=False),
+          why="The file on disk no longer holds the data that was in memory.")
+
+
+RUN = {"jax": mode_jax, "disk": mode_disk, "dask": mode_dask, "lazy": mode_lazy, "awkward": mode_awkward, "strategies": mode_strategies}
 
 
 def test_one_input(data: bytes) -> None:
