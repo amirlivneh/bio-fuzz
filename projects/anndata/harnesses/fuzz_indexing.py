@@ -27,6 +27,8 @@ The last byte picks the mode:
   for the Python array API standard): integers, masks, whole-number floats, a column vector, and
   invalid ones. Also X, a layer and an ``obsm`` array as arrays of that library. Checks: the subset equals NumPy indexing,
   invalid indexes are refused, and the matrix stays an array of its library.
+* ``forms``: every place an ellipsis can take in an index, indexes with too many entries, the raw copy
+  (``ad.Raw(adata)``, ``adata.raw = other``, removal), and array kinds that a slot takes or refuses.
 """
 
 import os
@@ -51,7 +53,7 @@ import jax.numpy as xp  # noqa: E402
 
 warnings.filterwarnings("ignore")
 TMP = tempfile.mkdtemp(prefix="anndata-indexing-")
-MODES = ["index", "backed", "settings", "names", "tables", "frame", "loader", "array_api"]
+MODES = ["index", "backed", "settings", "names", "tables", "frame", "loader", "array_api", "forms"]
 WHY = "Selecting cells or genes is the most common operation; a wrong row silently pairs data with the wrong cell."
 
 INDEX_KINDS = ["all", "int_list", "int_array", "small_int_array", "float_array", "bool_array", "bool_list", "bool_series",
@@ -738,7 +740,153 @@ def mode_array_api(p, adata):
                   expected="the rows and columns at the index's positions", got="; ".join(diffs)[:1500], why=WHY)
 
 
-RUN = {"array_api": mode_array_api, "loader": mode_loader, "index": mode_index, "backed": mode_backed, "settings": mode_settings, "names": mode_names, "tables": mode_tables,
+def mode_forms(p, adata):
+    """The places an ellipsis can take in an index, the raw copy made from an object, and array kinds that annotation slots take or refuse."""
+    part = p.pick(["ellipsis", "ellipsis", "refused index", "raw", "raw", "array kinds"])
+    harness.feature("forms", part)
+    if part in ("ellipsis", "refused index"):
+        rows = [p.int(0, adata.n_obs - 1) for _ in range(p.int(0, 3))] if adata.n_obs else []
+        cols = [p.int(0, adata.n_vars - 1) for _ in range(p.int(0, 3))] if adata.n_vars else []
+        every_row, every_col = list(range(adata.n_obs)), list(range(adata.n_vars))
+        if part == "ellipsis":
+            forms = [("adata[...]", lambda: adata[...], every_row, every_col), (f"adata[..., {cols}]", lambda: adata[..., cols], every_row, cols),
+                     (f"adata[{rows}, ...]", lambda: adata[rows, ...], rows, every_col), (f"adata[{rows}, ..., {cols}]", lambda: adata[rows, ..., cols], rows, cols),
+                     (f"adata[..., {rows}, {cols}]", lambda: adata[..., rows, cols], rows, cols), (f"adata[{rows}, {cols}, ...]", lambda: adata[rows, cols, ...], rows, cols),
+                     (f"adata[({rows},)]", lambda: adata[(rows,)], rows, every_col), ("adata[(...,)]", lambda: adata[(...,)], every_row, every_col)]
+            expr, call, want_rows, want_cols = forms[p.int(0, len(forms) - 1)]
+            harness.code(f"sub = {expr}", "print(sub.obs_names.tolist(), sub.var_names.tolist(), sub.X)")
+            want = expected_subset(adata, want_rows, want_cols)
+            with harness.rejects(strict=True) as r:
+                diffs = subset_differences(want, call())
+            harness.check(r.ok, f"{expr} is refused though the ellipsis stands for the axes that are not given", check="forms: an ellipsis is accepted", expected="a subset",
+                          got=str(r.error)[:300], why=WHY)
+            harness.check(not diffs, f"{expr} selects other data than the same index without the ellipsis", check="forms: an ellipsis changes nothing", expected="the rows and columns at the positions",
+                          got="; ".join(diffs)[:1500], why=WHY)
+            return
+        forms = [("adata[..., ...]", lambda: adata[..., ...], ""), (f"adata[{rows}, ..., ...]", lambda: adata[rows, ..., ...], ""), (f"adata[{rows}, {cols}, {rows}]", lambda: adata[rows, cols, rows], ""),
+                 ("adata[()]", lambda: adata[()], ""), (f"adata[{rows}, {cols}, ..., {rows}]", lambda: adata[rows, cols, ..., rows], " (four entries)"),
+                 (f"adata[..., {rows}, {cols}, {cols}]", lambda: adata[..., rows, cols, cols], " (four entries)")]
+        expr, call, known = forms[p.int(0, len(forms) - 1)]
+        harness.code(expr)
+        try:
+            got = f"an object of shape {call().shape}"
+        except IndexError:
+            got = "IndexError"
+        except Exception as e:  # noqa: BLE001
+            got = f"{type(e).__name__}: {str(e)[:200]}"
+        harness.check(got == "IndexError", f"{expr} does not raise IndexError, the error of every other index with too many entries", check="forms: an index with too many entries is refused" + known,
+                      expected="IndexError", got=got, why="An index with more entries than axes is a mistake of the caller. The error must say so.", priority=harness.LOW)
+        return
+    if part == "raw":
+        how = p.pick(["Raw(adata)", "adata.raw = other", "columns", "wrong rows", "not an object", "removed"])
+        harness.feature("raw form", how)
+        why = "`.raw` keeps the unfiltered counts for later statistics. A raw copy that follows later changes, or holds other values, gives wrong statistics."
+        if how == "Raw(adata)":
+            harness.code("raw = ad.Raw(adata)", "print(raw.X, raw.var, list(raw.varm))")
+            with harness.rejects(NotImplementedError, strict=True) as r:
+                raw = ad.Raw(adata)
+            if not r.ok:
+                return
+            diffs = []
+            if (adata.X is None) != (raw.X is None) or (adata.X is not None and not adgen.same_array(adgen._dense(adata.X), adgen._dense(raw.X))):
+                diffs.append("X differs")
+            if list(raw.var_names) != list(adata.var_names) or raw.shape != adata.shape:
+                diffs.append(f"var_names {list(raw.var_names)!r} or shape {raw.shape}")
+            diffs += adgen.frame_differences(adata.var, raw.var, "var", strict_dtypes=False)
+            if sorted(map(str, raw.varm.keys())) != sorted(map(str, adata.varm.keys())):
+                diffs.append(f"varm keys {list(raw.varm.keys())!r}")
+            harness.check(not diffs, "ad.Raw(adata) holds other data than the object", check="forms: raw from an object", expected="X, var and varm of the object", got="; ".join(diffs)[:800],
+                          why=why)
+            harness.check(raw.X is None or raw.X is not adata.X, "ad.Raw(adata) shares X with the object instead of a copy", check="forms: raw holds a copy", expected="a copy", got="the same array",
+                          why=why)
+        elif how in ("adata.raw = other", "columns"):
+            cols = sorted({p.int(0, adata.n_vars - 1) for _ in range(p.int(1, 3))}) if adata.n_vars and how == "columns" else list(range(adata.n_vars))
+            other = adata[:, cols].copy() if how == "columns" else adata.copy()
+            target = adata.copy()
+            harness.code(f"other = adata[:, {cols}].copy()", "target = adata.copy()", "target.raw = other", "print(target.raw.X, target.raw.var_names.tolist())")
+            with harness.rejects(strict=True) as r:
+                target.raw = other
+            if not r.ok:
+                return
+            want = None if adata.X is None else adgen._dense(adata.X)[:, cols]
+            got = None if target.raw.X is None else adgen._dense(target.raw.X)
+            harness.check(list(target.raw.var_names) == [adata.var_names[j] for j in cols] and target.raw.shape == (adata.n_obs, len(cols))
+                          and ((want is None and got is None) or (want is not None and got is not None and adgen.same_array(want, got.reshape(want.shape)))),
+                          "adata.raw = other does not hold the matrix and the genes of the other object" + (" (an object without X gets the genes of the target)" if want is None else ""),
+                          check="forms: raw from another object" + (" (without X)" if want is None else ""), expected=[adata.var_names[j] for j in cols],
+                          got=list(target.raw.var_names), why=why, priority=harness.LOW if want is None else harness.MID)
+            again = target.copy()
+            harness.check(again.raw is not None and again.raw.shape == target.raw.shape and list(again.raw.var_names) == list(target.raw.var_names), "A copy of an object loses or changes its raw data",
+                          check="forms: copy keeps raw", expected=target.raw.shape, got=None if again.raw is None else again.raw.shape, why=why)
+        elif how == "wrong rows":
+            if adata.n_obs < 2:
+                return
+            other, target = adata[: adata.n_obs - 1].copy(), adata.copy()
+            harness.code("target = adata.copy()", "target.raw = adata[:-1].copy()")
+            with harness.rejects(ValueError) as r:
+                target.raw = other
+            harness.check(not r.ok or other.X is None, "adata.raw accepts an object with another number of cells", check="forms: raw with other cells is refused", expected="ValueError",
+                          got=None if target.raw is None else target.raw.shape, why=why)
+        elif how == "not an object":
+            value = p.pick(["text", 5, "matrix", "dict"])
+            target = adata.copy()
+            given = {"text": "raw", 5: 5, "matrix": np.zeros(adata.shape), "dict": {"X": np.zeros(adata.shape)}}[value]
+            harness.code("target = adata.copy()", f"target.raw = ...  # {value}")
+            with harness.rejects(ValueError) as r:
+                target.raw = given
+            harness.check(not r.ok and target.raw is None, "adata.raw accepts something that is not an AnnData object", check="forms: raw from another kind is refused", expected="ValueError",
+                          got=type(target.raw).__name__, why=why)
+        else:
+            target = adata.copy()
+            target.raw = adata.copy()
+            by = p.pick(["None", "del"])
+            harness.code("target = adata.copy()", "target.raw = adata.copy()", "target.raw = None" if by == "None" else "del target.raw", "print(target.raw)")
+            with harness.rejects(strict=True) as r:
+                if by == "None":
+                    target.raw = None
+                else:
+                    del target.raw
+            if not r.ok:
+                return
+            harness.check(target.raw is None and target.copy().raw is None, "The raw data stays after it was removed", check="forms: raw removed", expected=None, got=type(target.raw).__name__,
+                          why=why)
+        return
+    # array kinds
+    kind = p.pick(["matrix", "coo matrix", "coo array", "dia matrix", "lil matrix", "csr array", "csc matrix"])
+    slot = p.pick(["layers", "obsp", "X"])
+    harness.feature("array kind", kind, slot)
+    shape = (adata.n_obs, adata.n_obs) if slot == "obsp" else adata.shape
+    values = np.arange(shape[0] * shape[1], dtype=np.float64).reshape(shape) % 3
+    made = {"matrix": np.matrix, "coo matrix": sp.coo_matrix, "coo array": sp.coo_array, "dia matrix": sp.dia_matrix, "lil matrix": sp.lil_matrix, "csr array": sp.csr_array,
+            "csc matrix": sp.csc_matrix}[kind](values)
+    target = adata.copy()
+    harness.code("target = adata.copy()", f"value = ...  # a {kind} of shape {shape}", {"layers": "target.layers['new'] = value", "obsp": "target.obsp['new'] = value",
+                                                                                        "X": "target = ad.AnnData(value, obs=adata.obs, var=adata.var)"}[slot])
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        with harness.rejects(ValueError) as r:
+            if slot == "layers":
+                target.layers["new"] = made
+                held = target.layers["new"]
+            elif slot == "obsp":
+                target.obsp["new"] = made
+                held = target.obsp["new"]
+            else:
+                target = ad.AnnData(made, obs=adata.obs.copy(), var=adata.var.copy())
+                held = target.X
+    why = "anndata documents which array kinds its slots hold. A kind that is stored unchanged breaks later slicing and writing; a refused supported kind blocks the user."
+    supported = kind in ("matrix", "csr array", "csc matrix")
+    harness.check(r.ok == supported, f"A {kind} in {slot} is {'refused' if supported else 'accepted'}; only arrays, CSR and CSC are supported", check="forms: array kinds", expected=supported,
+                  got=str(r.error)[:200] if not r.ok else type(held).__name__, why=why)
+    if r.ok:
+        harness.check(adgen.same_array(values, adgen._dense(held).reshape(values.shape)), f"A {kind} stored in {slot} holds other values", check="forms: stored array values",
+                      expected=values.tolist(), got=adgen._dense(held).tolist(), why=why)
+        if kind == "matrix" and slot != "X":
+            harness.check(type(held) is np.ndarray and any("np.matrix" in str(w.message) for w in seen), "An np.matrix is stored as it is, or converted without the documented warning",
+                          check="forms: np.matrix becomes an array", expected="ndarray and a warning", got=[type(held).__name__, len(seen)], why=why, priority=harness.LOW)
+
+
+RUN = {"forms": mode_forms, "array_api": mode_array_api, "loader": mode_loader, "index": mode_index, "backed": mode_backed, "settings": mode_settings, "names": mode_names, "tables": mode_tables,
        "frame": mode_frame}
 
 
