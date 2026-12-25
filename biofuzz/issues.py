@@ -64,6 +64,7 @@ FIND_FIX = "<!-- biofuzz-find-fix -->"  # closed as fixed; biofuzz.fixed replace
 _FOUND_RE = re.compile(r"^### How it was found\n.*?(?=^(?:### |<!-- ))", re.DOTALL | re.MULTILINE)
 _FIXED_RE = re.compile(r"<!-- biofuzz-fixed:start -->.*?<!-- biofuzz-fixed:end -->", re.DOTALL)
 NEW_PER_FUNCTION = 3  # new issues for one function of the project from one target's run; the rest wait
+NEW_PER_FILE = 6  # and per source file
 MAX_VARIANTS = 20  # other inputs kept in one issue
 MAX_BODY = 60_000  # GitHub refuses a body above 65,536 characters
 _BUG_RE = re.compile(r"<!-- biofuzz-bug: (.+?) -->")
@@ -471,8 +472,9 @@ def file_issues(report: dict, api: Api, run_url: str = "", dry_run: bool = False
                 earlier: Callable[[], Optional[dict]] = lambda: None, only_open: bool = False) -> dict[str, list]:
     """Open, reopen or update one issue per bug. Returns {status: [(signature, issue url)]}.
 
-    A function that fails in many new ways gets ``NEW_PER_FUNCTION`` issues; the others are *held* for a later
-    run, which files them if they still look new. ``only_open`` leaves closed issues alone and has no such limit.
+    A function that fails in many new ways gets ``NEW_PER_FUNCTION`` issues, and a source file ``NEW_PER_FILE``;
+    the others are *held* for a later run, which files them if they still look new. ``only_open`` leaves closed
+    issues alone and has no such limit.
 
     ``earlier`` loads what earlier runs did (:func:`biofuzz.search.load`). It is called for a new issue only."""
     project = report["project"]
@@ -505,12 +507,15 @@ def file_issues(report: dict, api: Api, run_url: str = "", dry_run: bool = False
             log(f"rejected on purpose, not filed: {sig}")
             continue
         func = bugs.function(f)
-        if issue is None and func and not only_open and opened.get(func, 0) >= NEW_PER_FUNCTION:
+        file = func.rsplit(":", 1)[0]
+        full = [(p, n) for p, n in ((func, NEW_PER_FUNCTION), (file, NEW_PER_FILE)) if opened.get(p, 0) >= n]
+        if issue is None and func and not only_open and full:
             done.setdefault("held", []).append((sig, ""))
-            log(f"held for a later run, {NEW_PER_FUNCTION} new issues for {func} are enough: {sig}")
+            log(f"held for a later run, {full[0][1]} new issues for {full[0][0]} are enough: {sig}")
             continue
         if issue is None:
-            opened[func] = opened.get(func, 0) + 1
+            for place in (func, file):
+                opened[place] = opened.get(place, 0) + 1
             log(f"open [{f.get('priority')}]: {title(project, f)}")
             url, how, found_label = "", "", []
             if f.get("kind") != "behavior-change":  # that is a comparison of two versions, not a search
@@ -763,7 +768,7 @@ def close_duplicate(api: Api, issue: dict, original: dict, dry_run: bool = False
     """
     num, b = issue["number"], issue.get("body") or ""
     body = _MARKER_RE.sub(lambda m: f"<!-- biofuzz-duplicate-of: #{original['number']} {m.group(1)} -->", b, count=1)
-    note = (f"> **Duplicate of #{original['number']}.** Both fail at the same place in the same way, so bio-fuzz tracks the bug "
+    note = (f"> **Duplicate of #{original['number']}.** Both fail in the same way at the same statement or for the same missing state, so bio-fuzz tracks the bug "
             "there. If this input still fails after that issue is fixed, it gets a new issue.\n\n")
     body = note + body
     log(f"#{num} is a duplicate of #{original['number']}; closing")

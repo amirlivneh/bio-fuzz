@@ -120,6 +120,8 @@ detail (e.g. the message class) or a hang moves to a steadier frame, so the bug 
 * **Crashes** are one bug when the exception type, the function, the text of the failing line and the message are
   the same. Quoted text and numbers in the message do not count, because they come from the input. The target
   does not count either.
+  The function does not count when functions of one file repeat the same statement, as a parser with a method per
+  XML tag does, or when they miss the same private attribute of the same class.
 * **Hangs and native crashes** are one bug when they stop in the same function.
 * **Wrong results** have no failing line, so each check keeps its own issue. A new issue names open issues of the
   same target whose check has nearly the same name as a *possible duplicate*.
@@ -128,7 +130,7 @@ One key can still hide a second bug. So an issue keeps the other inputs that led
 closed as a duplicate keeps its own. When an issue is closed as fixed, all these inputs are replayed. Those that
 still fail get a new issue.
 
-One function gets at most three new issues from one target's run. The others are *held* (listed in the job log)
+One function gets at most three new issues from one target's run, and one source file at most six. The others are *held* (listed in the job log)
 and filed by a later run if they still look new.
 
 Two jobs can hit a new bug at the same time and both file it. The `readiness` job then closes the newer issue. It

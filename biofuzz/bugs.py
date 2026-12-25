@@ -9,7 +9,9 @@ each target that reaches a bug has its own. So a crash also has a *bug key*:
 * the function of the library that raised, when the project's line called one;
 * the message, with quoted text and numbers left out.
 
-Two crashes with one key get one issue, whichever targets found them. The message stays in the key
+Two crashes with one key get one issue, whichever targets found them. So do two crashes in different
+functions of one file that differ only in the function (:func:`_family`): a parser with a method per XML
+tag repeats one statement in each, and each would get an issue. The message stays in the key
 because one line can hold two bugs (a wrong shape and a wrong number of windows, for example).
 A hang or native crash is keyed by its frame. A wrong result has no failing line, so it keeps its own
 issue; :func:`lookalikes` only names issues that a person should compare it with.
@@ -28,6 +30,9 @@ _NUMBER = r"[-+]?(?:\d+(?:\.\d*)?(?:[eE][-+]?\d+)?|inf|nan)"
 _FRAME = re.compile(r'^\s*File "([^"]+)", line \d+, in (\S+)\n(?!\s*File ")[ \t]*(.*)$', re.MULTILINE)
 _ANY_FRAME = re.compile(r'^\s*File "([^"]+)", line \d+, in (\S+)$', re.MULTILINE)
 _CHAINED = re.compile(r"\n(?:The above exception was the direct cause|During handling of the above exception)[^\n]*\n")
+_HINT = re.compile(r"[.;]? Did you (?:mean|forget)\b.*$")  # Python adds it only when it prints the traceback
+_ASSIGNED = re.compile(r"[\w.]+(?:\[[^\]=]*\])?\s*=\s*(?!=)(?=\S)")
+_NO_STATE = re.compile(r": ('[\w.]+' object has no attribute '_\w+')")
 FRAME_KINDS = ("hang in ", "native crash in ", "out of memory in ")
 
 
@@ -35,6 +40,7 @@ def message_key(text: str, limit: int = 100) -> str:
     """The first line of a message without what came from the input: quoted text, numbers, shapes, lists of numbers."""
     text = (text or "").strip().split("\n", 1)[0]
     text = text.split("; it is inside")[0]  # Rust quotes the text that it could not cut
+    text = _HINT.sub("", text)
     text = QUOTED.sub("'...'", text)
     text = re.sub(r"(?<!\w)\d{1,7}(?:x\d{1,7})+(?!\w)", "N", text)  # a shape such as 0x86 is no address
     text = re.sub(r"(?<![\w.])0x[0-9a-fA-F]+", "<addr>", text)
@@ -87,10 +93,27 @@ def from_traceback(signature: str, traceback: str) -> str:
     return ""
 
 
+def _family(signature: str, bug: str) -> str:
+    """A crash key without the function, for functions of one file that fail in the same way.
+
+    They do when the failing statement is the same, whatever it assigns to, or when the same private attribute
+    of the same class is missing: the object is not in the state that all of them expect."""
+    try:
+        where, line, library, message = json.loads(bug)
+    except ValueError:
+        return bug
+    if not line:
+        return bug
+    place = where.rsplit(":", 1)[0]
+    missing = _NO_STATE.search(signature)
+    return json.dumps([place, missing.group(1)] if missing else [place, _ASSIGNED.sub("", line, count=1) if
+                      _ASSIGNED.match(line) else line, library, message])
+
+
 def key(project: str, target: str, signature: str, bug: str = "") -> str:
     """What decides whether two findings share an issue."""
     if bug:
-        return f"{project}|{bug}"
+        return f"{project}|{_family(signature, bug)}"
     if signature.startswith(FRAME_KINDS):
         return f"{project}|{signature}"
     return f"{project}|{target}|{signature}"

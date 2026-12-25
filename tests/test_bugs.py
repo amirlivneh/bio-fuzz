@@ -184,3 +184,33 @@ def test_inputs_of_duplicates_are_replayed_when_the_bug_looks_fixed(monkeypatch)
     cli.cmd_verify_issues(SimpleNamespace(project=str(toy), target="ratio", upstream_commit="abc", run_url="", dry_run=False))
     assert [i["state"] for i in gh.issues] == ["closed", "closed", "open"]
     assert gh.issues[0]["state_reason"] == "completed" and issues.issue_bug(gh.issues[2]) == finding["bug"]
+
+
+def _keys(*crashes):
+    """The number of bugs in (exception, function, line, message)."""
+    return len({bugs.key("p", "t", f"{e} in a/b.py:{f}: {m}", bugs.crash_key(f"{e} in a/b.py:{f}", line, "", m)) for e, f, line, m in crashes})
+
+
+def test_functions_of_a_file_that_fail_alike_are_one_bug():
+    empty = 'assert self._characters.strip() == ""'
+    assert _keys(("AssertionError", "_start_a", empty, ""), ("AssertionError", "_end_b", empty, "")) == 1
+    number = "invalid literal for int() with base 10: "
+    assert _keys(("ValueError", "a", "self._hsp.gaps = int(self._text)", number + "'x'"), ("ValueError", "b", "self._stat[\"n\"] = int(self._text)", number + "''")) == 1
+    gone = "'Handler' object has no attribute '{}'"
+    assert _keys(("AttributeError", "a", "self._hsp.gaps = 1", gone.format("_hsp")), ("AttributeError", "b", "x = self._hsp", gone.format("_hsp"))) == 1
+    assert _keys(("AttributeError", "a", "self._hsp.gaps = 1", gone.format("_hsp")), ("AttributeError", "a", "self._stat.n = 1", gone.format("_stat"))) == 2
+    none = "'NoneType' object has no attribute 'seq'"
+    assert _keys(("AttributeError", "a", "x = query.seq", none), ("AttributeError", "b", "y = target.seq", none)) == 2
+    assert _keys(("IndexError", "a", "x == y[0]", "list index out of range"), ("IndexError", "b", "z == y[0]", "list index out of range")) == 2
+
+
+def test_a_hint_that_python_only_prints_does_not_make_a_new_bug():
+    said = "'DataFrame' object has no attribute 'dtype'"
+    assert bugs.message_key(said) == bugs.message_key(said + ". Did you mean: 'dtypes'?")
+
+
+def test_a_file_gets_only_a_few_new_issues_per_run():
+    gh, report = FakeGitHub(), _crash()
+    report["targets"][0]["findings"] = [_crash(func=f"f{n}", line=f"line {n}")["targets"][0]["findings"][0] for n in range(9)]
+    done = issues.file_issues(report, gh, log=quiet)
+    assert len(done["new"]) == issues.NEW_PER_FILE and len(done["held"]) == 9 - issues.NEW_PER_FILE
