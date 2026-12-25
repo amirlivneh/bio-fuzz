@@ -8,6 +8,8 @@ Each input draws expression data with a grouping, the settings preset, and one o
 2. ``sc.tl.leiden`` (``flavor``, ``resolution``, ``n_iterations``, ``restrict_to``, weights):
    every cell gets a label, clusters are connected in the graph, the same seed gives the same
    clusters, and ``restrict_to`` leaves the other cells' clusters alone.
+   ``sc.tl.louvain`` with the igraph method: every cell gets a label, the same seed gives the same
+   clusters, and ``restrict_to`` keeps the other groups.
 3. ``sc.tl.paga``: group connectivities are symmetric, in [0, 1], groups x groups; the tree has no
    more edges than groups minus one.
 4. ``sc.tl.dendrogram``: each category appears once in the order; correlations are symmetric
@@ -19,6 +21,7 @@ Each input draws expression data with a grouping, the settings preset, and one o
    by number or by adjusted p-value) vs set arithmetic, and its documented refusals.
 """
 
+import warnings
 import warnings
 
 import numpy as np
@@ -134,6 +137,44 @@ def leiden(p, adata):
         after = lab.astype(str).to_numpy()[other]
         harness.check(list(before) == list(after), "leiden(restrict_to=...) changes the labels of cells outside the restricted groups",
                       check="leiden restrict_to", expected=list(before), got=list(after))
+    if p.bool():
+        louvain(p, adata, seed)
+
+
+def louvain(p, adata, seed):
+    """The older clustering function, with the method that igraph ships."""
+    kw = {"flavor": "igraph", "directed": p.bool(), "use_weights": p.bool()}
+    restrict = p.bool() and len(adata.obs["group"].cat.categories) > 1
+    if restrict:
+        kw["restrict_to"] = ("group", [adata.obs["group"].cat.categories[0]])
+    if p.bool():
+        kw["key_added"] = "older"
+    harness.feature("louvain", "restricted" if restrict else "all cells")
+    harness.note("louvain", kw)
+    harness.code(f"out = sc.tl.louvain(adata, random_state={seed}, copy=True, **{kw!r})")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with harness.rejects(strict=True) as r:
+            out = sc.tl.louvain(adata, random_state=seed, copy=True, **kw)
+        if not r.ok:
+            return
+        again = sc.tl.louvain(adata, random_state=seed, copy=True, **kw)
+    col = kw.get("key_added", "louvain") + ("_R" if restrict and "key_added" not in kw else "")
+    harness.check(col in out.obs, "louvain does not store its labels under the documented name", check="louvain stores its labels", expected=col, got=sorted(out.obs.columns))
+    if col not in out.obs:
+        return
+    lab = out.obs[col]
+    harness.check(lab.notna().all() and len(lab) == adata.n_obs, "louvain leaves cells without a cluster", check="louvain labels every cell", got=lab.tolist())
+    harness.check(list(again.obs[col]) == list(lab), "louvain gives different clusters for the same seed", check="louvain reproducible", expected=list(lab), got=list(again.obs[col]),
+                  why="A clustering that changes between runs with one seed cannot be reproduced in a paper.")
+    harness.check(out.uns[col]["params"]["random_state"] == seed, "louvain stores another seed than the caller gave", check="louvain stores its parameters", expected=seed,
+                  got=out.uns[col]["params"])
+    if restrict:
+        other = ~adata.obs["group"].isin(kw["restrict_to"][1]).to_numpy()
+        before = adata.obs["group"].astype(str).to_numpy()[other]
+        after = lab.astype(str).to_numpy()[other]
+        harness.check(list(before) == list(after), "louvain(restrict_to=...) changes the labels of cells outside the restricted groups", check="louvain restrict_to",
+                      expected=list(before), got=list(after), why="Reclustering one cell type must not rename the other cell types.")
 
 
 def paga(p, adata):
