@@ -16,6 +16,8 @@
 7. ``tracing``: the NVTX handlers (``RangeHandler``, ``RangePushHandler``, ``RangePopHandler``, ``MarkHandler``)
    push, pop and mark at their events, with a recorder in place of the CUDA library; the ClearML
    handlers ask a stand-in ``clearml`` module for one task and then log like the TensorBoard handlers.
+8. ``small_parts``: ``AbsoluteVolumeDifferenceMetric`` vs voxel counts in NumPy, ``ConjugateGradient`` vs a direct
+   solve, the detection output helpers and ``predict_with_inferer``, ``MethodReplacer`` and ``RestartGenerator``.
 """
 
 import contextlib
@@ -43,6 +45,11 @@ with harness.instrumented_imports("monai"):
     from monai.data import DataLoader, Dataset, MetaTensor
     from monai.handlers import ClearMLImageHandler, ClearMLStatsHandler, ProbMapProducer, TensorBoardImageHandler, TensorBoardStatsHandler
     from monai.handlers import nvtx_handlers
+    from monai.apps.detection.utils import predict_utils
+    from monai.inferers import SlidingWindowInferer
+    from monai.metrics import AbsoluteVolumeDifferenceMetric, compute_absolute_volume_difference
+    from monai.networks.layers import ConjugateGradient
+    from monai.utils.decorators import MethodReplacer, RestartGenerator
     from monai.handlers.nvtx_handlers import MarkHandler, RangeHandler, RangePopHandler, RangePushHandler
     from monai.networks.blocks.fcn import FCN, GCN, MCFCN, Refine
     from monai.networks.blocks.hyena import DepthwiseFFTConv2d, DepthwiseFFTConv3d
@@ -52,7 +59,7 @@ warnings.filterwarnings("ignore")
 logging.disable(logging.CRITICAL)
 torch.set_num_threads(1)
 
-MODES = ["fft_conv", "fcn", "tensorboard", "probmap", "config", "lrfinder", "tracing"]
+MODES = ["fft_conv", "fcn", "tensorboard", "probmap", "config", "lrfinder", "tracing", "small_parts"]
 WORK = tempfile.mkdtemp(prefix="fuzz_extras_")
 WHY = "Training scripts rely on these parts without a second look. A wrong result here changes a log, a saved map or a model with no error."
 NETS = {}
@@ -592,6 +599,177 @@ def clearml_task(p, work):
             sys.modules.pop("clearml", None)
         else:
             sys.modules["clearml"] = old
+
+
+def mode_small_parts(p, seed, work):
+    """Small parts that no other mode calls: a volume metric, a linear solver, detection output helpers and two decorators."""
+    part = p.pick(["volume", "solver", "detection outputs", "decorators"])
+    harness.feature("small part", part)
+    if part == "volume":
+        nd = p.pick([1, 2, 3])
+        batch, classes = p.int(1, 3), p.int(1, 3)
+        shape = [batch, classes] + [p.int(1, 4) for _ in range(nd)]
+        rounds = p.int(1, 2)
+        include_background, ignore_empty, get_not_nans = p.bool(), p.bool(), p.bool()
+        reduction = p.pick(["mean", "sum", "none", "mean_batch", "sum_batch", "mean_channel", "sum_channel"])
+        def mask():
+            return torch.tensor(np.array([p.int(0, 1) for _ in range(int(np.prod(shape)))], dtype=np.float32).reshape(shape))
+
+        pairs = [(mask(), mask() * (0 if p.int(0, 5) == 0 else 1)) for _ in range(rounds)]
+        harness.note("masks", [(a.tolist(), b.tolist()) for a, b in pairs])
+        harness.code(f"metric = AbsoluteVolumeDifferenceMetric(include_background={include_background}, reduction={reduction!r}, get_not_nans={get_not_nans}, "
+                     f"ignore_empty={ignore_empty})", "for y_pred, y in masks: metric(y_pred, y)", "print(metric.aggregate())",
+                     imports=["from monai.metrics import AbsoluteVolumeDifferenceMetric"])
+        metric = AbsoluteVolumeDifferenceMetric(include_background=include_background, reduction=reduction, get_not_nans=get_not_nans, ignore_empty=ignore_empty)
+        first = include_background or classes == 1  # one channel is kept even without background
+        rows = []
+        with harness.rejects(strict=True) as r:
+            for y_pred, y in pairs:
+                each = metric(y_pred, y)
+                a, b = y_pred.numpy().reshape(batch, classes, -1).sum(-1), y.numpy().reshape(batch, classes, -1).sum(-1)
+                want = np.abs(a - b)
+                if ignore_empty:
+                    want = np.where(b > 0, want, np.nan)
+                want = want if first else want[:, 1:]
+                check(close(each, want), "AbsoluteVolumeDifferenceMetric of one batch is not the absolute difference of the voxel counts per class",
+                      "volume difference: per class", want, each)
+                rows.append(want)
+            out = metric.aggregate()
+        if not r.ok:
+            return
+        data = np.concatenate(rows, 0)
+        value, counted = out if get_not_nans else (out, None)
+        valid = ~np.isnan(data)
+        zero = np.where(valid, data, 0.0)
+
+        def mean(total, count):
+            return np.where(count > 0, total / np.maximum(count, 1), 0.0)
+
+        per_item = mean(zero.sum(1), valid.sum(1))
+        per_class = mean(zero.sum(0), valid.sum(0))
+        want = {"none": data, "mean": mean(per_item[valid.sum(1) > 0].sum(), (valid.sum(1) > 0).sum()), "sum": zero.sum(),
+                "mean_batch": per_class, "sum_batch": zero.sum(0), "mean_channel": per_item, "sum_channel": zero.sum(1)}[reduction]
+        if reduction == "mean":
+            value, want = np.asarray(value).reshape(-1), np.asarray(want).reshape(-1)  # the mean comes back with shape [1]
+        check(close(np.nan_to_num(np.asarray(value, dtype=np.float64), nan=-1.0), np.nan_to_num(np.asarray(want, dtype=np.float64), nan=-1.0), 1e-3),
+              "The aggregated volume difference is not the documented reduction of the values per item and class", "volume difference: reduction", want, value)
+        with harness.rejects(ValueError) as r:
+            if p.bool():
+                compute_absolute_volume_difference(torch.zeros(2, 3), torch.zeros(2, 3))
+            else:
+                compute_absolute_volume_difference(torch.zeros(1, 2, 3), torch.zeros(1, 2, 4))
+        check(not r.ok, "compute_absolute_volume_difference accepts masks without a spatial axis or of two shapes", "volume difference: refusals", "ValueError", "a value")
+    elif part == "solver":
+        n = p.int(1, 5)
+        complex_ = p.bool()
+        base = np.array(p.floats(n * n, -1.0, 1.0)).reshape(n, n)
+        if complex_:
+            base = base + 1j * np.array(p.floats(n * n, -1.0, 1.0)).reshape(n, n)
+        matrix = base.conj().T @ base + np.eye(n) * p.pick([1.0, 0.5, 3.0])  # self-adjoint and positive definite
+        y = np.array(p.floats(n, -2.0, 2.0)) + (1j * np.array(p.floats(n, -2.0, 2.0)) if complex_ else 0)
+        x0 = np.array(p.floats(n, -1.0, 1.0)) + (0j if complex_ else 0) if p.bool() else np.zeros(n, dtype=matrix.dtype)
+        steps = p.pick([n + 3, n, 1, 0])
+        harness.note("system", {"A": matrix.tolist(), "y": y.tolist(), "start": x0.tolist(), "steps": steps})
+        harness.code("solver = ConjugateGradient(lambda v: A @ v, num_iter=steps)", "print(solver(start, y), torch.linalg.solve(A, y))",
+                     imports=["import torch", "from monai.networks.layers import ConjugateGradient"])
+        a_t, y_t, x_t = torch.tensor(matrix), torch.tensor(y), torch.tensor(x0)
+        solver = ConjugateGradient(lambda v: a_t @ v, num_iter=steps)
+        got = solver(x_t, y_t)
+        if steps == 0:
+            check(torch.equal(got, x_t), "ConjugateGradient with no iterations changes the start vector", "solver: no steps", x0, got)
+        elif steps >= n and np.linalg.cond(matrix) < 1e4:
+            want = np.linalg.solve(matrix, y)
+            check(np.allclose(got.numpy(), want, atol=1e-5 * (1 + np.abs(want).max()), rtol=1e-5),
+                  "ConjugateGradient does not solve a positive definite system in as many steps as it has unknowns", "solver: solution", want, got)
+        else:
+            before, after = np.linalg.norm(matrix @ x0 - y), np.linalg.norm(matrix @ got.numpy() - y)
+            energy = lambda v: float(np.real(np.vdot(v, matrix @ v) / 2 - np.vdot(y, v)))  # noqa: E731 - the quantity that each step lowers
+            check(energy(got.numpy()) <= energy(x0) + 1e-9 * (1 + before * before), "A step of ConjugateGradient moves away from the solution",
+                  "solver: progress", f"energy at most {energy(x0)}", energy(got.numpy()), why=f"Residual before {before}, after {after}.")
+    elif part == "detection outputs":
+        levels = p.int(1, 3)
+        form = p.pick(["tensor", "list", "tuple", "mixed", "bad", "uneven"])
+        keys = ["cls", "box"]
+        made = {k: [torch.tensor(np.array(p.floats(4, -1.0, 1.0), dtype=np.float32)) for _ in range(levels)] for k in keys}
+        outputs = {"tensor": {k: v[0] for k, v in made.items()}, "list": {k: list(v) for k, v in made.items()}, "tuple": {k: tuple(v) for k, v in made.items()},
+                   "mixed": {"cls": made["cls"][0], "box": list(made["box"][:1])}, "bad": {"cls": [1.0, 2.0], "box": made["box"]},
+                   "uneven": {"cls": made["cls"] + made["cls"], "box": made["box"]}}[form]
+        harness.code(f"# form {form}: head_outputs maps 'cls' and 'box' to tensors or lists of tensors", "ensure_dict_value_to_list_(head_outputs)",
+                     "check_dict_values_same_length(head_outputs)", imports=["from monai.apps.detection.utils.predict_utils import ensure_dict_value_to_list_, "
+                                                                             "check_dict_values_same_length, predict_with_inferer"])
+        with harness.rejects(ValueError) as r:
+            predict_utils.ensure_dict_value_to_list_(outputs)
+            predict_utils.check_dict_values_same_length(outputs)
+        check(r.ok == (form not in ("bad", "uneven")), "The detection output helpers accept values that are not tensors, or lists of two lengths, or refuse valid outputs",
+              "detection outputs: forms", form not in ("bad", "uneven"), r.ok)
+        if r.ok:
+            count = 1 if form in ("tensor", "mixed") else levels
+            check(all(isinstance(v, list) and len(v) == count and all(torch.equal(a, b) for a, b in zip(v, made[k])) for k, v in outputs.items()),
+                  "ensure_dict_value_to_list_ does not leave each key with the list of its tensors", "detection outputs: lists", count, {k: len(v) for k, v in outputs.items()})
+        side, channels = p.pick([4, 6]), p.int(1, 2)
+        images = torch.tensor(np.array(p.floats(channels * side * side, -1.0, 1.0), dtype=np.float32).reshape(1, channels, side, side))
+
+        class Net(torch.nn.Module):
+            def forward(self, x):
+                return {"cls": [x * 2.0, x + 1.0][:levels], "box": [x - 3.0, -x][:levels]} if levels <= 2 else {"cls": [x * 2.0, x + 1.0, x], "box": [x - 3.0, -x, x * x]}
+
+        roi = p.pick([side, side // 2])
+        inferer = SlidingWindowInferer(roi_size=(roi, roi), sw_batch_size=p.int(1, 2), overlap=p.pick([0.0, 0.5]))
+        harness.code(f"out = predict_with_inferer(images, network, ['cls', 'box'], SlidingWindowInferer(roi_size=({roi}, {roi}), overlap=...))  # network works per voxel")
+        with torch.no_grad():
+            got = predict_utils.predict_with_inferer(images, Net(), keys=keys, inferer=inferer)
+            want = Net()(images)
+        check(sorted(got) == sorted(keys) and all(len(got[k]) == len(want[k]) and all(close(a, b) for a, b in zip(got[k], want[k])) for k in keys),
+              "predict_with_inferer returns other outputs than the network gives on the whole image, for a network that works voxel by voxel",
+              "detection outputs: sliding window", {k: [v.shape for v in want[k]] for k in keys}, {k: [v.shape for v in got[k]] for k in got})
+        with harness.rejects(ValueError) as r:
+            predict_utils.predict_with_inferer(images, Net(), keys=keys, inferer=None)
+        check(not r.ok, "predict_with_inferer runs without an inferer", "detection outputs: inferer needed", "ValueError", "outputs")
+    else:
+        calls = []
+
+        class Doubler(MethodReplacer):
+            def replace_method(self, meth):
+                def wrapped(*args, **kwargs):
+                    calls.append(meth.__name__)
+                    return 2 * meth(*args, **kwargs)
+                return wrapped
+
+        class Base:
+            def __init__(self, start):
+                self.start = start
+
+            @Doubler
+            def value(self, more):
+                return self.start + more
+
+            @Doubler
+            def other(self):
+                return self.start
+
+            def plain(self):
+                return self.start
+
+        class Child(Base):
+            @Doubler
+            def third(self):
+                return 5
+
+        start, more = p.int(-5, 5), p.int(-5, 5)
+        harness.code("# class Base has two methods under a MethodReplacer that doubles the result; Child adds a third",
+                     f"print(Base({start}).value({more}), Child({start}).third())", imports=["from monai.utils.decorators import MethodReplacer, RestartGenerator"])
+        base, child = Base(start), Child(start)
+        check(base.value(more) == 2 * (start + more) and base.other() == 2 * start and base.plain() == start,
+              "A method under a MethodReplacer is not replaced by the wrapped method in a new object", "decorators: replaced methods",
+              (2 * (start + more), 2 * start, start), (base.value(more), base.other(), base.plain()))
+        check(child.third() == 10 and child.value(more) == 2 * (start + more), "A subclass does not get the replaced methods of its own and of its base class once each",
+              "decorators: subclass", (10, 2 * (start + more)), (child.third(), child.value(more)))
+        check(Base.value(base, more) == start + more, "The method on the class itself is not the original method", "decorators: class keeps the original",
+              start + more, Base.value(base, more))
+        count = p.int(0, 4)
+        again = RestartGenerator(lambda: (i * i for i in range(count)))
+        check(list(again) == [i * i for i in range(count)] and list(again) == [i * i for i in range(count)],
+              "RestartGenerator does not give the items again on a second pass", "decorators: restart", [i * i for i in range(count)], list(again))
 
 
 RUN = {name: globals()["mode_" + name] for name in MODES}
