@@ -19,12 +19,16 @@ The last byte of the input picks the mode:
 6. ``png``: ``PILWriter``: a written PNG reads back as the scaled data; resampling keeps the value range.
 7. ``compose``: ``OneOf.flatten`` and ``SomeOf``: weights are normalized, the number of applied transforms is
    in the requested range, a transform with weight zero is never applied, and ``inverse`` restores the input.
+
+The ``pretrained`` mode builds SE networks, EfficientNet and MedicalNet ResNets with ``pretrained=True``. A stand-in
+serves a weight file in the published key layout (no download), and every weight of the file must reach the network.
 """
 
 import contextlib
 import io
 import logging
 import os
+import re
 import shutil
 import tempfile
 import warnings
@@ -46,6 +50,9 @@ with harness.instrumented_imports("monai"):
     )
     from monai.networks.nets import AutoencoderKL, MILModel
     from monai.networks.nets.navit import NaViT
+    import monai.networks.nets.efficientnet as efficientnet_module
+    import monai.networks.nets.resnet as resnet_module
+    import monai.networks.nets.senet as senet_module
     from monai.transforms import Compose, Lambda, OneOf, RandFlipd, RandRotate90d, SomeOf
 
 warnings.filterwarnings("ignore")
@@ -605,6 +612,136 @@ def mode_transchex(p):
 
 MODES.append("transchex")
 RUN = {"mil": mode_mil, "localnet": mode_localnet, "navit": mode_navit, "tta": mode_tta, "oldkl": mode_oldkl, "png": mode_png, "compose": mode_compose, "transchex": mode_transchex}
+
+
+def _published_senet(state):
+    """The key layout of the published SE network checkpoints (the names that MONAI's loader translates from)."""
+    out = {}
+    for key, value in state.items():
+        m = re.match(r"^(layer[1-4]\.\d+\.)(.*)$", key)
+        if m:
+            head, rest = m.groups()
+            for pattern, name, widen in ((r"^conv(\d)\.conv\.(\w+)$", "conv{0}.{1}", False), (r"^conv(\d)\.adn\.N\.(\w+)$", "bn{0}.{1}", False),
+                                         (r"^se_layer\.fc\.0\.()(\w+)$", "se_module.fc1.{1}", True), (r"^se_layer\.fc\.2\.()(\w+)$", "se_module.fc2.{1}", True),
+                                         (r"^project\.conv\.()(\w+)$", "downsample.0.{1}", False), (r"^project\.adn\.N\.()(\w+)$", "downsample.1.{1}", False)):
+                r = re.match(pattern, rest)
+                if r:
+                    rest = name.format(*r.groups())
+                    if widen and value.ndim == 2:
+                        value = value[..., None, None]  # the published squeeze layers are 1x1 convolutions
+                    break
+            key = head + rest
+        out[key] = value
+    return out
+
+
+def mode_pretrained(p):
+    """Networks that load published weights: with a stand-in for the download, every weight of the file must reach the network."""
+    family = p.pick(["senet", "senet", "efficientnet", "resnet", "resnet_file", "resnet_refusals"])
+    harness.feature("pretrained", family)
+    why = ("A network that silently keeps random values for some layers still runs, and gives worse results than the published weights "
+           "without any sign of the cause.")
+
+    def shifted(state):
+        return {k: (v + 1.0 if v.dtype.is_floating_point else v + 3) for k, v in state.items()}
+
+    def compare(name, model, want):
+        got = model.state_dict()
+        missed = sorted(k for k in want if k not in got or got[k].shape != want[k].shape or not torch.equal(got[k], want[k]))
+        blocks = sorted({re.sub(r"^(layer\d\.\d+|_blocks\.\d+\.\d+).*$", r"\1", k) for k in missed})
+        check(not missed, f"{name} with pretrained weights keeps the start values of some layers: the loader does not hand them the values of the weight file",
+              "pretrained: every weight loaded", "all weights from the file", {"tensors not loaded": len(missed), "of": len(want), "where": blocks[:30]}, why=why)
+
+    if family == "senet":
+        arch, cls = p.pick([("se_resnet50", "SEResNet50"), ("se_resnet50", "SEResNet50"), ("se_resnet50", "SEResNet50"), ("se_resnet101", "SEResNet101")])
+        harness.note("network", arch)
+        harness.code(f"from monai.networks.nets import {cls}", f"model = {cls}(spatial_dims=2, in_channels=3, pretrained=True)  # downloads {arch}; a stand-in serves a file of the same key layout",
+                     "# compare model.state_dict() with the downloaded file: are all layers loaded?")
+        maker = getattr(senet_module, cls)
+        want = shifted(maker(spatial_dims=2, in_channels=3, pretrained=False).state_dict())
+        published = _published_senet(want)
+        old = senet_module.load_state_dict_from_url
+        senet_module.load_state_dict_from_url = lambda url, **kw: {k: v.clone() for k, v in published.items()}
+        try:
+            with harness.rejects(strict=True) as r:
+                model = maker(spatial_dims=2, in_channels=3, pretrained=True, progress=False)
+        finally:
+            senet_module.load_state_dict_from_url = old
+        if r.ok:
+            compare(cls, model, want)
+    elif family == "efficientnet":
+        adv = p.bool()
+        name = p.pick(["efficientnet-b0", "efficientnet-b0", "efficientnet-b1"])
+        harness.note("network", {"name": name, "adv_prop": adv})
+        harness.code("from monai.networks.nets import EfficientNetBN", f"model = EfficientNetBN({name!r}, pretrained=True, adv_prop={adv}, spatial_dims=2, in_channels=3)")
+        want = shifted(efficientnet_module.EfficientNetBN(name, pretrained=False, spatial_dims=2, in_channels=3).state_dict())
+        pattern = re.compile(r"(.+)\.\d+(\.\d+\..+)")
+        published = {re.sub(pattern, r"\1\2", k): v for k, v in want.items()}  # the published files number the blocks with one index
+        asked = []
+        old = efficientnet_module.model_zoo.load_url
+
+        def serve(url, **kw):
+            asked.append(url)
+            return {k: v.clone() for k, v in published.items()}
+
+        efficientnet_module.model_zoo.load_url = serve
+        try:
+            with harness.rejects(strict=True) as r:
+                model = efficientnet_module.EfficientNetBN(name, pretrained=True, adv_prop=adv, spatial_dims=2, in_channels=3, progress=False)
+        finally:
+            efficientnet_module.model_zoo.load_url = old
+        if r.ok:
+            check(len(asked) == 1 and name.split("efficientnet-")[-1] in asked[0] and (("-ap" in asked[0] or "adv" in asked[0].lower()) == adv or not adv),
+                  "EfficientNetBN asks for the weight file of another network", "pretrained: file asked for", name, asked, why=why)
+            compare("EfficientNetBN", model, want)
+    else:
+        depth = p.pick([10, 18])
+        maker = getattr(resnet_module, f"resnet{depth}")
+        bias, shortcut = resnet_module.get_medicalnet_pretrained_resnet_args(depth)
+        kw = dict(spatial_dims=3, n_input_channels=1, feed_forward=False, shortcut_type=shortcut, bias_downsample=bias)
+        harness.note("network", {"depth": depth, **kw})
+        if family == "resnet_refusals":
+            bad = p.pick([{"spatial_dims": 2}, {"n_input_channels": 3}, {"feed_forward": True}, {"shortcut_type": "A" if shortcut == "B" else "B"}, {"bias_downsample": not bias}])
+            harness.code(f"from monai.networks.nets import resnet{depth}", f"resnet{depth}(pretrained=True, **{ {**kw, **bad}!r})")
+            with harness.rejects(NotImplementedError) as refusal:
+                maker(pretrained=True, **{**kw, **bad})
+            check(not refusal.ok, "A ResNet accepts pretrained=True for a layout that the MedicalNet weights do not fit", "pretrained: wrong layout refused", "NotImplementedError", bad, why=why)
+            with harness.rejects(FileNotFoundError) as missing:
+                maker(pretrained=os.path.join(TMP, "no-such-file.pth"), **kw)
+            check(not missing.ok, "A ResNet accepts a weight file that does not exist", "pretrained: missing file refused", why=why)
+            return
+        want = shifted(maker(pretrained=False, **kw).state_dict())
+        prefix = "module." if p.bool() else ""
+        path = os.path.join(TMP, f"resnet_{depth}.pth")
+        asked = []
+        harness.code(f"from monai.networks.nets import resnet{depth}", f"model = resnet{depth}(pretrained=True, **{kw!r})  # a stand-in serves a file with the same keys")
+        with harness.rejects(strict=True) as r:
+            if family == "resnet":
+                torch.save({"state_dict": {prefix + k: v for k, v in want.items()}}, path)
+                old = resnet_module.hf_hub_download
+
+                def serve(repo_id, filename, **more):
+                    asked.append((repo_id, filename))
+                    return path
+
+                resnet_module.hf_hub_download = serve
+                try:
+                    model = maker(pretrained=True, progress=False, **kw)
+                finally:
+                    resnet_module.hf_hub_download = old
+            else:
+                torch.save({prefix + k: v for k, v in want.items()}, path)
+                model = maker(pretrained=path, **kw)
+        if not r.ok:
+            return
+        if family == "resnet":
+            check(len(asked) == 1 and asked[0][0].endswith(f"Resnet{depth}") and asked[0][1].startswith(f"resnet_{depth}"), "A ResNet asks for the MedicalNet file of another depth",
+                  "pretrained: file asked for", f"resnet_{depth}", asked, why=why)
+        compare(f"resnet{depth}", model, want)
+
+
+MODES.append("pretrained")
+RUN["pretrained"] = mode_pretrained
 
 
 def test_one_input(data: bytes) -> None:
