@@ -29,8 +29,12 @@ input draws tensors or sequences and checks one helper against a plain reference
 12. ``EMACodebook``, the code table of the structure tokenizer: every vector gets its nearest
    code, the lookups return the stored rows, and the first training call fills the table from
    the input.
+13. ``InterPro`` on three small files in the layouts that InterPro publishes: the entry list,
+   the hierarchy and the map to GO terms come back as written.
 """
 
+import os
+import tempfile
 import types
 
 import numpy as np
@@ -60,6 +64,7 @@ with harness.instrumented_imports("esm"):
     from esm.models.esmfold2 import fp8  # noqa: F401  (instrumented here; used in eight_bit)
     from esm.models.esmfold2 import hf_checkpoint
     from esm.layers.codebook import EMACodebook
+    from esm.utils.function import interpro as interpro_module
     from esm.utils.types import FunctionAnnotation
 
 import esmgen  # noqa: E402
@@ -1013,7 +1018,86 @@ def codebook(p):
                   "soft_codebook_lookup is not the weighted sum of the codes", check="codebook soft lookup", why=why)
 
 
-FUNCTIONS = [slicing, stacking, packing, gathering, neighbours, radial, ranges, joining, adapter, sequential, eight_bit, hf_layout, codebook]
+TMP = tempfile.mkdtemp(prefix="esm-misc-")
+
+
+def interpro(p):
+    """``InterPro`` reads the entry list, the hierarchy and the GO map from files written here."""
+    why = "Function annotations are named and grouped through these tables, so a wrong row gives a protein another function label."
+    kinds = ["Active_site", "Binding_site", "Conserved_site", "Domain", "Family", "Homologous_superfamily", "PTM", "Repeat"]
+    count = p.int(1, 8)
+    ids = [f"IPR{p.int(0, 999999):06d}" for _ in range(count)]
+    ids = list(dict.fromkeys(ids))
+    entries = {i: (p.pick(kinds), p.pick(["Kinase domain", "Zinc finger, C2H2", "Globin", "ABC transporter-like", "P-loop NTPase", "SH3"]) + f" {k}")
+               for k, i in enumerate(ids)}
+    entries_path, tree_path, go_path = (os.path.join(TMP, name) for name in ("entry.list", "ParentChildTreeFile.txt", "interpro2go"))
+    with open(entries_path, "w") as f:
+        f.write("ENTRY_AC\tENTRY_TYPE\tENTRY_NAME\n" + "".join(f"{i}\t{kind}\t{name}\n" for i, (kind, name) in entries.items()))
+    # The hierarchy file: one entry per line, two dashes per level under the entry above.
+    levels, parent_of, stack, lines = [], {}, [], []
+    for i in ids:
+        level = p.int(0, len(stack))
+        stack = stack[:level]
+        if stack:
+            parent_of[i] = stack[-1]
+        stack.append(i)
+        levels.append(level)
+        lines.append("--" * level + f"{i}::{entries[i][1]}::")
+    with open(tree_path, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    # The GO map: "InterPro:IPR000003 Name > GO:term name ; GO:0003677", with comment lines that start with "!".
+    go_lines, go_map = ["!date: 2026/01/01", "!Mapping of InterPro entries to GO"], {}
+    for _ in range(p.int(0, 8)):
+        i = p.pick(ids)
+        shape = p.pick(["plain", "plain", "plain", "two terms", "no term", "two entries", "long number"])
+        terms = [f"GO:{p.int(0, 9999999):07d}" for _ in range(2 if shape == "two terms" else 1)]
+        if shape == "long number":
+            terms = [terms[0] + "12"]
+        if shape == "no term":
+            go_lines.append(f"InterPro:{i} {entries[i][1]} > GO:binding")
+            continue
+        if shape == "two entries":
+            go_lines.append(f"InterPro:{i} see also {p.pick(ids)} > GO:binding ; {terms[0]}")
+            continue
+        go_lines.append(f"InterPro:{i} {entries[i][1]} > " + " ; ".join(f"GO:some process ; {t}" for t in terms))
+        go_map.setdefault(i, []).extend(terms)
+    if p.bool():
+        go_lines.append("")
+    with open(go_path, "w") as f:
+        f.write("\n".join(go_lines) + "\n")
+    harness.note("entries", entries)
+    harness.note("hierarchy", lines)
+    harness.note("interpro2go", go_lines)
+    harness.code("from esm.utils.function.interpro import InterPro",
+                 "# entry.list, ParentChildTreeFile.txt and interpro2go hold the lines shown above",
+                 "db = InterPro('entry.list', 'ParentChildTreeFile.txt', 'interpro2go')",
+                 "print(db.entries, list(db.graph.edges), db.interpro2go)")
+    db = interpro_module.InterPro(entries_path, tree_path, go_path)
+    types_ = interpro_module.InterProEntryType
+    got = {k: (types_(v.type).name, v.name) for k, v in db.entries.items()}
+    want = {i: (kind.upper(), name) for i, (kind, name) in entries.items()}
+    harness.check(got == want, "InterPro.entries does not hold the rows of the entry list", check="interpro entries", expected=want, got=got, why=why)
+    probe = p.pick(ids)
+    harness.check(db.lookup_name(probe) == entries[probe][1] and db.lookup_entry_type(probe) == types_[entries[probe][0].upper()],
+                  "InterPro gives another name or type than the entry list holds", check="interpro lookup", expected=entries[probe],
+                  got=(db.lookup_name(probe), db.lookup_entry_type(probe)), why=why)
+    harness.check(db.lookup_name("IPR9999999") is None and db.lookup_entry_type("IPR9999999") is interpro_module.InterProEntryType.UNKNOWN,
+                  "InterPro knows an entry that the entry list does not hold", check="interpro unknown entry", why=why)
+    graph = db.graph
+    harness.check(set(graph.nodes) == set(ids) and set(graph.edges) == set(parent_of.items()),
+                  "InterPro.graph does not link each entry to the entry above it in the hierarchy file", check="interpro hierarchy",
+                  expected=sorted(parent_of.items()), got=sorted(graph.edges), why=why)
+    harness.check(db.interpro2go == go_map, "InterPro.interpro2go does not hold the GO terms of each entry", check="interpro go terms",
+                  expected=go_map, got=db.interpro2go, why=why)
+    text = " ".join(t for terms in go_map.values() for t in terms) + " GO:12345 GO:binding"
+    harness.check(interpro_module.parse_go_terms(text) == [t for terms in go_map.values() for t in terms],
+                  "parse_go_terms does not return the GO terms of a text in order", check="interpro parse terms", why=why)
+
+    plain = [k for k, v in db.entries.items() if not isinstance(v.type, types_)]
+    harness.check(not plain, "InterPro.entries holds the entry type as a plain number, not as an InterProEntryType", check="interpro entry type class",
+                  expected="InterProEntryType", got=type(next(iter(db.entries.values())).type).__name__, why=why, priority=harness.LOW)
+
+FUNCTIONS = [slicing, stacking, packing, gathering, neighbours, radial, ranges, joining, adapter, sequential, eight_bit, hf_layout, codebook, interpro]
 
 
 def test_one_input(data: bytes) -> None:
