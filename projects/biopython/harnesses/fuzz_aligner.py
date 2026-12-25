@@ -579,7 +579,75 @@ def mode_shift(p):
         built.toMultipleSeqAlignment()
 
 
-MODES = [mode_types, mode_short, mode_words, mode_strand, mode_matrix, mode_shift]
+# --- unicode ----------------------------------------------------------------------------------------------------------
+
+SCRIPTS = ["αβγδεζ", "ĄĆĘŁŃÓ", "日本語中文字", "АБВГДЕ", "AC" + "éß" + "αβ"]
+
+
+def mode_unicode(p):
+    """Text outside ASCII aligns like the same text with ASCII letters, and prints with its own letters."""
+    alphabet = p.pick(SCRIPTS)
+    why = ("The aligner accepts any text. Text with letters outside ASCII is printed by another code path, "
+           "which must show the same alignment as the aligner found.")
+    if p.int(0, 3) == 0:
+        base = letters(p, alphabet, 2, 8)
+        rows = []
+        for _ in range(p.int(3, 4)):
+            rows.append("".join("-" if p.int(0, 4) == 0 else c for c in base))
+        rows[0] = base  # no column of gaps only
+        if all(r.replace("-", "").isascii() for r in rows):
+            return
+        coords = np.array([[0] + list(np.cumsum([c != "-" for c in r])) for r in rows])
+        sequences = [r.replace("-", "") for r in rows]
+        harness.note("rows", rows)
+        harness.code(f"alignment = Alignment({sequences!r}, np.array({coords.tolist()!r}))", "print(alignment)",
+                     imports=["import numpy as np", "from Bio.Align import Alignment"])
+        with harness.rejects(strict=True) as r:
+            text = str(Alignment(sequences, coords))
+        if r.ok:
+            check(text == "\n".join(rows) + "\n", "A printed alignment of several texts outside ASCII shows other rows than the alignment holds",
+                  "unicode: rows of several texts", "\n".join(rows) + "\n", text, why=why)
+        return
+    target, query = related(p, alphabet, 1, 10)
+    if target.isascii() and query.isascii():
+        return
+    aligner, lines = plain_aligner(p)
+    free = iter(c for c in "BDFGHIJKLMNOPQRSTUVWXYZ" if c not in alphabet)
+    table = {}
+    for c in target + query:
+        if not c.isascii() and c not in table:
+            table[c] = next(free)
+    back = {v: k for k, v in table.items()}
+    twin_target, twin_query = ("".join(table.get(c, c) for c in text) for text in (target, query))
+    harness.note("texts", dict(target=target, query=query))
+    harness.code(*lines, f"alignments = aligner.align({target!r}, {query!r})", "print(alignments.score)", "print(alignments[0])",
+                 imports=["from Bio.Align import PairwiseAligner"])
+    with harness.rejects(strict=True) as r:
+        alignments = aligner.align(target, query)
+        twins = aligner.align(twin_target, twin_query)
+        score, twin_score = alignments.score, twins.score
+        first, twin = alignments[0], twins[0]
+        text = str(first)
+        formatted = first.format()
+    if not r.ok:
+        return
+    check(score == twin_score, "Text outside ASCII gets another alignment score than the same text with ASCII letters", "unicode: score",
+          twin_score, score, why=why)
+    check(coordinates(first) == coordinates(twin), "Text outside ASCII gets another first alignment than the same text with ASCII letters",
+          "unicode: coordinates", coordinates(twin), coordinates(first), why=why)
+    if coordinates(first) != coordinates(twin):
+        return
+    top, bottom = ("".join(back.get(c, c) for c in row) for row in (twin[0], twin[1]))
+    pattern = "".join("|" if a == b else "-" if "-" in (a, b) else "." for a, b in zip(top, bottom))
+    want = f"{top}\n{pattern}\n{bottom}\n"
+    check(text == want, "A printed alignment of text outside ASCII shows other rows than the alignment holds", "unicode: printed alignment",
+          want, text, why=why)
+    check(formatted == text, "format() and str() of an alignment of text outside ASCII differ", "unicode: format", text, formatted, why=why)
+    check(first[0] == top and first[1] == bottom, "The rows of an alignment of text outside ASCII differ from the same alignment with ASCII letters",
+          "unicode: rows", [top, bottom], [first[0], first[1]], why=why)
+
+
+MODES = [mode_types, mode_short, mode_words, mode_strand, mode_matrix, mode_shift, mode_unicode]
 
 
 def test_one_input(data: bytes) -> None:
