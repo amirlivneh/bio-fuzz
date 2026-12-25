@@ -667,12 +667,151 @@ def csv_saver_part(p, seed, work):
     check(rows == want_rows, "CSVSaver does not write one row for each name with the last saved values, after the rows of the existing file", "csv saver: rows", want_rows, rows, why)
 
 
+def gpu_kind_part(p):
+    """``has_ampere_or_later`` and ``detect_default_tf32`` on a machine whose GPUs are drawn (a stand-in answers for the NVIDIA library)."""
+    import sys
+    import types
+
+    import monai.utils.tf32 as tf32
+
+    why = ("On Ampere and later GPUs, the TF32 mode trades precision for speed. MONAI warns when a setting may turn that mode on, "
+           "and it must look at every GPU of the machine to decide.")
+    cuda = p.pick(["12.1", "11.8", "11.0", "10.2", None])
+    library = p.pick(["present", "present", "missing", "fails"])
+    majors = [p.pick([8, 7, 6, 9, 3]) for _ in range(p.int(0, 4))]
+    override = p.pick(["1", None, "0", ""])
+    harness.note("machine", dict(cuda_version=cuda, nvidia_library=library, compute_capability_major_of_each_gpu=majors, NVIDIA_TF32_OVERRIDE=override))
+    harness.code("# On a machine with the GPUs and the environment variable above:", "print(has_ampere_or_later(), detect_default_tf32())",
+                 imports=["from monai.utils.tf32 import has_ampere_or_later, detect_default_tf32"])
+    state = {"open": 0}
+    fake = types.ModuleType("pynvml")
+    fake.__spec__ = None
+
+    def init():
+        state["open"] += 1
+        if library == "fails":
+            raise RuntimeError("no driver")
+
+    def shutdown():
+        state["open"] -= 1
+
+    fake.nvmlInit, fake.nvmlShutdown = init, shutdown
+    fake.nvmlDeviceGetCount = lambda: len(majors)
+    fake.nvmlDeviceGetHandleByIndex = lambda i: i
+    fake.nvmlDeviceGetCudaComputeCapability = lambda handle: (majors[handle], 0)
+    old_module, old_cuda, old_env = sys.modules.get("pynvml"), torch.version.cuda, os.environ.get("NVIDIA_TF32_OVERRIDE")
+    try:
+        if library == "missing":
+            sys.modules["pynvml"] = None  # the import fails, as on a machine without the package
+        else:
+            sys.modules["pynvml"] = fake
+        torch.version.cuda = cuda
+        if override is None:
+            os.environ.pop("NVIDIA_TF32_OVERRIDE", None)
+        else:
+            os.environ["NVIDIA_TF32_OVERRIDE"] = override
+        new_cuda = cuda is not None and cuda != "10.2"
+        want = new_cuda and (library == "missing" or (library == "present" and any(m >= 8 for m in majors)))
+        tf32.has_ampere_or_later.cache_clear()  # both functions keep their first answer
+        tf32.detect_default_tf32.cache_clear()
+        got = tf32.has_ampere_or_later()
+        check(got == want, "has_ampere_or_later does not say exactly whether a GPU of the machine is Ampere or later", "gpu kind: ampere", want, got, why)
+        check(state["open"] == 0 or not new_cuda or library == "missing", "has_ampere_or_later leaves the NVIDIA library open", "gpu kind: library closed", 0, state["open"], why)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            flagged = tf32.detect_default_tf32()
+        warned = any("NVIDIA_TF32_OVERRIDE" in str(w.message) for w in caught)
+        check(flagged == (want and override == "1"), "detect_default_tf32 does not flag exactly an Ampere machine with NVIDIA_TF32_OVERRIDE=1", "gpu kind: flag", want and override == "1", flagged, why)
+        check(warned == flagged, "detect_default_tf32 warns without a flag, or flags without a warning", "gpu kind: warning", flagged, warned, why)
+    finally:
+        tf32.has_ampere_or_later.cache_clear()
+        tf32.detect_default_tf32.cache_clear()
+        torch.version.cuda = old_cuda
+        if old_module is None:
+            sys.modules.pop("pynvml", None)
+        else:
+            sys.modules["pynvml"] = old_module
+        if old_env is None:
+            os.environ.pop("NVIDIA_TF32_OVERRIDE", None)
+        else:
+            os.environ["NVIDIA_TF32_OVERRIDE"] = old_env
+
+
+def cell_sam_part(p, seed):
+    """``CellSamWrapper`` around a small stand-in for the SAM network (the real one needs the segment-anything package and its weights)."""
+    import torch.nn.functional as F
+
+    import monai.networks.nets.cell_sam_wrapper as wrapper
+
+    why = ("The wrapper resizes an image to the size that SAM expects, runs the SAM image encoder and its own decoder, and resizes the result back. "
+           "A segmentation that does not match the size of its image cannot be laid over the image.")
+    roi = (16 * p.int(1, 3), 16 * p.int(1, 3))
+    resize, features = p.bool(), p.bool()
+    installed = p.int(0, 9) != 0
+    batch = p.int(1, 2)
+    size = (p.int(5, 40), p.int(5, 40)) if resize else roi
+    seen = {}
+
+    class Encoder(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.conv = nn.Conv2d(3, 256, kernel_size=16, stride=16)
+
+        def forward(self, x):
+            seen["size"] = tuple(x.shape[2:])
+            return self.conv(x)
+
+    class Sam(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.image_encoder, self.prompt_encoder, self.mask_decoder = Encoder(), nn.Identity(), nn.Identity()
+
+    def build(checkpoint=None):
+        seen["checkpoint"] = checkpoint
+        return Sam()
+
+    harness.note("wrapper", dict(auto_resize_inputs=resize, network_resize_roi=roi, return_features=features, image=[batch, 3, *size], segment_anything_installed=installed))
+    harness.code(f"net = CellSamWrapper(auto_resize_inputs={resize}, network_resize_roi={roi}, return_features={features}, checkpoint='sam_vit_b_01ec64.pth')",
+                 f"print(net(torch.rand({batch}, 3, {size[0]}, {size[1]})).shape)", imports=["import torch", "from monai.networks.nets.cell_sam_wrapper import CellSamWrapper"])
+    saved = wrapper.build_sam_vit_b, wrapper.has_sam
+    wrapper.build_sam_vit_b, wrapper.has_sam = build, installed
+    try:
+        torch.manual_seed(seed)
+        with harness.rejects(ValueError, strict=True) as r:
+            net = wrapper.CellSamWrapper(auto_resize_inputs=resize, network_resize_roi=roi, checkpoint="weights.pth", return_features=features)
+        check(r.ok == installed, "CellSamWrapper does not refuse exactly a machine without the segment-anything package", "cell sam: refusal", installed, r.ok, why)
+        if not r.ok:
+            return
+        check(seen.get("checkpoint") == "weights.pth" and net.model.prompt_encoder is None, "CellSamWrapper does not load the given checkpoint or keeps the prompt encoder",
+              "cell sam: build", ["weights.pth", None], [seen.get("checkpoint"), type(net.model.prompt_encoder).__name__], why)
+        net.eval()
+        x = torch.rand(batch, 3, *size, generator=torch.Generator().manual_seed(seed))
+        with torch.no_grad():
+            out = net(x)
+            inner = F.interpolate(x, size=roi, mode="bilinear") if resize else x
+            want = net.model.image_encoder.conv(inner)
+            if not features:
+                want = net.model.mask_decoder(want)
+                if resize:
+                    want = F.interpolate(want, size=size, mode="bilinear")
+        check(seen["size"] == roi, "CellSamWrapper gives the SAM encoder an image of another size than network_resize_roi", "cell sam: encoder size", roi, seen["size"], why)
+        shape = (batch, 256, roi[0] // 16, roi[1] // 16) if features else (batch, 3, *(size if resize else (roi[0] // 4, roi[1] // 4)))
+        check(tuple(out.shape) == shape, "CellSamWrapper returns another shape than the image size (or the encoder size for features)", "cell sam: shape", shape, tuple(out.shape), why)
+        check(close(out, want), "CellSamWrapper differs from resize, encoder, decoder, resize back", "cell sam: values", "worst difference 0", float((out - want).abs().max()), why)
+    finally:
+        wrapper.build_sam_vit_b, wrapper.has_sam = saved
+
+
 def mode_small_parts(p, seed, work):
-    """Small parts that no other mode calls: a volume metric, a linear solver, detection output helpers, two decorators and the CSV saver."""
-    part = p.pick(["volume", "solver", "detection outputs", "decorators", "csv"])
+    """Small parts that no other mode calls: a volume metric, a linear solver, detection output helpers, two decorators, the CSV saver, the GPU kind checks and the Cell-SAM wrapper."""
+    part = p.pick(["volume", "solver", "detection outputs", "decorators", "csv", "gpu kind", "cell sam"])
     harness.feature("small part", part)
     if part == "csv":
         return csv_saver_part(p, seed, work)
+    if part == "gpu kind":
+        return gpu_kind_part(p)
+    if part == "cell sam":
+        return cell_sam_part(p, seed)
     if part == "volume":
         nd = p.pick([1, 2, 3])
         batch, classes = p.int(1, 3), p.int(1, 3)
