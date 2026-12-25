@@ -1,8 +1,0 @@
-model = krumsiek11
-tmax = 11
-branching = False
-nrRealizations = 1
-noiseObs = 0
-noiseDyn = 0.001
-step = 1
-params_file = True
