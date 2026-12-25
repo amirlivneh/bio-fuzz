@@ -22,6 +22,9 @@ the parser evaluates expressions), together with the value each item must have.
    when its channels match the metadata, ``verify_metadata`` accepts metadata exactly when it fits the
    schema, ``ckpt_export`` writes a TorchScript model that computes what the network computes, and
    ``load`` returns the saved weights.
+8. ``pythonic``: a ``PythonicWorkflow`` subclass reads a property from a set value, then the cached
+   value, then the metadata, then its ``get_<name>`` method, which runs once until the next
+   ``initialize``; ``check_properties`` lists the missing required properties.
 7. ``hub``: the bundle listings (``get_all_bundles_list``, ``get_bundle_versions``, ``get_bundle_info``) against a
    model list served by the harness: the latest version is the highest version number. ``download`` from
    a local zip file gives the files of the bundle.
@@ -973,6 +976,139 @@ def mode_hub(p, work):
         check(parser["_meta_::value"] == meta["value"], "A downloaded bundle loads with other metadata", "hub: downloaded metadata", meta["value"], parser["_meta_::value"])
 
 
+def mode_pythonic(p, work):
+    """A workflow written as a Python class: property lookup order, caching, and the required-property report."""
+    from monai.bundle.workflows import PythonicWorkflow
+
+    why = ("Applications such as federated learning read a bundle only through these properties. A stale or wrong property hands the application another "
+           "network, data set or device than the bundle author set.")
+    kind = p.pick(["infer", "train", "inference", "training", "eval", "evaluation", None, "TRAIN", "other"])
+    meta = {key: p.pick(["1.0", "0.4.2", "text"]) for key in ["version", "monai_version", "pytorch_version", "numpy_version", "description"] if p.bool()}
+    meta_state = p.pick(["file", "file", "missing", "default", "default without file"])
+    os.chdir(work)
+    meta_path = os.path.join(work, "metadata.json" if meta_state.startswith("default") else "meta.json")
+    if meta_state in ("file", "default"):
+        with open(meta_path, "w") as handle:
+            json.dump(meta, handle)
+    else:
+        meta = {}
+    calls: dict = {}
+
+    def getter(name):
+        def get(self):
+            calls[name] = calls.get(name, 0) + 1
+            return f"{name}#{calls[name]}"
+        return get
+
+    class Flow(PythonicWorkflow):
+        def run(self):
+            return "ran"
+
+        def finalize(self):
+            return "done"
+
+    base = {"train": {**TrainProperties, **MetaProperties}, "infer": {**InferProperties, **MetaProperties}, None: dict(MetaProperties)}
+    expected_type = None if kind is None else {"t": "train", "i": "infer", "e": "infer"}.get(kind.lower()[0]) if kind != "other" else "other"
+    names = sorted(base.get(expected_type, MetaProperties))
+    with_getter = [name for name in names if p.bool()]
+    for name in with_getter:
+        setattr(Flow, "get_" + name, getter(name))
+    override = {"lr": 3} if p.bool() else {}
+    harness.note("pythonic workflow", dict(workflow_type=kind, meta=meta, meta_file=meta_state, getters=with_getter, override=override))
+    harness.code("class Flow(PythonicWorkflow):", "    def run(self): return 'ran'", "    def finalize(self): return 'done'",
+                 *[f"    def get_{name}(self): return {name!r}" for name in with_getter],
+                 f"# metadata file ({meta_state}): {meta!r}",
+                 f"flow = Flow(workflow_type={kind!r}, meta_file={'None' if meta_state.startswith('default') else repr(os.path.basename(meta_path))}, **{override!r})",
+                 imports=["from monai.bundle.workflows import PythonicWorkflow"])
+    with harness.rejects(ValueError, strict=True) as r:
+        flow = Flow(workflow_type=kind, meta_file=None if meta_state.startswith("default") else meta_path, **override)
+    check(r.ok == (kind != "other"), "PythonicWorkflow accepts an unknown workflow type, or refuses a documented one", "pythonic: workflow type is checked", kind != "other", r.ok, why)
+    if not r.ok:
+        return
+    has_meta = meta_state in ("file", "default")
+    check(flow.get_workflow_type() == expected_type, "PythonicWorkflow maps a workflow type name to another type", "pythonic: workflow type", expected_type, flow.get_workflow_type(), why)
+    got_meta = flow.get_meta_file()
+    check((got_meta is not None and os.path.samefile(got_meta, meta_path)) if has_meta else got_meta is None, "PythonicWorkflow keeps a metadata file that does not exist, or drops one that does",
+          "pythonic: metadata file", meta_path if has_meta else None, got_meta, why)
+    check(sorted(flow.properties) == names, "PythonicWorkflow has other properties than the documented ones for its type", "pythonic: default properties", names, sorted(flow.properties), why)
+    if override:
+        check(flow.parser["lr"] == 3, "An override given to PythonicWorkflow does not reach its configuration", "pythonic: override reaches the configuration", 3, flow.parser.get("lr"), why)
+    required = {name: bool(info.get("required")) for name, info in base[expected_type].items()}
+    order = list(base[expected_type])
+    ready, set_values, cache = False, {}, {}
+
+    def model_get(name):
+        """What reading the property must give: ('value', v), or the name of the error."""
+        if not ready:
+            return "RuntimeError"
+        if name in set_values:
+            return ("value", set_values[name])
+        if name in cache:
+            return ("value", cache[name])
+        if name in meta and name in MetaProperties:
+            return ("value", meta[name])
+        if name in with_getter:
+            calls_expected[name] = calls_expected.get(name, 0) + 1
+            cache[name] = f"{name}#{calls_expected[name]}"
+            return ("value", cache[name])
+        if required[name]:
+            return "ValueError"
+        cache[name] = None
+        return ("value", None)
+
+    calls_expected: dict = {}
+    for step in range(p.int(1, 9)):
+        op = p.pick(["get", "get", "set", "initialize", "check", "add", "run"])
+        if op == "initialize":
+            harness.code("flow.initialize()")
+            flow.initialize()
+            ready, cache = True, {}
+        elif op == "run":
+            check(flow.run() == "ran" and flow.finalize() == "done", "run or finalize of the subclass is not called", "pythonic: run and finalize", ("ran", "done"), None, why)
+        elif op == "set":
+            name, value = p.pick(order), p.pick(["set value", 7, None])
+            harness.code(f"flow.{name} = {value!r}")
+            setattr(flow, name, value)
+            set_values[name] = value
+            ready = False
+        elif op == "add":
+            name, needed = p.pick(["extra", "site", "bundle_root"]), p.bool()
+            harness.code(f"flow.add_property({name!r}, required={needed}, desc='added')")
+            flow.add_property(name, required=needed, desc="added")
+            if name not in required:
+                order.append(name)
+            required[name] = needed
+        elif op == "get":
+            name = p.pick(order)
+            harness.code(f"print(flow.{name})")
+            want = model_get(name)
+            try:
+                got = ("value", getattr(flow, name))
+            except (RuntimeError, ValueError) as error:
+                got = type(error).__name__
+            check(got == want, "A property of a PythonicWorkflow has another value than the lookup order gives: a set value, then the cached value, then the metadata, then get_<name>",
+                  f"pythonic: property read ({want if isinstance(want, str) else 'value'})", want, got, why)
+        else:
+            harness.code("print(flow.check_properties())")
+            if not ready:
+                with harness.rejects(RuntimeError, strict=True):
+                    flow.check_properties()
+                continue
+            missing = []
+            for name in order:
+                if required[name] and model_get(name) == "ValueError":
+                    missing.append(name)
+            try:
+                got = flow.check_properties()
+            except ValueError as error:
+                got = f"ValueError: {error}"
+            check(got == missing, "check_properties does not return the list of required properties that the workflow lacks", "pythonic: check_properties lists the missing required properties",
+                  missing, got, "The documentation says that check_properties returns the required properties that are missing. An application calls it to decide whether it can use a bundle. "
+                  "An error instead of the list stops the application, and it cannot tell the user which properties the bundle lacks.")
+    check(calls == calls_expected, "A get_<name> method runs more or fewer times than once per initialize and read", "pythonic: getters run once until the next initialize", calls_expected, calls, why)
+
+
+MODES.append("pythonic")
 RUN = {name: globals()["mode_" + name] for name in MODES}
 
 
