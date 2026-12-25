@@ -19,6 +19,9 @@ The harness builds the data, so the expected result follows from the data. Modes
 6. ``text``: ``Seq`` methods that mirror ``str`` (``strip``, ``removeprefix``, ``split``, ...)
    give what ``str`` gives; the RNA complement functions agree with a lookup table; a location
    printed as text is parsed back to an equal location.
+7. ``firstline``: the first line of a GenBank or EMBL record in each layout that the readers know
+   (old and new GenBank columns, lines split by spaces, short lines, the EMBL, patent and IMGT
+   lines). The name, sequence, topology, molecule, division and date come from the line.
 """
 
 import io
@@ -679,7 +682,139 @@ def mode_text(p):
     check(str(compound.extract(parent)) == want, "extract() of a compound location is not its parts in order", "text: extract", want, str(compound.extract(parent)))
 
 
-MODES = [mode_sff, mode_maf, mode_qual, mode_raw, mode_annot, mode_text]
+def put(line, start, text):
+    line = line.ljust(start + len(text))
+    return line[:start] + text + line[start + len(text):]
+
+
+def mode_firstline(p):
+    """Write the first line of a GenBank or EMBL record in each layout that the readers know."""
+    from Bio import BiopythonParserWarning
+
+    protein = p.bool()
+    seq = dna(p, 4, 40, "ACDEFGHIKLMNPQRSTVWY" if protein else DNA)
+    name = "".join(p.pick("ABCXYZ0123456789_") for _ in range(p.int(2, 9)))
+    unit = "aa" if protein else "bp"
+    topology = p.pick(["linear", "circular", ""])
+    strand = "   " if protein else p.pick(["   ", "ss-", "ds-", "ms-"])
+    molecule = "" if protein else p.pick(["DNA", "RNA", "mRNA", "tRNA", "cRNA"])
+    division = p.pick(["BCT", "PLN", "VRL", "SYN", "UNK"])
+    date = f"{p.int(1, 28):02d}-{p.pick(['JAN', 'FEB', 'JUN', 'OCT', 'DEC'])}-{p.int(1990, 2025)}"
+    layout = p.pick(["genbank old", "genbank new", "genbank spaces", "genbank no topology", "genbank short", "genbank name only", "genbank bad",
+                     "embl new", "embl old", "embl patent", "embl kipo", "embl bad", "imgt"])
+    harness.feature("first line", layout)
+    want = dict(name=name, topology=topology or None, division=division, date=date, molecule=(strand.strip() + molecule) or None)
+    if layout.startswith("genbank"):
+        fmt = "genbank"
+        if layout == "genbank old":
+            line = "LOCUS       " + name
+            line = put(line, 29 - len(str(len(seq))), str(len(seq)))
+            line = put(line, 29, f" {unit} ")
+            line = put(line, 33, (strand.strip() + molecule)[:8])
+            line = put(line, 42, topology)
+            line = put(line, 52, division)
+            line = put(line, 62, date)
+        elif layout == "genbank new":
+            line = "LOCUS       " + name
+            line = put(line, 40 - len(str(len(seq))), str(len(seq)))
+            line = put(line, 40, f" {unit} ")
+            line = put(line, 44, strand)
+            line = put(line, 47, molecule)
+            line = put(line, 55, topology)
+            line = put(line, 64, division)
+            if p.bool():
+                line = put(line, 68, date)
+            else:
+                want["date"] = None
+                if p.int(0, 3):
+                    line = line.ljust(79)
+        elif layout == "genbank spaces":
+            topology = topology or "linear"
+            want.update(topology=topology, molecule=None)
+            line = f"LOCUS       {name}   {len(seq)} {unit}  {molecule or 'PRT'}   {topology} {division} {date}"
+        elif layout == "genbank no topology":
+            want.update(topology=None, molecule=None)
+            line = f"LOCUS       {name} {len(seq)} {unit} {molecule or 'PRT'} {division} {date}"
+        elif layout == "genbank short":
+            want.update(topology=None, molecule=None, division=None, date=None)
+            line = p.pick([f"LOCUS       {name} {len(seq)} {unit}", f"LOCUS       {name} extra {len(seq)} {unit}"])
+            if "extra" in line:
+                want["name"] = None
+        elif layout == "genbank name only":
+            want.update(topology=None, molecule=None, division=None, date=None)
+            line = "LOCUS       " + name
+        else:
+            line = p.pick(["LOCUS  " + name, f"LOCUS       {name} {len(seq)} bases long", put(put("LOCUS       " + name + "123456789012345678", 29, " bp "), 55, "       "),
+                           put(put(put("LOCUS       " + name, 36, "77"), 40, " bp "), 44, "zz-DNA")])
+        body = "ORIGIN\n" if not p.bool() else "DEFINITION  made up.\nACCESSION   " + name + "\nORIGIN\n"
+        for start in range(0, len(seq), 60):
+            chunk = seq[start:start + 60].lower()
+            body += f"{start + 1:>9} " + " ".join(chunk[i:i + 10] for i in range(0, len(chunk), 10)) + "\n"
+        text = line + "\n" + body + "//\n"
+    else:
+        fmt = "imgt" if layout == "imgt" else "embl"
+        embl_unit = "AA" if protein else "BP"
+        kind = molecule or "PROTEIN"
+        if layout == "embl new":
+            line = f"ID   {name}; SV {p.int(1, 9)}; {topology or 'linear'}; {kind}; STD; {division}; {len(seq)} {embl_unit}."
+            want.update(topology=topology or "linear", molecule=kind, date=None)
+        elif layout == "embl old":
+            line = f"ID   {name}  standard; {(topology + ' ' + kind).strip()}; {division}; {len(seq)} {embl_unit}."
+            want.update(molecule=kind, date=None)
+        elif layout == "embl patent":
+            line = f"ID   {name}; {kind}; {division}; {len(seq)} SQ"
+            want.update(topology=None, molecule=None, date=None)
+        elif layout == "embl kipo":
+            line = f"ID   {name}       STANDARD;      {kind};   {len(seq)} {embl_unit}."
+            want.update(topology=None, molecule=None, division=None, date=None)
+        elif layout == "imgt":
+            line = f"ID   {name}; SV {p.int(1, 9)}; standard; {(topology + ' ' + kind).strip()}; {division}; {len(seq)} {embl_unit}."
+            want.update(molecule=kind, date=None)
+        else:
+            line = p.pick([f"ID   {name} {len(seq)} BP.", f"ID   {name}; a; b; c; d; e; f; g; {len(seq)} BP.", f"ID   {name}; SV 1; linear; DNA; STD; PLN; {len(seq)} bases."])
+        body = "XX\nSQ   Sequence " + str(len(seq)) + f" {embl_unit};\n"
+        for start in range(0, len(seq), 60):
+            chunk = seq[start:start + 60].lower()
+            body += "     " + " ".join(chunk[i:i + 10] for i in range(0, len(chunk), 10)) + f"   {min(start + 60, len(seq))}\n"
+        text = line + "\n" + body + "//\n"
+    harness.attach("record.txt", text)
+    harness.note("first line", dict(layout=layout, line=line))
+    bad = layout in ("genbank bad", "embl bad")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", BiopythonParserWarning)
+        with harness.rejects(ValueError, AssertionError) as r:
+            record = SeqIO.read(io.StringIO(text), fmt)
+    if bad:
+        return
+    why = "The first line carries the name, the topology and the kind of molecule. A reader that takes them from the wrong columns stores wrong facts for every later step."
+    check(r.ok, "A reader refuses a first line in a layout that it documents", f"first line: {layout} is read", "a record", repr(r.error)[:200], MID, why)
+    if not r.ok:
+        return
+    check(str(record.seq).upper() == seq, "The sequence of a record changes with the layout of its first line", "first line: sequence", seq, str(record.seq), HIGH, why)
+    if want["name"] is not None:
+        check(record.name == want["name"], "The reader takes the record name from the wrong part of the first line", f"first line: name ({layout})", want["name"], record.name, HIGH, why)
+    ann = record.annotations
+    if layout in ("genbank old", "genbank new", "genbank spaces", "embl new", "embl old", "imgt"):
+        check(ann.get("topology") == want["topology"], "The reader stores another topology than the first line gives", f"first line: topology ({layout})", want["topology"], ann.get("topology"), HIGH, why)
+        check(ann.get("data_file_division") == want["division"], "The reader stores another division than the first line gives", f"first line: division ({layout})", want["division"],
+              ann.get("data_file_division"), MID, why)
+    if layout in ("genbank old", "genbank new", "embl new", "embl old", "imgt") and want["molecule"]:
+        check(ann.get("molecule_type") == want["molecule"], "The reader stores another kind of molecule than the first line gives", f"first line: molecule ({layout})", want["molecule"],
+              ann.get("molecule_type"), HIGH, why)
+    if want["date"] and layout in ("genbank old", "genbank new", "genbank spaces", "genbank no topology"):
+        check(ann.get("date") == want["date"], "The reader stores another date than the first line gives", f"first line: date ({layout})", want["date"], ann.get("date"), MID, why)
+    if fmt == "genbank" and ann.get("molecule_type"):
+        with harness.rejects(strict=True) as w:
+            out = io.StringIO()
+            SeqIO.write(record, out, "genbank")
+        if w.ok:
+            back = SeqIO.read(io.StringIO(out.getvalue()), "genbank")
+            same = (back.name, str(back.seq), back.annotations.get("topology"), back.annotations.get("molecule_type")) == (record.name, str(record.seq), ann.get("topology"), ann.get("molecule_type"))
+            check(same, "A GenBank record changes its name, sequence, topology or molecule when it is written and read again", "first line: write and read again",
+                  (record.name, ann.get("topology"), ann.get("molecule_type")), (back.name, back.annotations.get("topology"), back.annotations.get("molecule_type")), HIGH, why)
+
+
+MODES = [mode_sff, mode_maf, mode_qual, mode_raw, mode_annot, mode_text, mode_firstline]
 
 
 def test_one_input(data: bytes) -> None:
