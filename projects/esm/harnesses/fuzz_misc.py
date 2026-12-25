@@ -55,6 +55,7 @@ with harness.instrumented_imports("esm"):
     )
     from esm.models.esmfold2.hf_adapter import EsmFold2HFAdapter, translate_features
     from esm.models.esmfold2 import fp8  # noqa: F401  (instrumented here; used in eight_bit)
+    from esm.models.esmfold2 import hf_checkpoint
     from esm.utils.types import FunctionAnnotation
 
 import esmgen  # noqa: E402
@@ -832,7 +833,118 @@ def eight_bit(p):
     harness.check(again == 0, "A second conversion swaps layers that are fp8 already", check="fp8: converting twice changes nothing", expected=0, got=again, why=why)
 
 
-FUNCTIONS = [slicing, stacking, packing, gathering, neighbours, radial, ranges, joining, adapter, sequential, eight_bit]
+# Parameter names of the Hugging Face layout with the names this implementation uses for them.
+HF_NAMES = [
+    ("parcae.out_proj.weight", "parcae_readout.weight"),
+    ("parcae.log_state_decay", "parcae_log_a"),
+    ("parcae.output_stack.layers.{i}.norm.weight", "parcae_coda.blocks.{i}.norm.weight"),
+    ("input_embedder.pair_init_proj.weight", "z_init_proj.weight"),
+    ("structure_head.fourier.frequencies", "structure_head.diffusion_module.fourier.w"),
+    ("structure_head.fourier.phases", "structure_head.diffusion_module.fourier.b"),
+    ("structure_head.diffusion_module.single_proj.weight", "structure_head.diffusion_module.s_proj.weight"),
+    ("trunk.layers.{i}.tri_mul_in.linear.weight", "trunk.blocks.{i}.tri_mul_in._engine.linear.weight"),
+    ("trunk.layers.{i}.mlp.down_proj.weight", "trunk.blocks.{i}.ffn.w3.weight"),
+    ("msa.layers.{i}.outer_product_mean.input_proj.weight", "msa.blocks.{i}.outer_product_mean.W.weight"),
+    ("msa.layers.{i}.msa_pair_weighted_averaging.o_proj.weight", "msa.blocks.{i}.msa_pair_weighted_averaging.Wout.weight"),
+    ("confidence_head.input_embedder.pair_norm.weight", "confidence_head.z_norm.weight"),
+    ("language_model.layer_weights", "language_model.base_z_combine"),
+    ("language_model.pair_proj.weight", "language_model.base_z_linear.1.weight"),
+]
+
+
+def hf_layout(p):
+    """A checkpoint in the Hugging Face layout becomes this implementation's layout with every value kept."""
+    generator = torch.Generator().manual_seed(p.int(0, 10_000))
+    width = p.int(1, 4)
+    raw, want, lines = {}, {}, []
+    why = ("A checkpoint tensor that lands under another name, or in another row order, loads as another weight. "
+           "The model then folds every protein with wrong numbers and no error.")
+
+    def tensor(rows):
+        return torch.randn(rows, width, generator=generator)
+
+    for _ in range(p.int(1, 6)):
+        kind = p.pick(["plain", "plain", "atom attention", "token attention", "transition", "encoder"])
+        i = p.int(0, 3)
+        harness.feature("hf key", kind)
+        if kind == "plain":
+            theirs, ours = p.pick(HF_NAMES)
+            raw[theirs.format(i=i)] = want[ours.format(i=i)] = tensor(p.int(1, 3))
+        elif kind == "atom attention":
+            where = p.pick(["input_embedder.atom_encoder", "structure_head.atom_decoder"])
+            native = {"input_embedder.atom_encoder": "inputs_embedder.atom_attention_encoder",
+                      "structure_head.atom_decoder": "structure_head.diffusion_module.atom_decoder"}[where]
+            parts = {name: tensor(2) for name in "qkv"}
+            for name in p.pick(["qkv", "vkq", "kqv"]):
+                raw[f"{where}.layers.{i}.self_attn.{name}_proj.weight"] = parts[name]
+            want[f"{native}.atom_transformer.blocks.{i}.attn.Wqkv.weight"] = torch.cat([parts[n] for n in "qkv"])
+        elif kind == "token attention":
+            parts = {name: tensor(2) for name in "kv"}
+            for name in p.pick(["kv", "vk"]):
+                raw[f"structure_head.token_transformer.layers.{i}.self_attn.{name}_proj.weight"] = parts[name]
+            want[f"structure_head.diffusion_module.token_transformer.attn_blocks.{i}.kv_proj.weight"] = torch.cat([parts["k"], parts["v"]])
+        elif kind == "transition":
+            both = tensor(4)
+            raw[f"structure_head.conditioning.single_transition_{i}.mlp.gate_up_proj.weight"] = both
+            want[f"structure_head.diffusion_module.conditioning.s_transitions.{i}.a_proj.weight"] = both[:2]
+            want[f"structure_head.diffusion_module.conditioning.s_transitions.{i}.b_proj.weight"] = both[2:]
+        else:
+            raw[f"esmc.transformer.blocks.{i}.attn.q_ln.weight"] = want[f"esmc.transformer.blocks.{i}.attn.q_ln.weight"] = tensor(1)
+    trouble = p.pick(["", "", "", "missing part", "same target"])
+    if trouble == "missing part":
+        raw["x.atom_encoder.layers.0.self_attn.q_proj.weight"] = tensor(2)
+    elif trouble == "same target":
+        raw["parcae.out_proj.bias"] = tensor(1)
+        raw["parcae_readout.bias"] = tensor(1)
+    harness.note("checkpoint keys", list(raw))
+    harness.code("from esm.models.esmfold2 import hf_checkpoint",
+                 f"raw = {{name: torch.zeros({width}) for name in {list(raw)!r}}}",
+                 "print(sorted(hf_checkpoint.hf_state_dict_to_native(raw)))", imports=IMPORTS)
+    with harness.rejects(ValueError) as r:
+        got = hf_checkpoint.hf_state_dict_to_native(dict(raw))
+    if trouble:
+        harness.check(not r.ok, f"hf_state_dict_to_native accepts a checkpoint with a {trouble}", check="hf layout: refuses a broken checkpoint",
+                      expected="ValueError", got=sorted(got) if r.ok else None,
+                      why="The function documents that it fails rather than drops a tensor, because the result is a model that is half loaded.")
+        return
+    harness.check(r.ok, "hf_state_dict_to_native refuses a complete checkpoint", check="hf layout: accepts", expected="a state dict", got=repr(r.error), why=why)
+    if not r.ok:
+        return
+    harness.check(sorted(got) == sorted(want), "hf_state_dict_to_native gives other parameter names than this implementation uses",
+                  check="hf layout: names", expected=sorted(want), got=sorted(got), why=why)
+    if sorted(got) != sorted(want):
+        return
+    wrong = [name for name in want if got[name].shape != want[name].shape or not torch.equal(got[name], want[name])]
+    harness.check(not wrong, "hf_state_dict_to_native stores other values under a parameter name", check="hf layout: values",
+                  expected="the checkpoint values, packed in the order q, k, v and gate, up", got=wrong[:5], why=why)
+    trunk = [name for name in raw if not name.startswith("esmc.")]
+    if trunk and any(marker in name for name in trunk for marker in (".layers.", ".self_attn.", ".mlp.gate_up_proj.")):
+        harness.check(hf_checkpoint.is_hf_layout(raw) is True, "is_hf_layout does not recognize a checkpoint in the Hugging Face layout",
+                      check="hf layout: recognized", expected=True, got=False, why=why)
+    with harness.rejects(ValueError) as again:
+        native = hf_checkpoint.is_hf_layout(got)
+    harness.check(not again.ok or native is False, "is_hf_layout reads a converted checkpoint as one that still needs the conversion",
+                  check="hf layout: converted is native", expected=False, got=True,
+                  why="The loader would convert the names a second time and then load a model with missing weights.")
+    values = {"width": 3, "depth": {"layers": 2, "extra": 1}, "model_type": "esmfold2"}
+    import dataclasses
+
+    @dataclasses.dataclass
+    class Inner:
+        layers: int = 0
+
+    @dataclasses.dataclass
+    class Outer:
+        width: int = 0
+        depth: Inner = dataclasses.field(default_factory=Inner)
+
+    Outer.__annotations__ = {"width": int, "depth": Inner}
+    harness.check(hf_checkpoint.drop_undeclared(Outer, values) == {"width": 3, "depth": {"layers": 2}},
+                  "drop_undeclared keeps an undeclared field or drops a declared field", check="hf layout: config fields",
+                  expected={"width": 3, "depth": {"layers": 2}}, got=hf_checkpoint.drop_undeclared(Outer, values), why=why)
+
+
+FUNCTIONS = [slicing, stacking, packing, gathering, neighbours, radial, ranges, joining, adapter, sequential, eight_bit, hf_layout]
 
 
 def test_one_input(data: bytes) -> None:
