@@ -321,8 +321,9 @@ def routing(p, adata):
         harness.check(not changed, f"sc.pp.{fn}(layer='counts') changes another array of the object", check=f"{fn} layer leaves the rest", got=changed)
     got = scgen.dense(got).astype(np.float64)
     tol = dict(rtol=1e-3, atol=1e-4) if fn in ("pca", "neighbors") else dict(rtol=1e-5, atol=1e-6)
-    if fn == "pca":  # the sign of a component is free
-        got, want = np.abs(got), np.abs(want)
+    if fn == "pca" and got.shape == want.shape:  # the sign of a component is free
+        unique = scgen.distinct(adata.layers["counts"], want.shape[1])
+        got, want = np.abs(got)[:, unique], np.abs(want)[:, unique]
     harness.check(close(got, want, **tol), f"sc.pp.{fn} gives another result when the input is named with use= than when it is X",
                   check=f"{fn} use equals the plain call", expected=want, got=got,
                   why="Reading from a layer must run the same calculation as reading from X.")
@@ -658,7 +659,12 @@ def selections(p, adata):
     if fn == "pca":
         key = "X_pca" if v1() else "pca"
         loadings_key = "PCs" if v1() else "pca"
-        harness.check(close(np.abs(got.obsm[key]), np.abs(ref.obsm[key]), rtol=1e-4, atol=1e-6), f"sc.pp.pca gives other coordinates for the mask as {form} than as a boolean array",
+        unique = scgen.distinct(scgen.dense(adata.X)[:, flags], ref.obsm[key].shape[1])
+
+        def same(a, b):
+            return a.shape == b.shape and close(np.abs(a)[:, unique], np.abs(b)[:, unique], rtol=1e-4, atol=1e-6)
+
+        harness.check(same(got.obsm[key], ref.obsm[key]), f"sc.pp.pca gives other coordinates for the mask as {form} than as a boolean array",
                       check="mask forms: same result", expected=ref.obsm[key], got=got.obsm[key], why=why)
         loadings = np.asarray(got.varm[loadings_key])
         harness.check(not np.any(loadings[~flags]) and loadings.shape[0] == m, "sc.pp.pca gives a gene outside the mask a loading that is not zero", check="pca mask: loadings outside the mask",
@@ -667,7 +673,7 @@ def selections(p, adata):
         with harness.rejects(strict=True) as r1:
             sc.pp.pca(alone, **extra)
         if r1.ok:
-            harness.check(close(np.abs(got.obsm[key]), np.abs(alone.obsm[key]), rtol=1e-4, atol=1e-6), "sc.pp.pca with a mask differs from sc.pp.pca of the masked genes alone",
+            harness.check(same(got.obsm[key], alone.obsm[key]), "sc.pp.pca with a mask differs from sc.pp.pca of the masked genes alone",
                           check="pca mask: equals the subset", expected=alone.obsm[key], got=got.obsm[key], why=why)
         return
     X0 = np.asarray(adata.X)

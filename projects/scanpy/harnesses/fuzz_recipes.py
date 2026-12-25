@@ -63,11 +63,21 @@ def log1p(adata):
     harness.code("adata.X = adata.X.log1p() if sp.issparse(adata.X) else np.log1p(adata.X)", "adata.uns['log1p'] = {'base': None}")
 
 
+def pca_input(adata):
+    """The matrix on which a recipe ran its PCA."""
+    if "pearson_residuals_normalization" in adata.uns:
+        return adata.uns["pearson_residuals_normalization"]["pearson_residuals_df"].to_numpy(float)
+    X = scgen.dense(adata.X).astype(np.float64)
+    return (X - X.mean(0)) / (X.std(0) + 1e-12)  # recipe_weinreb17
+
+
 def state(adata):
     """The numbers a recipe leaves behind, to compare two runs."""
     out = {"X": scgen.dense(adata.X).astype(np.float64), "obs_names": list(adata.obs_names), "var_names": list(adata.var_names)}
     for k, v in adata.obsm.items():
-        out[f"obsm.{k}"] = np.abs(scgen.dense(v).astype(np.float64))  # the sign of a principal component is free
+        v = np.abs(scgen.dense(v).astype(np.float64))  # the sign of a principal component is free
+        X = pca_input(adata)
+        out[f"obsm.{k}"] = v[:, scgen.distinct(X, v.shape[1])] if np.isfinite(v).all() and np.isfinite(X).all() else v
     return out
 
 

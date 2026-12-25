@@ -140,6 +140,18 @@ def dense(x):
     return np.asarray(x)
 
 
+def distinct(X, k: int) -> np.ndarray:
+    """Which of the first k principal components of X are unique up to their sign.
+
+    When two components have the same variance, every rotation of them is a correct result, and
+    rounding decides which one a solver returns. Do not compare the coordinates of such components.
+    """
+    X = dense(X).astype(np.float64)
+    var = np.linalg.svd(X - X.mean(0), compute_uv=False) ** 2
+    steps = -np.diff(np.concatenate([[np.inf], var, np.zeros(k + 1)]))
+    return np.minimum(steps[:k], steps[1:k + 1]) >= 1e-2 * var[0]
+
+
 def seeds(*counts: int, per: int = 4) -> list[bytes]:
     """Starting inputs for a harness whose first draws select a mode.
 
