@@ -360,8 +360,9 @@ def test_one_input(data: bytes) -> None:
             harness.code(f"out = view.to_adata(ignore_X={ignore_X}, ignore_layers={ignore_layers})")
             with harness.rejects(strict=True) as r:
                 out = view.to_adata(ignore_X=ignore_X, ignore_layers=ignore_layers)
-            if not r.ok:
-                return
+            # Every subset can become an AnnData, so a refusal is a finding, too.
+            harness.check(r.ok, "to_adata() of a subset raises an error", check="view to_adata raises",
+                          expected="an AnnData object", got=f"{type(r.error).__name__}: {r.error}", why=WHY)
             diffs = []
             if list(out.obs_names) != [want["obs_names"][i] for i in opos] or list(out.var_names) != [var_names[j] for j in vpos]:
                 diffs.append(f"names {list(out.obs_names)!r} x {list(out.var_names)!r}")
