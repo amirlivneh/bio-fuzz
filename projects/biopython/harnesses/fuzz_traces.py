@@ -16,6 +16,10 @@ values, so it knows what every reader must return. The last byte of the input pi
 4. ``cel``: a CEL file of version 4: the intensities, standard deviations and pixel counts come back
    as the grid that was written; documented refusals for a wrong magic number, version or header.
 5. ``damaged``: one of the files above with bytes changed or cut: the reader works or refuses.
+6. ``ace``: an ACE assembly file with contigs, reads and tags (CT, RT, WR, WA) written after any
+   contig, as assemblers do. ``Ace.read`` and ``Ace.parse`` return the contigs, reads and tags that
+   were written; ``ACEFileRecord.sort`` moves every tag to the contig or read that it names and
+   loses none; ``SeqIO`` reads one record per contig.
 """
 
 import datetime
@@ -28,8 +32,9 @@ import numpy as np
 with harness.instrumented_imports("Bio"):
     from Bio import SeqIO
     from Bio.Affy import CelFile
+    from Bio.Sequencing import Ace
 
-MODES = ["abi", "trim", "fsa", "cel", "damaged"]
+MODES = ["abi", "trim", "fsa", "cel", "damaged", "ace"]
 WHY = "A sequencing read or an array scan is the raw measurement. A base, quality or intensity that is read wrongly changes every result that is built on it."
 SIZES = {1: 1, 2: 1, 3: 2, 4: 2, 5: 4, 7: 4, 8: 8, 10: 4, 11: 4, 13: 1, 18: 1, 19: 1}
 FORMATS = {1: "b", 3: "H", 4: "h", 5: "i", 7: "f", 8: "d"}
@@ -303,7 +308,87 @@ def mode_damaged(p):
                 str(record.seq)
 
 
-RUN = {"abi": mode_abi, "trim": mode_trim, "fsa": mode_fsa, "cel": mode_cel, "damaged": mode_damaged}
+def mode_ace(p):
+    why = "An assembly file holds the contigs, the reads behind them and the notes of the assembler. A tag on the wrong read marks the wrong sequence."
+    letters = "ACGT*"
+    contigs, tags = [], []  # tags: (kind, target name, text, placed after contig index)
+    for c in range(p.int(1, 3)):
+        name = f"Contig{c + 1}"
+        seq = "".join(p.pick(list(letters)) for _ in range(p.int(4, 60)))
+        reads = []
+        for r in range(p.int(1, 3)):
+            rname = f"read{c + 1}_{r + 1}"
+            rseq = "".join(p.pick(list(letters)) for _ in range(p.int(4, 40)))
+            reads.append({"name": rname, "seq": rseq, "strand": p.pick(["U", "C"]), "start": p.int(-5, 30), "qa": [p.int(1, 9), p.int(10, 40), p.int(1, 9), p.int(10, 40)]})
+        contigs.append({"name": name, "seq": seq, "strand": p.pick(["U", "C"]), "quals": [p.int(0, 97) for ch in seq if ch != "*"], "reads": reads})
+    read_names = [r["name"] for c in contigs for r in c["reads"]]
+    for t in range(p.int(0, 6)):
+        kind = p.pick(["CT", "RT", "WR", "WA"])
+        after = p.int(0, len(contigs) - 1)
+        if kind == "CT":
+            target = contigs[p.int(0, len(contigs) - 1)]["name"]
+            text = f"CT{{\n{target} comment prog{t} {p.int(1, 9)} {p.int(10, 40)} 020202:{t:06d}{' NoTrans' if p.bool() else ''}\ninfo line {t}\n}}\n"
+        elif kind == "RT":
+            target = read_names[p.int(0, len(read_names) - 1)]
+            text = f"RT{{\n{target} matchElsewhere prog{t} {p.int(1, 9)} {p.int(10, 40)} 020202:{t:06d}\n}}\n"
+        elif kind == "WR":
+            target = read_names[p.int(0, len(read_names) - 1)]
+            text = f"WR{{\n{target} unpadded prog{t} 020202:{t:06d}\n}}\n"
+        else:
+            target = None
+            text = f"WA{{\nphrap_params prog{t} 020202:{t:06d}\nrun {t}\n}}\n"
+        tags.append((kind, target, f"prog{t}", after, text))
+    parts = [f"AS {len(contigs)} {len(read_names)}\n\n"]
+    for index, c in enumerate(contigs):
+        wrap = p.pick([50, 10, 7])
+        parts.append(f"CO {c['name']} {len(c['seq'])} {len(c['reads'])} {len(c['reads'])} {c['strand']}\n")
+        parts.append("".join(c["seq"][i: i + wrap] + "\n" for i in range(0, len(c["seq"]), wrap)) + "\nBQ\n " + " ".join(map(str, c["quals"])) + "\n\n")
+        parts.append("".join(f"AF {r['name']} {r['strand']} {r['start']}\n" for r in c["reads"]))
+        parts.append("".join(f"BS {i + 1} {i + 2} {r['name']}\n" for i, r in enumerate(c["reads"])) + "\n")
+        for r in c["reads"]:
+            parts.append(f"RD {r['name']} {len(r['seq'])} 0 0\n{r['seq']}\n\nQA {' '.join(map(str, r['qa']))}\nDS CHROMAT_FILE: {r['name']}.scf PHD_FILE: {r['name']}.phd.1 TIME: Fri Jan 1 00:00:00 2021\n\n")
+        parts.append("".join(text + "\n" for kind, target, program, after, text in tags if after == index))
+    text = "".join(parts)
+    harness.attach("assembly.ace", text)
+    harness.note("assembly", dict(contigs=[(c["name"], len(c["seq"]), [r["name"] for r in c["reads"]]) for c in contigs], tags=[(k, t, a) for k, t, _, a, _ in tags]))
+    harness.code("record = Ace.read(open('assembly.ace'))", "record.sort()", imports=["from Bio.Sequencing import Ace"])
+    with harness.rejects(strict=True) as r:
+        record = Ace.read(io.StringIO(text))
+    if not r.ok:
+        return
+    check(record.ncontigs == len(contigs) and record.nreads == len(read_names) and [c.name for c in record.contigs] == [c["name"] for c in contigs],
+          "Ace.read returns other contigs than the file holds", "ace: contigs", [c["name"] for c in contigs], [c.name for c in record.contigs], why)
+    for got, want in zip(record.contigs, contigs):
+        check(got.sequence == want["seq"] and got.quality == want["quals"] and got.uorc == want["strand"] and got.nbases == len(want["seq"]),
+              f"Ace.read returns another sequence, quality list or strand for {want['name']}", "ace: contig data", (want["seq"], want["quals"]), (got.sequence, got.quality), why)
+        check([(a.name, a.coru, a.padded_start) for a in got.af] == [(x["name"], x["strand"], x["start"]) for x in want["reads"]] and [b.name for b in got.bs] == [x["name"] for x in want["reads"]],
+              f"Ace.read returns other read positions for {want['name']}", "ace: read positions", [(x["name"], x["strand"], x["start"]) for x in want["reads"]],
+              [(a.name, a.coru, a.padded_start) for a in got.af], why)
+        check([(x.rd.name, x.rd.sequence, [x.qa.qual_clipping_start, x.qa.qual_clipping_end, x.qa.align_clipping_start, x.qa.align_clipping_end], x.ds.chromat_file) for x in got.reads]
+              == [(x["name"], x["seq"], x["qa"], x["name"] + ".scf") for x in want["reads"]], f"Ace.read returns other reads for {want['name']}", "ace: reads",
+              [(x["name"], x["seq"]) for x in want["reads"]], [(x.rd.name, x.rd.sequence) for x in got.reads], why)
+    with harness.rejects(strict=True) as r:
+        record.sort()
+    if not r.ok:
+        return
+    got_ct = sorted((c.name, t.program) for c in record.contigs for t in (c.ct or []))
+    got_rt = sorted((x.rd.name, t.program) for c in record.contigs for x in c.reads for t in (x.rt or []))
+    got_wr = sorted((x.rd.name, t.program) for c in record.contigs for x in c.reads for t in (x.wr or []))
+    stray = [(c.name, t.name) for c in record.contigs for t in (c.ct or []) if t.name != c.name] + [(x.rd.name, t.name) for c in record.contigs for x in c.reads for t in (x.rt or []) + (x.wr or []) if t.name != x.rd.name]
+    check(not stray, "After ACEFileRecord.sort a tag sits on a contig or read that it does not name", "ace: sorted tags name their place", [], stray, why)
+    for kind, got_tags in (("CT", got_ct), ("RT", got_rt), ("WR", got_wr)):
+        want_tags = sorted((target, program) for k, target, program, _, _ in tags if k == kind)
+        check(got_tags == want_tags, f"ACEFileRecord.sort loses or repeats a {kind} tag", f"ace: every {kind} tag kept", want_tags, got_tags, why)
+    want_wa = [program for k, _, program, _, _ in tags if k == "WA"]
+    check(sorted(t.program for t in (record.wa or [])) == sorted(want_wa), "After ACEFileRecord.sort the record lists a WA tag twice, or misses one", "ace: WA tags", want_wa, [t.program for t in (record.wa or [])], why)
+    with harness.rejects(strict=True) as r:
+        records = list(SeqIO.parse(io.StringIO(text), "ace"))
+    if r.ok:
+        check([rec.id for rec in records] == [c["name"] for c in contigs] and [str(rec.seq) for rec in records] == [c["seq"].replace("*", "-") for c in contigs],
+              "SeqIO reads other contig records from an ACE file than the file holds", "ace: SeqIO records", [c["name"] for c in contigs], [rec.id for rec in records], why)
+
+
+RUN = {"ace": mode_ace, "abi": mode_abi, "trim": mode_trim, "fsa": mode_fsa, "cel": mode_cel, "damaged": mode_damaged}
 
 
 def test_one_input(data: bytes) -> None:
