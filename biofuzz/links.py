@@ -88,47 +88,67 @@ def clean_all(api, own: str, pause: float = 5.0, dry_run: bool = False, log=prin
     return changed
 
 
-def refile(api, own: str, numbers: list[int], log=print) -> dict[int, int]:
+def refile(api, own: str, numbers: list[int], pause: float = 5.0, log=print) -> dict[int, int]:
     """File a copy of each issue with quiet links. Returns {old number: new number}.
 
     An entry on an upstream page stays when the link is edited out of the issue, so only deleting the issue can
-    remove it. The copy keeps the text, the hidden markers, the labels and the state; comments are not copied.
-    Delete the original soon after: two open issues with one signature are duplicates."""
-    copies = {}
-    for page in range(1, 1000):
-        batch = api("GET", f"issues?state=all&per_page=100&page={page}", None) or []
-        for i in batch:
-            m = _REFILED.search(i.get("body") or "")
-            if m:
-                copies[int(m.group(1))] = i["number"]
-        if len(batch) < 100:
-            break
-    done = {}
+    remove it. The copy keeps the text, the hidden markers, the labels, the state and what people commented.
+    Delete the original soon after: two open issues with one signature are duplicates. Can be run again after an
+    interruption: an issue that has a copy is skipped."""
+    issues = {i["number"]: i for i in _pages(api, "issues?state=all&sort=created&direction=asc")}
+    copies = {int(m.group(1)): n for n, i in issues.items() if (m := _REFILED.search(i.get("body") or ""))}
+    said: dict[int, list[dict]] = {}
+    for c in _pages(api, "issues/comments?sort=created&direction=asc"):
+        if not c["user"]["login"].endswith("[bot]"):
+            said.setdefault(int(c["issue_url"].rsplit("/", 1)[-1]), []).append(c)
     for n in numbers:
-        if n not in copies:
-            old = api("GET", f"issues/{n}", None)
-            new = api("POST", "issues", {"title": old["title"], "labels": [lbl["name"] for lbl in old["labels"]],
-                                         "body": clean(old["body"] or "", own) + f"\n\n<!-- biofuzz-refiled-from: {n} -->"})
-            if old["state"] == "closed":
-                api("PATCH", f"issues/{new['number']}", {"state": "closed", "state_reason": old.get("state_reason") or "completed"})
-            copies[n] = new["number"]
-            time.sleep(1)
-        done[n] = copies[n]
+        if n in copies:
+            continue
+        old = issues[n]
+        new = _patient(api, "POST", "issues", {"title": old["title"], "labels": [lbl["name"] for lbl in old["labels"]],
+                                               "body": clean(old["body"] or "", own) + f"\n\n<!-- biofuzz-refiled-from: {n} -->"}, log)
+        issues[new["number"]] = new
+        for c in said.get(n, []):
+            _patient(api, "POST", f"issues/{new['number']}/comments",
+                     {"body": f"{c['user']['login']} wrote on {c['created_at'][:10]}:\n\n" + clean(c["body"], own)}, log)
+        if old["state"] == "closed":
+            _patient(api, "PATCH", f"issues/{new['number']}", {"state": "closed", "state_reason": old.get("state_reason") or "completed"}, log)
+        copies[n] = new["number"]
         log(f"{n} -> {copies[n]}")
-    return done
+        time.sleep(pause)
+    for n, i in issues.items():  # texts that name an issue which has a new number
+        if n in copies:
+            continue
+        text = i.get("body") or ""
+        moved = _NAMED.sub(lambda m: m.group(1) + re.sub(r"#(\d+)", lambda k: f"#{copies.get(int(k.group(1)), k.group(1))}", m.group(2)), text)
+        if moved != text:
+            log(f"{n}: names the copies")
+            _patient(api, "PATCH", f"issues/{n}", {"body": moved}, log)
+            time.sleep(pause)
+    return {n: copies[n] for n in numbers}
 
 
 _REFILED = re.compile(r"<!-- biofuzz-refiled-from: (\d+) -->")
+_NAMED = re.compile(r"(duplicate-of: |duplicate of |finding as |\bissues? |\bso that )(#\d+(?:(?:, | and )#\d+)*)", re.IGNORECASE)
 
 
-def _patient(api, method: str, path: str, body: dict, log) -> None:
+def _pages(api, path: str) -> list[dict]:
+    out: list[dict] = []
+    for page in range(1, 1000):
+        batch = api("GET", f"{path}&per_page=100&page={page}", None) or []
+        out += batch
+        if len(batch) < 100:
+            break
+    return out
+
+
+def _patient(api, method: str, path: str, body: dict, log):
     for wait in (60, 300, 900, 1800, 1800):
         try:
-            api(method, path, body)
-            return
+            return api(method, path, body)
         except urllib.error.HTTPError as e:
-            if e.code not in (403, 429, 502, 503):
+            if e.code not in (403, 429) and (method == "POST" or e.code not in (502, 503)):  # a POST may have worked
                 raise
             log(f"GitHub answered {e.code}; trying again in {wait} s")
             time.sleep(wait)
-    api(method, path, body)
+    return api(method, path, body)

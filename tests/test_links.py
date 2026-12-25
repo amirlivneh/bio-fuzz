@@ -52,22 +52,31 @@ def test_the_api_sends_no_plain_upstream_link(monkeypatch):
     assert not re.search(r"//github\.com/org/demo/|org/demo#\d", text)
 
 
-def test_a_copy_keeps_labels_state_and_markers_and_is_filed_once():
+def test_a_copy_keeps_labels_state_markers_and_human_comments_and_is_filed_once():
     old = {"number": 1, "title": "t", "state": "closed", "state_reason": "not_planned", "labels": [{"name": "a"}],
            "body": "<!-- biofuzz-signature: demo|io|s -->\nhttps://github.com/org/demo/pull/5"}
-    tracker = [old]
+    tracker = [old, {"number": 2, "state": "open", "title": "u", "labels": [], "body": "<!-- biofuzz-duplicate-of: #1 demo|io|s -->\nelement #1"}]
+    said = [{"issue_url": "x/issues/1", "user": {"login": who}, "created_at": "2026-01-02T", "body": "See org/demo#5"} for who in ("me", "github-actions[bot]")]
+    posted = []
 
     def api(method, path, body):
         if method == "GET":
-            return tracker if "?" in path else tracker[int(path.split("/")[1]) - 1]
-        if method == "POST":
+            return said if path.startswith("issues/comments") else [dict(i) for i in tracker]
+        if path.endswith("/comments"):
+            posted.append((path, body["body"]))
+        elif method == "POST":
             tracker.append({"number": len(tracker) + 1, "state": "open", **body})
         else:
             tracker[int(path.split("/")[1]) - 1].update(body)
         return tracker[-1]
 
-    assert links.refile(api, OWN, [1], log=lambda *_: None) == {1: 2} == links.refile(api, OWN, [1], log=lambda *_: None)
-    assert len(tracker) == 2
-    new = tracker[1]
+    def refile():
+        return links.refile(api, OWN, [1], pause=0, log=lambda *_: None)
+
+    assert refile() == {1: 3} == refile()
+    assert len(tracker) == 3 and tracker[0] == old
+    new = tracker[2]
     assert (new["title"], new["labels"], new["state"], new["state_reason"]) == ("t", ["a"], "closed", "not_planned")
     assert new["body"].startswith("<!-- biofuzz-signature: demo|io|s -->\nhttps://redirect.github.com/org/demo/pull/5")
+    assert tracker[1]["body"] == "<!-- biofuzz-duplicate-of: #3 demo|io|s -->\nelement #1"
+    assert posted == [("issues/3/comments", "me wrote on 2026-01-02:\n\nSee [org/demo#\u200b5](https://redirect.github.com/org/demo/issues/5)")]
