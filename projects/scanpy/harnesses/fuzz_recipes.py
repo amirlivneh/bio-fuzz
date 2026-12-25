@@ -222,6 +222,35 @@ def ingest(p, adata):
                 bad.append(f"new cell {i}: its {k} nearest reference cells are all {near.pop()!r}, ingest says {got!r}")
         harness.check(not bad, "ingest gives a cell another label than all of its nearest reference cells carry", check="ingest label of unanimous neighbors",
                       got="; ".join(bad[:5]), why="Label transfer assigns cell types; a wrong label is a wrong cell type.")
+    # The Ingest object does the same steps one by one and can return a copy or the reference and the new cells together.
+    fresh = adata[n_ref:].copy()
+    del fresh.obs["group"]
+    harness.code("ing = sc.tl.Ingest(reference)", "ing.fit(query)", "ing.neighbors()", f"for method in {methods!r}: ing.map_embedding(method)", "ing.map_labels('group', 'knn')",
+                 "mapped = ing.to_adata()", "joint = ing.to_adata_joint()")
+    with harness.rejects(strict=True) as r:
+        ing = sc.tl.Ingest(reference)
+        ing.fit(fresh)
+        ing.neighbors()
+        for method in methods:
+            ing.map_embedding(method)
+        ing.map_labels("group", "knn")
+        mapped = ing.to_adata()
+    if not r.ok:
+        return
+    harness.check("group" not in fresh.obs and "group" in mapped.obs and list(mapped.obs["group"].astype(str)) == list(query.obs["group"].astype(str)),
+                  "The steps of the Ingest object give other labels than sc.tl.ingest, or to_adata() changes the new cells in place", check="ingest object: labels",
+                  expected=list(query.obs["group"].astype(str)), got=list(mapped.obs.get("group", pd.Series(dtype=str)).astype(str)))
+    try:
+        joint = ing.to_adata_joint()
+    except AttributeError as e:
+        harness.check(False, "Ingest.to_adata_joint fails: it calls AnnData.concatenate, which the installed anndata no longer has", check="ingest object: joint export",
+                      expected="one object with the reference and the new cells", got=repr(e), why="The method is the documented way to get both sets of cells in one object.",
+                      priority=harness.MID)
+        raise
+    labels = list(reference.obs["group"].astype(str)) + list(mapped.obs["group"].astype(str))
+    harness.check(joint.n_obs == n and list(joint.obs["group"].astype(str)) == labels and list(joint.obs["batch"].astype(str)) == ["0"] * n_ref + ["1"] * (n - n_ref),
+                  "Ingest.to_adata_joint does not return the reference cells and then the new cells with their labels", check="ingest object: joint export",
+                  expected=labels, got=list(joint.obs.get("group", pd.Series(dtype=str)).astype(str)))
 
 
 def density(p, adata):
