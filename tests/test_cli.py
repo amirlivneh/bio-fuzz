@@ -2,7 +2,7 @@
 
 from types import SimpleNamespace
 
-from biofuzz.cli import pick_pulls
+from biofuzz.cli import pick_pulls, split_jobs
 
 
 def test_pull_requests_are_fuzzed_as_merged_and_conflicting_ones_are_skipped():
@@ -22,3 +22,9 @@ def test_pull_requests_are_fuzzed_as_merged_and_conflicting_ones_are_skipped():
 
     picked = pick_pulls(project, api, 2, wait=0)
     assert [(p["pr"], p["commit"]) for p in picked] == [(2, "merged2"), (4, "merged4")]
+
+
+def test_a_project_with_many_targets_gets_several_jobs_per_pull_request():
+    job = {"project": "demo", "pr": 2}
+    assert split_jobs(job, 15) == [{**job, "shard": "1/1", "part": 1}]
+    assert [j["shard"] for j in split_jobs(job, 40)] == ["1/3", "2/3", "3/3"]

@@ -75,10 +75,11 @@ def shard(targets: list[str], spec: str) -> list[str]:
 
 def cmd_run(a) -> int:
     project = load_project(a.project)
-    targets = shard(a.target or project.targets, a.shard)
+    every = a.target or project.targets
+    targets = shard(every, a.shard)
     seconds = a.seconds
-    if a.total_seconds:
-        seconds = max(30, a.total_seconds // len(targets))
+    if a.total_seconds:  # over all shards together, so that more shards do not mean more fuzzing time
+        seconds = max(30, a.total_seconds // len(every))
     worst = 0
     for t in targets:
         print(f"=== {project.name}/{t}: fuzzing for {seconds}s", flush=True)
@@ -333,6 +334,19 @@ def pick_pulls(project, api, count: int, wait: float = 3.0) -> list[dict]:
     return picked
 
 
+# One job of the pull-request workflow fuzzes at most this many targets. Each target costs two to four
+# minutes besides its fuzzing time (start, corpus, merge), and the job limit is two hours.
+PR_JOB_TARGETS = 15
+
+
+def split_jobs(job: dict, targets: int, per_job: int = PR_JOB_TARGETS) -> list[dict]:
+    """``job`` once per shard, so that no job has more than ``per_job`` targets.
+
+    ``shard`` is for ``biofuzz run --shard``; ``part`` is its number, for artifact names."""
+    n = max(1, -(-targets // per_job))
+    return [{**job, "shard": f"{i}/{n}", "part": i} for i in range(1, n + 1)]
+
+
 def cmd_prs(a) -> int:
     """GitHub Actions matrix of open upstream pull requests worth fuzzing (see ``pick_pulls``)."""
     include = []
@@ -345,7 +359,8 @@ def cmd_prs(a) -> int:
             continue
         api = issues.github_api(m.group(1), token, os.environ.get("GITHUB_API_URL", "https://api.github.com"))
         try:
-            include += pick_pulls(p, api, a.max)
+            for job in pick_pulls(p, api, a.max):
+                include += split_jobs(job, len(p.targets))
         except Exception as e:  # noqa: BLE001
             print(f"{p.name}: could not list pull requests: {e}", file=sys.stderr)
     print(json.dumps({"include": include}))
@@ -376,7 +391,7 @@ def main(argv=None) -> int:
     s.add_argument("project")
     s.add_argument("--target", action="append")
     s.add_argument("--seconds", type=int, default=60, help="per target")
-    s.add_argument("--total-seconds", type=int, default=0, help="split over the targets (overrides --seconds)")
+    s.add_argument("--total-seconds", type=int, default=0, help="split over the targets of all shards (overrides --seconds)")
     s.add_argument("--shard", default="", help="I/N: run only every Nth target, starting at the Ith")
     s.add_argument("--corpus", default="corpus")
     s.add_argument("--out", default="out")

@@ -185,7 +185,7 @@ hpopt.prepare_trainer = lambda trainer: trainer
 # --- the command ------------------------------------------------------------------------------------------------------
 
 
-def run_cli(argv):
+def run_cli(argv, cwd):
     args = construct_parser().parse_args(argv)
     for attr in ("logfile", "v", "q", "mode"):
         pop_attr(args, attr)
@@ -194,7 +194,9 @@ def run_cli(argv):
     sys.argv = ["chemprop", *[str(a) for a in argv]]  # hpopt reads the command line a second time when it saves the best settings
     try:
         # real files, not StringIO: some code paths call sys.stdout.fileno()
-        with tempfile.TemporaryFile("w+") as out, contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+        # cwd: each trial writes lightning_logs/, with a checkpoint, to the current folder. Ray gives every trial its own folder.
+        # Without one, the logs fill the disk, and two fuzzing processes take the same version number and get a FileExistsError.
+        with contextlib.chdir(cwd), tempfile.TemporaryFile("w+") as out, contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             func(args)
     finally:
         sys.argv = old
@@ -304,7 +306,9 @@ def test_one_input(data: bytes) -> None:
     harness.note("command", shown(argv), limit=1500)
     harness.code(f"# {shown(argv)}", "# The fuzz target runs the trials in its own process in place of a Ray cluster.")
     harness.feature("hpopt", kind, samples)
-    run_cli(argv)
+    cwd = out / "cwd"
+    cwd.mkdir()
+    run_cli(argv, cwd)
     folder = out / "hpopt"
     present = sorted(f.name for f in folder.iterdir() if f.is_file())
     for name in ("best_config.toml", "best_checkpoint.ckpt", "all_progress.csv"):
@@ -332,7 +336,7 @@ def test_one_input(data: bytes) -> None:
     harness.code(f"# {shown(train)}")
     refused = None
     try:
-        run_cli(train)
+        run_cli(train, cwd)
     except ArgumentError as exc:
         refused = str(exc)
     harness.check(refused is None, "chemprop train refuses the best_config.toml that chemprop hpopt wrote", check="training from the best config",
