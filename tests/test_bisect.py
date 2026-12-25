@@ -270,7 +270,7 @@ def test_the_dependency_release_is_found(monkeypatch):
 def test_mentions_and_issue_numbers_in_a_commit_title_notify_nobody():
     project = Project(name="demo", path=None, repo="https://github.com/org/demo")
     text = bisect.link(project, {"commit": "a" * 40, "date": "2026-01-01", "subject": "Fix #3 for @someone (#12)"})
-    assert "[#12](https://github.com/org/demo/pull/12)" in text and "@someone" not in text and " #3" not in text
+    assert "[#12](https://redirect.github.com/org/demo/pull/12)" in text and "@someone" not in text and " #3" not in text
 
 
 def test_the_section_is_replaced_and_marks_the_input_as_done():

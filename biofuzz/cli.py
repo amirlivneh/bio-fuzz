@@ -12,10 +12,9 @@ import platform
 import subprocess
 import sys
 import tempfile
-import time
 from pathlib import Path
 
-from . import bisect, campaign, issues, readiness
+from . import bisect, campaign, issues, links, readiness
 from .project import all_projects, load_project
 
 
@@ -135,11 +134,7 @@ def cmd_file_issues(a) -> int:
     summary = {}
     for path in a.reports:
         report = json.loads(Path(path).read_text())
-        if a.pr_number:
-            for t in report.get("targets", []):
-                for f in t.get("findings", []):
-                    f["pr"] = {"number": a.pr_number, "url": a.pr_url}
-        done = issues.file_issues(report, api, run_url=a.run_url, dry_run=a.dry_run, only_new=a.only_new)
+        done = issues.file_issues(report, api, run_url=a.run_url, dry_run=a.dry_run)
         for status, items in done.items():
             summary.setdefault(status, []).extend(items)
         Path(path).with_name("issues.json").write_text(json.dumps(done, indent=1))
@@ -290,80 +285,10 @@ def cmd_bisect(a) -> int:
     return 0
 
 
-def _merge_commit(api, number: int, tries: int = 5, wait: float = 3.0) -> str | None:
-    """GitHub's test merge of a pull request into its base branch, or None if there is none.
-
-    GitHub computes the merge in the background after the first request; until then ``mergeable``
-    is null."""
-    for attempt in range(tries):
-        if attempt:
-            time.sleep(wait)
-        pr = api("GET", f"pulls/{number}", None) or {}
-        if pr.get("mergeable") is not None:
-            return pr.get("merge_commit_sha") if pr["mergeable"] else None
-    return None
-
-
-def pick_pulls(project, api, count: int, wait: float = 3.0) -> list[dict]:
-    """Open upstream pull requests worth fuzzing: recently updated, not drafts, changing Python files
-    of the packages under test, and merging cleanly into the development branch.
-
-    The merged code is fuzzed, not the head of the pull request. The harnesses use the API of the
-    development branch, which a branch that started years ago does not have."""
-    pulls = api("GET", f"pulls?state=open&base={project.branch}&sort=updated&direction=desc&per_page=30", None) or []
-    picked = []
-    for pr in pulls:
-        if len(picked) >= count:
-            break
-        if pr.get("draft"):
-            continue
-        try:
-            files = api("GET", f"pulls/{pr['number']}/files?per_page=100", None) or []
-            if not any(f["filename"].endswith(".py") and f["filename"].split("/")[0] in project.packages for f in files):
-                continue
-            commit = _merge_commit(api, pr["number"], wait=wait)
-        except Exception as e:  # noqa: BLE001
-            print(f"{project.name}: skipped pull request {pr['number']}: {e}", file=sys.stderr)
-            continue
-        if not commit:
-            print(f"{project.name}: skipped pull request {pr['number']}: GitHub has no clean merge into "
-                  f"{project.branch}", file=sys.stderr)
-            continue
-        picked.append({"project": project.name, "pr": pr["number"], "commit": commit, "url": pr["html_url"],
-                       "python": project.python})
-    return picked
-
-
-# One job of the pull-request workflow fuzzes at most this many targets. Each target costs two to four
-# minutes besides its fuzzing time (start, corpus, merge), and the job limit is two hours.
-PR_JOB_TARGETS = 15
-
-
-def split_jobs(job: dict, targets: int, per_job: int = PR_JOB_TARGETS) -> list[dict]:
-    """``job`` once per shard, so that no job has more than ``per_job`` targets.
-
-    ``shard`` is for ``biofuzz run --shard``; ``part`` is its number, for artifact names."""
-    n = max(1, -(-targets // per_job))
-    return [{**job, "shard": f"{i}/{n}", "part": i} for i in range(1, n + 1)]
-
-
-def cmd_prs(a) -> int:
-    """GitHub Actions matrix of open upstream pull requests worth fuzzing (see ``pick_pulls``)."""
-    include = []
-    token = issues.token_from_env()
-    for p in all_projects(a.root):
-        if a.project and p.name not in a.project:
-            continue
-        m = __import__("re").match(r"https://github\.com/([^/]+/[^/.]+)", p.repo)
-        if not m:
-            continue
-        api = issues.github_api(m.group(1), token, os.environ.get("GITHUB_API_URL", "https://api.github.com"))
-        try:
-            for job in pick_pulls(p, api, a.max):
-                include += split_jobs(job, len(p.targets))
-        except Exception as e:  # noqa: BLE001
-            print(f"{p.name}: could not list pull requests: {e}", file=sys.stderr)
-    print(json.dumps({"include": include}))
+def cmd_clean_links(a) -> int:
+    """Rewrite the links of the issues and comments that exist already (see biofuzz.links)."""
+    n = links.clean_all(_api(a), a.repo, pause=a.pause, dry_run=a.dry_run)
+    print(f"{n} texts {'to clean' if a.dry_run else 'cleaned'}")
     return 0
 
 
@@ -414,9 +339,6 @@ def main(argv=None) -> int:
     s.add_argument("--repo", required=True)
     s.add_argument("--run-url", default="")
     s.add_argument("--dry-run", action="store_true")
-    s.add_argument("--only-new", action="store_true", help="do not touch issues that already exist")
-    s.add_argument("--pr-number", type=int, default=0, help="the findings come from fuzzing this upstream pull request")
-    s.add_argument("--pr-url", default="")
     s.set_defaults(fn=cmd_file_issues)
 
     s = sub.add_parser("readiness", help="releases affected, regression range, related upstream issues; regression oracle")
@@ -446,11 +368,11 @@ def main(argv=None) -> int:
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(fn=cmd_bisect)
 
-    s = sub.add_parser("prs", help="GitHub Actions matrix of open upstream pull requests to fuzz")
-    s.add_argument("--root", default="projects")
-    s.add_argument("--project", action="append")
-    s.add_argument("--max", type=int, default=2, help="pull requests per project")
-    s.set_defaults(fn=cmd_prs)
+    s = sub.add_parser("clean-links", help="rewrite the upstream links of existing issues so that they leave no trace upstream")
+    s.add_argument("--repo", required=True)
+    s.add_argument("--pause", type=float, default=5.0, help="seconds between two edits")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_clean_links)
 
     s = sub.add_parser("verify-issues", help="replay open issues' inputs; flag the ones that stopped failing")
     s.add_argument("project")

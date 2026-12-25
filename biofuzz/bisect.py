@@ -50,7 +50,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from . import issues, readiness, shim
+from . import issues, links, readiness, shim
 from .project import Project
 
 METHOD = 3  # raise it to search again for every issue
@@ -903,7 +903,7 @@ def link(project: Project, info: dict) -> str:
     subject = subject if len(subject) <= 140 else subject[:137].rstrip() + "..."
     text = subject.replace("@", "@\u200b").replace("[", "\\[").replace("]", "\\]")
     m = re.search(r"\(#(\d+)\)$", text)
-    web = project.repo.removesuffix(".git").rstrip("/")
+    web = links.upstream(project.repo)
     if m:  # a bare #123 would link to an issue of this repository
         text = text[:m.start()] + f"([#{m.group(1)}]({web}/pull/{m.group(1)}))"
     text = re.sub(r"(?<![\w\[])#(\d+)", "#\u200b\\1", text)

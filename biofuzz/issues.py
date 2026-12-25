@@ -32,6 +32,8 @@ import urllib.parse
 import urllib.request
 from typing import Callable, Optional
 
+from . import links
+
 LABEL = "fuzz-finding"
 STALE_LABEL = "no-longer-reproduces"
 PRIORITY_LABELS = {"high": "b60205", "mid": "fbca04", "low": "c2e0c6"}
@@ -49,7 +51,6 @@ EVIDENCE_LABELS = {
     "default-settings": ("5319e7", "Fails with every setting at its default"),
     "validation-error": ("bfdadc", "The project rejects the input on purpose; a defect only if the input is documented as valid"),
     "behavior-change": ("f9d0c4", "A result differs between the latest release and the development branch"),
-    "upstream-pr": ("c5def5", "Seen while fuzzing an open upstream pull request"),
 }
 _PRIO_RE = re.compile(r"<!-- biofuzz-priority: (\w+) -->")
 _READY_RE = re.compile(r"<!-- biofuzz-readiness:start -->.*?<!-- biofuzz-readiness:end -->", re.DOTALL)
@@ -95,8 +96,6 @@ def evidence_labels(finding: dict) -> list[str]:
         out.append("default-settings")
     if finding.get("kind") == "behavior-change":
         out.append("behavior-change")
-    if finding.get("pr"):
-        out.append("upstream-pr")
     return out
 
 
@@ -152,7 +151,7 @@ def _related_lines(related: list[dict] | None) -> list[str]:
     out = ["- Possibly related upstream (found by search, not checked by a person):"]
     for r in related:
         text = r["title"].replace("@", "@\u200b")  # never notify people named in upstream titles
-        out.append(f"  - [#{r['number']}]({r['url']}) ({r['state']}) {text}")
+        out.append(f"  - [#{r['number']}]({links.upstream(r['url'])}) ({r['state']}) {text}")
     return out
 
 
@@ -180,8 +179,11 @@ KIND_TEXT = {
 
 
 def github_api(repo: str, token: str, base: str = "https://api.github.com") -> Api:
+    """Calls to GitHub's REST API. Text for an issue or a comment is sent with quiet links (:mod:`biofuzz.links`)."""
     def call(method: str, path: str, body: Optional[dict] = None):
         url = path if path.startswith("http") else f"{base}/repos/{repo}/{path}"
+        if body and isinstance(body.get("body"), str):
+            body = {**body, "body": links.quiet(body["body"], repo)}
         data = json.dumps(body).encode() if body is not None else None
         req = urllib.request.Request(url, data=data, method=method)
         if token:
@@ -239,7 +241,7 @@ def _commit_link(repo: str, commit: str) -> str:
     if not commit:
         return "unknown commit"
     if repo.startswith("https://github.com/"):
-        return f"[`{commit[:10]}`]({repo.removesuffix('.git').rstrip('/')}/commit/{commit})"
+        return f"[`{commit[:10]}`]({links.upstream(repo)}/commit/{commit})"
     return f"`{commit[:10]}`"
 
 
@@ -253,16 +255,12 @@ def body(report: dict, finding: dict, run_url: str, first_seen: str = "", hits: 
     project, target, kind = report["project"], finding["target"], finding["kind"]
     prio = priority(finding)
     display = report.get("display_name") or project
-    pr = finding.get("pr") or {}
-    origin = (f"while fuzzing upstream pull request [#{pr.get('number')}]({pr.get('url')}) with {display}'s `{target}` "
-              "target; it has not been seen on the development branch" if pr
-              else f"while fuzzing {display}'s `{target}` target")
     lines = [
         f"<!-- {MARKER}: {signature(project, finding)} -->",
         f"<!-- biofuzz-format: {FORMAT_VERSION} -->",
         f"<!-- biofuzz-priority: {prio} -->",
         f"<!-- biofuzz-input: {finding.get('input_b64', '')} -->",
-        f"> Found by [bio-fuzz]({FUZZER_URL}) {origin}. "
+        f"> Found by [bio-fuzz]({FUZZER_URL}) while fuzzing {display}'s `{target}` target. "
         f"Kind: **{KIND_TEXT.get(kind, kind)}**, priority: **{prio}**. Not filed upstream.",
         "",
         "### What goes wrong",
@@ -407,8 +405,7 @@ def ensure_labels(api: Api, project: str) -> None:
                 raise
 
 
-def file_issues(report: dict, api: Api, run_url: str = "", dry_run: bool = False, log=print,
-                only_new: bool = False) -> dict[str, list]:
+def file_issues(report: dict, api: Api, run_url: str = "", dry_run: bool = False, log=print) -> dict[str, list]:
     """Open, reopen or update one issue per finding. Returns {status: [(signature, issue url)]}."""
     project = report["project"]
     done: dict[str, list] = {"new": [], "known": [], "regressed": [], "ignored": [], "suppressed": []}
@@ -452,9 +449,6 @@ def file_issues(report: dict, api: Api, run_url: str = "", dry_run: bool = False
             done["new"].append((sig, url))
             continue
         num, url = issue["number"], issue.get("html_url", "")
-        if only_new:  # e.g. pull-request fuzzing: a finding the tracker already knows is not news
-            done["known"].append((sig, url))
-            continue
         if issue["state"] == "closed" and issue.get("state_reason") == "not_planned":
             done["ignored"].append((sig, url))
             log(f"ignored: #{num} was closed as not planned ({sig})")

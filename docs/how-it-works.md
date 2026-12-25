@@ -184,11 +184,12 @@ biofuzz bisect projects/monai --repo OWNER/NAME --issue 82 --dry-run
 
 New issues start as `triage: needs-triage`; move them by hand to `triage: confirmed`,
 `upstream-candidate`, `reported-upstream` or `fixed-upstream`. Other labels: `default-settings`,
-`validation-error`, `upstream-pr`.
+`validation-error`.
 
-[`upstream-prs.yml`](../.github/workflows/upstream-prs.yml) fuzzes open upstream pull requests that
-touch the package once a day, with the saved corpora, and files only findings that are new compared
-with the tracker (label `upstream-pr`), so a bug can be reported while the pull request is still
-open. It fuzzes the code as merged into the development branch, and skips pull requests that conflict
-with it or target another branch. A project with many targets gets several jobs per pull request. The
-pull request's code runs in jobs without write access.
+## No traces on upstream pages
+
+GitHub adds a "mentioned this" entry to an upstream pull request, issue or commit when an issue here links to
+it. bio-fuzz therefore links to `redirect.github.com`, which opens the same page and adds no entry.
+`biofuzz/links.py` applies this to every text that bio-fuzz sends to GitHub. Use such links in comments that
+you write by hand too. The `clean-links` workflow (Actions -> clean-links -> Run workflow) rewrites the issues
+and comments that exist already. bio-fuzz does not fuzz open upstream pull requests.
