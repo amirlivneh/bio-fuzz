@@ -379,6 +379,100 @@ def mode_nms(p, seed):
     check(set(itc) <= set(range(1, int(multi.max()) + 1)), "compute_isolated_tumor_cells returns a label that is not in the mask", "tumor cell labels", got=itc)
 
 
+WEIGHTS: dict = {}
+
+
+def mode_weights(p, seed):
+    """HoVerNet takes encoder weights from a checkpoint file in two published layouts."""
+    import os
+    import re
+    import tempfile
+
+    from monai.networks.nets import HoVerNet
+
+    if "folder" not in WEIGHTS:
+        WEIGHTS["folder"] = tempfile.mkdtemp(prefix="hovernet-weights-")
+        os.makedirs(os.path.join(WEIGHTS["folder"], "hub"))
+    folder = WEIGHTS["folder"]
+    layout = p.pick(["preact", "standard", "standard in a key", "unrelated"])
+    net_mode = p.pick(["fast", "original"])
+    freeze = p.bool()
+    classes = p.pick([0, 2, 5])
+    harness.note("weights", dict(layout=layout, mode=net_mode, freeze_encoder=freeze, out_classes=classes))
+    generator = torch.Generator().manual_seed(seed)
+    plain = quiet(HoVerNet, mode=net_mode, in_channels=3, out_classes=classes)
+    encoder = {k: v for k, v in plain.state_dict().items() if k.startswith(("conv0.", "res_blocks."))}
+
+    def fresh(v):
+        return torch.rand(v.shape, generator=generator).to(v.dtype) if v.dtype.is_floating_point else v.clone()
+
+    source, mapped = {}, {}
+    if layout == "preact":
+        for k, v in encoder.items():
+            if k.startswith("conv0.conv"):
+                name = "conv0./" + k[len("conv0.conv"):]
+            elif k.startswith("res_blocks."):
+                name = re.sub(r"^(d\d+)\.layers\.denselayer_(\d+)\.layers(.+)$", r"\1.units.\2\3", k[len("res_blocks."):])
+                name = re.sub(r"^(d\d+)\.bna_block\.(.+)$", r"\1.blk_bna.\2", name)
+            else:
+                continue
+            source[name] = fresh(v)
+            mapped[k] = name
+        source["decoder.upsample2x.weight"] = torch.zeros(1)  # the loader drops such entries
+        stored, key = {"desc": source}, None
+    elif layout == "unrelated":
+        source = {"something.weight": torch.zeros(2)}
+        stored, key = {"desc": source}, None
+    else:
+        import torchvision
+
+        if "resnet" not in WEIGHTS:
+            WEIGHTS["resnet"] = {k: v.clone() for k, v in torchvision.models.resnet50(weights=None).state_dict().items()}
+        source = {k: fresh(v) for k, v in WEIGHTS["resnet"].items()}
+        mapped = {"conv0.conv.weight": "conv1.weight", "conv0.bn.weight": "bn1.weight", "res_blocks.d0.layers.denselayer_0.layers.conv1.weight": "layer1.0.conv1.weight",
+                  "res_blocks.d3.layers.denselayer_2.layers.conv2.weight": "layer4.2.conv2.weight"}
+        key = "model" if layout == "standard in a key" else None
+        stored = {key: source} if key else source
+    path = os.path.join(folder, "weights.pth")
+    torch.save(stored, path)
+    old_hub = torch.hub.get_dir()
+    for name in ("resnet50.pth", "preact-resnet50.pth"):  # the loader keeps a copy there and would use it again
+        copy = os.path.join(folder, "hub", name)
+        if os.path.exists(copy):
+            os.remove(copy)
+    torch.hub.set_dir(os.path.join(folder, "hub"))
+    out = io.StringIO()
+    harness.code(f"net = HoVerNet(mode={net_mode!r}, in_channels=3, out_classes={classes}, pretrained_url='file://weights.pth', adapt_standard_resnet={layout.startswith('standard')}, "
+                 f"pretrained_state_dict_key={key!r}, freeze_encoder={freeze})")
+    try:
+        with warnings.catch_warnings(), contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            warnings.simplefilter("ignore")
+            with harness.rejects(strict=True) as r:
+                net = HoVerNet(mode=net_mode, in_channels=3, out_classes=classes, pretrained_url="file://" + path, adapt_standard_resnet=layout.startswith("standard"),
+                               pretrained_state_dict_key=key, freeze_encoder=freeze)
+    finally:
+        torch.hub.set_dir(old_hub)
+    if not r.ok:
+        return
+    loaded = net.state_dict()
+    why = "Published HoVerNet results start from these encoder weights. A weight that lands in the wrong layer, or does not land at all, gives a model that trains worse without any error."
+    if layout == "unrelated":
+        said = out.getvalue().strip()
+        check(not said or said.startswith("0 out of"), "HoVerNet reports loaded weights for a checkpoint with no matching entry",
+              "weights: unrelated checkpoint", "0 keys", out.getvalue().strip()[-80:])
+        return
+    wrong = [k for k, name in mapped.items() if k not in loaded or loaded[k].shape != source[name].shape or not torch.equal(loaded[k], source[name])]
+    check(not wrong, "HoVerNet does not load a checkpoint weight into the layer that the layout maps it to", f"weights: {layout} layout lands in the encoder", [], wrong[:6])
+    if layout == "preact":
+        check(f"{len(mapped)} out of" in out.getvalue(), "HoVerNet reports another number of loaded weights than the checkpoint holds", "weights: reported count", len(mapped),
+              out.getvalue().strip()[-80:])
+    frozen = [name for name, param in net.named_parameters() if name.startswith("res_blocks.") and not param.requires_grad]
+    trainable = [name for name, param in net.named_parameters() if name.startswith("res_blocks.") and param.requires_grad]
+    check(bool(frozen) == freeze and (not freeze or all(param.requires_grad for name, param in net.named_parameters() if not name.startswith(("res_blocks.", "conv0.")))),
+          "freeze_encoder does not freeze the encoder, or freezes the decoders", "weights: frozen encoder", freeze, (len(frozen), len(trainable)))
+
+
+MODES.append("weights")
 RUN = {name: globals()["mode_" + name] for name in MODES}
 
 
