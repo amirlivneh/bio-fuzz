@@ -21,11 +21,16 @@ draws a few nuclei, builds the prediction a perfect network would give, and chec
    ``compute_multi_instance_mask`` covers the tumor mask.
    ``ComputeHoVerMaps`` (array and dictionary form) gives the scaled distance of each pixel to
    the centre of its nucleus.
+7. ``LesionFROC`` on a tumor mask file and a probability map file: the lesions, the true and
+   the false detections are the ones that the layout defines, and the score follows from them.
 """
 
 import contextlib
 import io
 import logging
+import os
+import shutil
+import tempfile
 import warnings
 
 from biofuzz import harness
@@ -43,6 +48,8 @@ with harness.instrumented_imports("monai"):
     from monai.apps.pathology import transforms as S
     from monai.transforms import ComputeHoVerMaps, ComputeHoVerMapsd
     from monai.apps.pathology.utils import PathologyProbNMS, compute_isolated_tumor_cells, compute_multi_instance_mask
+    from monai.apps.pathology.metrics import LesionFROC
+    from monai.metrics import compute_froc_curve_data, compute_froc_score
 
 warnings.filterwarnings("ignore")
 logging.disable(logging.WARNING)
@@ -517,6 +524,79 @@ def mode_hover(p, seed):
 
 
 MODES.append("hover")
+def mode_froc(p, seed):
+    """``LesionFROC`` from files: a tumor mask slide and a probability map give the true and false detections that their layout defines."""
+    import tifffile
+
+    why = "FROC is the score of the CAMELYON tumor detection challenge. A detection counted for the wrong lesion, or at swapped coordinates, changes the reported score."
+    height, width = p.pick([(40, 64), (64, 40), (48, 48)])
+    cell = 16  # one lesion or one detection per cell of this size keeps them apart
+    cells = [(r, c) for r in range(height // cell) for c in range(width // cell)]
+    mask = np.zeros((height, width), dtype=np.uint8)
+    prob = np.zeros((height, width), dtype=np.float32)
+    lesions, hits, misses, used = [], {}, [], set()
+    for index, (r, c) in enumerate(cells):
+        kind = p.pick(["empty", "lesion", "lesion hit", "lesion hit twice", "false", "weak"])
+        top, left = r * cell + 5, c * cell + 5
+        value = round(0.55 + 0.4 * p.int(0, 99) / 100.0, 3)
+        while value in used:
+            value = round(value - 0.001, 3)
+        if kind.startswith("lesion"):
+            mask[top:top + 5, left:left + 6] = 1
+            lesions.append(index)
+            if kind != "lesion":
+                prob[top + 2, left + 2] = value
+                hits[index] = value
+                used.add(value)
+        elif kind == "false":
+            prob[top + 2, left + 2] = value
+            misses.append(value)
+            used.add(value)
+        elif kind == "weak":
+            prob[top + 2, left + 2] = 0.3  # under the detection threshold
+    folder = tempfile.mkdtemp(prefix="fuzz_froc_")
+    try:
+        mask_path, prob_path = os.path.join(folder, "mask.tif"), os.path.join(folder, "prob.npy")
+        tifffile.imwrite(mask_path, np.stack([mask] * 3, -1))
+        np.save(prob_path, prob)
+        thresholds = p.pick([(0.25, 0.5, 1, 2, 4, 8), (1, 2), (0.5,)])
+        harness.note("layout", {"image": (height, width), "lesions (cell)": lesions, "detections on a lesion": hits, "detections outside": misses})
+        harness.code("froc = LesionFROC([{'prob_map': 'prob.npy', 'tumor_mask': 'mask.tif', 'level': 0, 'pixel_spacing': 1.0}], grow_distance=1, itc_diameter=0, "
+                     f"eval_thresholds={thresholds!r}, nms_box_size=8, image_reader_name='TiffFile')", "print(froc.compute_fp_tp(), froc.evaluate())",
+                     imports=["from monai.apps.pathology.metrics import LesionFROC"])
+        with harness.rejects(strict=True) as r, contextlib.redirect_stderr(io.StringIO()):
+            froc = LesionFROC([{"prob_map": prob_path, "tumor_mask": mask_path, "level": 0, "pixel_spacing": 1.0}], grow_distance=1, itc_diameter=0,
+                              eval_thresholds=thresholds, nms_box_size=8, image_reader_name="TiffFile")
+            fp, tp, targets, images = froc.compute_fp_tp()
+            score = froc.evaluate()
+        if not r.ok:
+            return
+        harness.check(targets == len(lesions) and images == 1, "LesionFROC counts another number of lesions than the mask holds", check="froc: lesions",
+                      expected=len(lesions), got=targets, why=why)
+        per_lesion = sorted(hits.get(index, 0.0) for index in lesions)  # a lesion without a detection counts with probability 0
+        harness.check(sorted(np.round(np.asarray(tp, dtype=np.float64), 3).tolist()) == per_lesion,
+                      "LesionFROC does not report, for each lesion, the probability of the detection that it holds", check="froc: true detections",
+                      expected=per_lesion, got=sorted(np.asarray(tp).tolist()), why=why)
+        harness.check(sorted(np.round(np.asarray(fp, dtype=np.float64), 3).tolist()) == sorted(misses),
+                      "LesionFROC does not report the detections outside every lesion as false detections", check="froc: false detections",
+                      expected=sorted(misses), got=sorted(np.asarray(fp).tolist()), why=why)
+        if lesions:
+            # One image: at a rate of f false detections, the sensitivity is the share of lesions found above the probability of the f-th false detection.
+            fps, sens = compute_froc_curve_data(fp_probs=np.asarray(misses), tp_probs=np.asarray(per_lesion), num_targets=len(lesions), num_images=1)
+            want = compute_froc_score(fps_per_image=fps, total_sensitivity=sens, eval_thresholds=thresholds)
+            harness.check(np.isclose(float(score), float(want), atol=1e-6, equal_nan=True) and (np.isnan(score) or 0.0 <= score <= 1.0 + 1e-9),
+                          "LesionFROC.evaluate is not the FROC score of its own true and false detections", check="froc: score",
+                          expected=float(want), got=float(score), why=why)
+            if not misses and len(hits) == len(lesions):
+                harness.check(abs(float(score) - 1.0) < 1e-6, "Every lesion is found and nothing else is detected, but the FROC score is not 1", check="froc: perfect",
+                              expected=1.0, got=float(score), priority=harness.LOW,
+                              why="The curve skips the lowest probability among all detections, as the CAMELYON16 reference script does. With few detections "
+                                  "the detection with the lowest probability is then never counted.")
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+MODES.append("froc")
 RUN = {name: globals()["mode_" + name] for name in MODES}
 
 
