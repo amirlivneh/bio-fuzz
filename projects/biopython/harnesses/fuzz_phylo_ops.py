@@ -11,6 +11,7 @@ from a tree that the harness builds itself, so it knows every tip, branch length
 2. ``formats``: the tree written as Newick (with each writer option), NEXUS, NeXML and CDAO and
    read back has the same tips, parents and branch lengths; ``Phylo.convert`` agrees.
 3. ``tools``: ``to_networkx`` has one node per clade and one weighted edge per branch;
+   ``to_igraph`` joins each clade to its parent and keeps the clade properties on the right vertex and edge;
    ``draw_ascii`` and ``draw`` show every tip; ``BranchColor`` round trips; ``root_with_outgroup``
    and ``prune`` keep the other tips; the ``find_elements`` filters agree with a direct search.
 4. ``consensus``: bootstrap replicates are made of columns of the alignment; bootstrap trees and
@@ -46,6 +47,7 @@ with harness.instrumented_imports("Bio"):
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
+    import igraph  # noqa: F401 - to_igraph needs it
     import networkx  # noqa: F401 - to_networkx needs it
     import numpy as np
     from scipy import stats
@@ -375,7 +377,7 @@ def mode_tools(p):
     text0 = tree.format("newick").strip()
     harness.note("tree", text0)
     start = f"tree = Phylo.read(io.StringIO({text0!r}), 'newick')"
-    op = p.pick(["networkx", "ascii", "draw", "color", "reroot", "prune", "find", "randomized", "index"])
+    op = p.pick(["networkx", "ascii", "draw", "color", "reroot", "prune", "find", "randomized", "index", "igraph"])
     harness.feature("tool", op)
     clades = list(tree.find_clades())
     if op == "networkx":
@@ -386,6 +388,48 @@ def mode_tools(p):
         weights = sorted(d["weight"] for _, _, d in graph.edges(data=True))
         want = sorted(1.0 if c.branch_length is None else c.branch_length for c in clades if c is not tree.root)
         check(np.allclose(weights, want), "The edge weights of to_networkx are not the branch lengths", "networkx: weights", want, weights)
+    elif op == "igraph":
+        parent = {}
+        for number, clade in enumerate(clades):
+            clade.tag = number
+            for child in clade:
+                parent[id(child)] = number
+        some = p.bool()
+        marked = [c for c in clades if p.bool()] if some else []
+        for clade in marked:
+            clade.mark = f"m{clade.tag}"
+        names = ["tag", "branch_length"] + (["mark"] if some else []) + (["absent"] if p.bool() else [])
+        harness.code(start, "for number, clade in enumerate(tree.find_clades()): clade.tag = number",
+                     *([f"for clade in tree.find_clades():\n    if clade.tag in {[c.tag for c in marked]!r}: clade.mark = f'm{{clade.tag}}'"] if some else []),
+                     f"graph = Phylo.to_igraph(tree, vertex_attributes={names!r}, edge_attributes={names!r})",
+                     "print(graph.vs['tag'], graph.get_edgelist(), {name: graph.es[name] for name in graph.es.attributes()})", imports=IMPORTS)
+        graph = Phylo.to_igraph(tree, vertex_attributes=names, edge_attributes=names)
+        check(graph.vcount() == len(clades) and graph.ecount() == len(clades) - 1, "to_igraph does not give one vertex per clade and one edge per branch",
+              "igraph: size", (len(clades), len(clades) - 1), (graph.vcount(), graph.ecount()))
+        tags = graph.vs["tag"]
+        check(sorted(tags) == list(range(len(clades))), "to_igraph does not give each clade one vertex", "igraph: vertices", list(range(len(clades))), sorted(tags))
+        links = sorted((tags[a], tags[b]) for a, b in graph.get_edgelist())
+        want = sorted((parent[id(c)], c.tag) for c in clades if id(c) in parent)
+        check(links == want, "The edges of to_igraph do not join each clade to its parent", "igraph: edges", want, links)
+        by_tag = {c.tag: c for c in clades}
+        for name in ("tag", "branch_length"):
+            got = [(tags[b], value) for (a, b), value in zip(graph.get_edgelist(), graph.es[name])]
+            want = [(tags[b], getattr(by_tag[tags[b]], name)) for a, b in graph.get_edgelist()]
+            check(got == want, f"to_igraph puts the clade property '{name}' on another edge than the branch of the clade", "igraph: edge property", want, got)
+            got = [(tag, value) for tag, value in zip(tags, graph.vs[name])]
+            want = [(tag, getattr(by_tag[tag], name)) for tag in tags]
+            check(got == want, f"to_igraph puts the clade property '{name}' on another vertex than the clade", "igraph: vertex property", want, got)
+        check("absent" not in graph.vs.attributes() and "absent" not in graph.es.attributes(), "to_igraph stores a property that no clade holds",
+              "igraph: unknown property is ignored", priority=harness.LOW)
+        if marked:
+            got = [(tag, value) for tag, value in zip(tags, graph.vs["mark"])]
+            want = [(tag, getattr(by_tag[tag], "mark", None)) for tag in tags]
+            check(got == want, "to_igraph puts a property that only some clades hold on other vertices", "igraph: partial vertex property", want, got)
+        if any(c is not tree.root for c in marked):
+            got = [(tags[b], value) for (a, b), value in zip(graph.get_edgelist(), graph.es["mark"])]
+            want = [(tags[b], getattr(by_tag[tags[b]], "mark", None)) for a, b in graph.get_edgelist()]
+            check(got == want, "to_igraph puts a property that only some clades hold on the edges of other clades", "igraph: partial edge property",
+                  want, got, priority=harness.MID)
     elif op == "ascii":
         width = harness.setting("column_width", p.pick([80, 80, 40, 120, 20]), 80)
         harness.code(start, f"Phylo.draw_ascii(tree, column_width={width})", imports=IMPORTS)

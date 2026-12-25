@@ -12,9 +12,9 @@ install:
   - git -C upstream/biopython checkout --quiet FETCH_HEAD
   - pip install ./upstream/biopython
   - pip install reportlab  # the graphics target draws with it
-  # phylo_ops: tree drawing (matplotlib), to_networkx, the CDAO format (rdflib) and a SciPy reference for the PAML chi-square function.
+  # phylo_ops: tree drawing (matplotlib), to_networkx, to_igraph, the CDAO format (rdflib) and a SciPy reference for the PAML chi-square function.
   # SciPy also enables the phenotype curve fitting that toolkit calls.
-  - pip install matplotlib networkx rdflib scipy
+  - pip install matplotlib networkx igraph rdflib scipy
   - pip install msgpack mmtf-python  # structure_tools: the BinaryCIF and MMTF readers
 # How `biofuzz bisect` compiles the C modules of an older commit, in a checkout of it.
 build_native: python -m pip install --quiet setuptools && python setup.py --quiet build_ext --inplace
