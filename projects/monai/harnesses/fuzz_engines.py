@@ -411,6 +411,75 @@ def mode_optimizers(p, seed, work):
                   opt.param_groups[0]["lr"])
 
 
+def mode_interaction(p, seed, work):
+    """The click simulation of DeepGrow: ``Interaction`` runs the network several times on a batch before the real iteration."""
+    from monai.apps.deepgrow.interaction import Interaction
+    from monai.engines.utils import IterationEvents
+
+    why = ("DeepGrow trains with simulated clicks: before each training step, the network predicts several times and a transform adds a click from each prediction. "
+           "The number of rounds and the probability that is handed to the transform decide what the network learns.")
+    rounds = p.int(0, 4)
+    train = p.bool()
+    as_trainer = p.bool()
+    count, batch = p.int(1, 4), p.int(1, 3)
+    key = p.pick(["probability", "probability", "p_click"])
+    harness.note("settings", dict(max_interactions=rounds, train=train, engine="SupervisedTrainer" if as_trainer else "SupervisedEvaluator", items=count, batch_size=batch, key_probability=key))
+    harness.code(f"interaction = Interaction(transforms=[record], max_interactions={rounds}, train={train}, key_probability={key!r})",
+                 f"engine = {'SupervisedTrainer' if as_trainer else 'SupervisedEvaluator'}(..., iteration_update=interaction)  # {count} items in batches of {batch}", "engine.run()",
+                 imports=["from monai.apps.deepgrow.interaction import Interaction", "from monai.engines import SupervisedEvaluator, SupervisedTrainer"])
+    net = network(seed)
+    seen, modes, fired = [], [], {"started": 0, "completed": 0}
+
+    def record(item):
+        seen.append((float(item[key]), "pred" in item, tuple(item["pred"].shape) if "pred" in item else None, net.training))
+        item = dict(item)
+        item["image"] = item["image"] + 1.0  # a click changes the image that the next round sees
+        return item
+
+    def inferer(inputs, network, *args, **kwargs):
+        modes.append((network.training, float(inputs.mean())))
+        return network(inputs)
+
+    interaction = Interaction(transforms=[record], max_interactions=rounds, train=train, key_probability=key)
+    data = loader(seed, count, batch)
+    first = [float(b["image"].mean()) for b in data]
+    if as_trainer:
+        engine = SupervisedTrainer(device=DEVICE, max_epochs=1, train_data_loader=data, network=net, optimizer=torch.optim.SGD(net.parameters(), lr=0.0),
+                                   loss_function=torch.nn.MSELoss(), inferer=inferer, iteration_update=interaction)
+    else:
+        engine = SupervisedEvaluator(device=DEVICE, val_data_loader=data, network=net, inferer=inferer, iteration_update=interaction)
+    engine.add_event_handler(IterationEvents.INNER_ITERATION_STARTED, lambda e: fired.__setitem__("started", fired["started"] + 1))
+    engine.add_event_handler(IterationEvents.INNER_ITERATION_COMPLETED, lambda e: fired.__setitem__("completed", fired["completed"] + 1))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        engine.run()
+    batches = -(-count // batch)
+    check(fired == {"started": rounds * batches, "completed": rounds * batches}, "Interaction does not fire one start and one end event for each round", "interaction: events",
+          rounds * batches, fired)
+    want_modes = ([False] * rounds + [as_trainer]) * batches
+    check([m for m, _ in modes] == want_modes, "Interaction does not run its rounds with the network in evaluation mode, followed by one real iteration", "interaction: network calls",
+          want_modes, [m for m, _ in modes])
+    check(len(seen) == rounds * count and all(has and shape[0] == 2 for _, has, shape, _ in seen), "The transform of Interaction does not see every item once per round, with its prediction",
+          "interaction: transform calls", rounds * count, len(seen))
+    position, want_probability = 0, []
+    for b in range(batches):
+        size = min(batch, count - b * batch)
+        for j in range(rounds):
+            want_probability += [(1.0 - j / rounds) if train else 1.0] * size
+    got_probability = [value for value, _, _, _ in seen]
+    check(np.allclose(got_probability, want_probability), "Interaction hands the transform another probability than 1 - round / max_interactions in training, or 1 otherwise",
+          "interaction: probability", want_probability, got_probability)
+    for b in range(batches):  # each round sees the image that the transform of the round before returned
+        rows = modes[b * (rounds + 1):(b + 1) * (rounds + 1)]
+        want_means = [first[b] + j for j in range(rounds + 1)]
+        check(np.allclose([mean for _, mean in rows], want_means, atol=1e-4), "A round of Interaction, or the real iteration, does not see the batch that the transform returned",
+              "interaction: transformed batch", want_means, [mean for _, mean in rows])
+    with harness.rejects(ValueError, strict=True) as r:
+        interaction(engine, None)
+    check(not r.ok, "Interaction accepts an iteration without batch data", "interaction: no batch", "ValueError", "a result")
+
+
+MODES.append("interaction")
 RUN = {name: globals()["mode_" + name] for name in MODES}
 
 

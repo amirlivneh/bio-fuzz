@@ -641,7 +641,7 @@ def _published_senet(state):
 
 def mode_pretrained(p):
     """Networks that load published weights: with a stand-in for the download, every weight of the file must reach the network."""
-    family = p.pick(["senet", "senet", "efficientnet", "resnet", "resnet_file", "resnet_refusals", "ahnet"])
+    family = p.pick(["senet", "senet", "efficientnet", "resnet", "resnet_file", "resnet_refusals", "ahnet", "densenet"])
     harness.feature("pretrained", family)
     why = ("A network that silently keeps random values for some layers still runs, and gives worse results than the published weights "
            "without any sign of the cause.")
@@ -673,6 +673,38 @@ def mode_pretrained(p):
             senet_module.load_state_dict_from_url = old
         if r.ok:
             compare(cls, model, want)
+    elif family == "densenet":
+        import monai.networks.nets.densenet as densenet_module
+
+        cls = p.pick(["DenseNet121", "DenseNet121", "DenseNet169", "DenseNet201"])
+        dims = p.pick([2, 2, 2, 3])
+        classes = p.pick([2, 5, 1000])
+        harness.note("network", dict(kind=cls, spatial_dims=dims, out_channels=classes))
+        harness.code(f"from monai.networks.nets import {cls}", f"model = {cls}(spatial_dims={dims}, in_channels=3, out_channels={classes}, pretrained=True)  # downloads the torchvision weights; a stand-in serves a file of the same key layout",
+                     "# compare model.state_dict() with the downloaded file: are all layers loaded?")
+        maker = getattr(densenet_module, cls)
+        torch.manual_seed(p.int(0, 30))
+        want = shifted(maker(spatial_dims=2, in_channels=3, out_channels=1000, pretrained=False).state_dict())
+        want = {k: v for k, v in want.items() if not k.endswith("num_batches_tracked")}  # the weight files are older than this counter
+        published = {}
+        for key, value in want.items():  # torchvision: `denselayer1.norm.1.weight`, `classifier.weight`
+            name = re.sub(r"\.layers\.(norm|relu|conv)([12])\.", r".\1.\2.", key).replace("class_layers.out.", "classifier.")
+            published[name] = value.clone()
+        old = densenet_module.load_state_dict_from_url
+        densenet_module.load_state_dict_from_url = lambda url, **kw: {k: v.clone() for k, v in published.items()}
+        try:
+            with harness.rejects(NotImplementedError, strict=True) as r:
+                model = maker(spatial_dims=dims, in_channels=3, out_channels=classes, pretrained=True, progress=False)
+        finally:
+            densenet_module.load_state_dict_from_url = old
+        check(r.ok == (dims == 2), "A DenseNet with pretrained weights does not refuse exactly three dimensions", "pretrained: densenet dimensions", dims == 2, r.ok, why=why)
+        if r.ok:
+            compare(cls, model, {k: v for k, v in want.items() if not k.startswith("class_layers.out.")})
+            if classes == 1000:  # a known finding, so it has its own check after the others
+                got = model.state_dict()
+                head = [k for k in want if k.startswith("class_layers.out.") and not torch.equal(got[k], want[k])]
+                check(not head, f"{cls} with pretrained weights and the 1000 classes of the weight file keeps start values in its classifier", "pretrained: densenet classifier", [], head,
+                      why=why + " The weight file names the classifier `classifier`, the network names it `class_layers.out`, and the loader does not rename it.")
     elif family == "ahnet":
         import monai.networks.nets.ahnet as ahnet_module
 
