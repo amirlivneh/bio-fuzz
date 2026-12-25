@@ -25,6 +25,7 @@ import contextlib
 import copy
 import importlib.machinery
 import io
+import json
 import logging
 import os
 import shutil
@@ -802,10 +803,155 @@ def cell_sam_part(p, seed):
         wrapper.build_sam_vit_b, wrapper.has_sam = saved
 
 
+def dependencies_part(p, work):
+    """``parse_dependencies``: the required packages plus the chosen optional sections, with ``monai[...]`` entries replaced by the packages they stand for."""
+    from monai.config.print_dependencies import parse_dependencies
+
+    names = ["nibabel", "itk", "torchvision", "tqdm", "lmdb", "psutil", "einops"]
+    sections = {}
+    for label in ["io", "train", "all", "extra"][: p.int(1, 4)]:
+        items = [p.pick(names) + p.pick(["", ">=1.0", "; python_version > '3.9'"]) for _ in range(p.int(0, 3))]
+        for other in list(sections):
+            if p.int(0, 2) == 0:
+                items.append(p.pick(["monai", "monai-weekly"]) + "[" + ", ".join([other] + ([p.pick(list(sections))] if p.bool() else [])) + "]")
+        sections[label] = items
+    required = [p.pick(["torch>=2.4", "numpy", "packaging"]) for _ in range(p.int(1, 3))]
+    build = [p.pick(["setuptools", "wheel", "versioneer"]) for _ in range(p.int(0, 2))]
+    asked = [k for k in sections if p.bool()] + (["build-system"] if p.bool() else []) + (["*"] if p.int(0, 4) == 0 else [])
+    path = os.path.join(work, "pyproject.toml")
+    lines = ["[build-system]", f"requires = {json.dumps(build)}", "", "[project]", 'name = "monai"', f"dependencies = {json.dumps(required)}", "", "[project.optional-dependencies]"]
+    lines += [f"{k} = {json.dumps(v)}" for k, v in sections.items()]
+    with open(path, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    harness.note("pyproject.toml", "\n".join(lines))
+    harness.code(f"parse_dependencies('pyproject.toml', sections={asked!r})", imports=["from monai.config.print_dependencies import parse_dependencies"])
+
+    def resolve(label, seen=()):
+        out = set()
+        for item in sections[label]:
+            item = item.strip()
+            if item.startswith(("monai[", "monai-weekly[")) and item.endswith("]"):
+                for inner in item[item.index("[") + 1:-1].split(","):
+                    if inner.strip() in sections and inner.strip() not in seen:
+                        out |= resolve(inner.strip(), (*seen, label))
+            else:
+                out.add(item)
+        return out
+
+    want = set(required) | (set(build) if "build-system" in asked else set())
+    for label in (sections if "*" in asked else [a for a in asked if a in sections]):
+        want |= resolve(label)
+    with harness.rejects(strict=True) as r:
+        got = parse_dependencies(path, sections=asked)
+    if not r.ok:
+        return
+    check(got == sorted(want), "parse_dependencies lists other packages than the required ones plus the chosen optional sections", "dependencies: chosen sections", sorted(want), got,
+          why="The list feeds pip. A missing package breaks the install, and an entry such as monai[io] left in the list installs MONAI itself again.")
+
+
+def text_encoder_part(p, seed):
+    """``TextEncoder``: one embedding per class, shaped for a 2-D or 3-D network, from random weights or from a file of text embeddings (a stand-in for the download)."""
+    import monai.networks.blocks.text_embedding as te
+
+    classes, hidden, text_dim = p.int(1, 5), p.int(1, 6), p.int(1, 6)
+    dims = p.pick([2, 3, 3, 1])
+    kind = p.pick(["random", "file", "no file"])
+    torch.manual_seed(seed)
+    stored = torch.randn(classes, text_dim, dtype=torch.float64)
+    calls = []
+    old = te.model_zoo.load_url
+
+    def load_url(url, **kw):
+        calls.append((url, kw))
+        return stored
+
+    kw = dict(out_channels=classes, spatial_dims=dims, text_dim=text_dim, hidden_size=hidden, encoding="rand_embedding" if kind == "random" else "clip_encoding_universal_model_32",
+              pretrained=kind == "file")
+    harness.note("settings", kw)
+    harness.code(f"TextEncoder(**{kw!r})()", imports=["from monai.networks.blocks.text_embedding import TextEncoder"])
+    te.model_zoo.load_url = load_url
+    try:
+        with harness.rejects(ValueError) as r, contextlib.redirect_stdout(io.StringIO()):
+            block = te.TextEncoder(**kw)
+            out = block().detach()
+    finally:
+        te.model_zoo.load_url = old
+    if not r.ok:
+        check(dims == 1, "TextEncoder refuses a 2-D or 3-D network", "text encoder: refusals", "an encoder", repr(r.error))
+        return
+    check(dims != 1, "TextEncoder accepts one spatial dimension though it documents 2 or 3", "text encoder: refusals", "ValueError", "an encoder")
+    want_shape = [classes, hidden] + [1] * dims
+    check(list(out.shape) == want_shape, "TextEncoder does not return one embedding per class, shaped for the network", "text encoder: shape", want_shape, list(out.shape))
+    if kind == "file":
+        check(len(calls) == 1 and calls[0][1].get("weights_only") is True, "TextEncoder does not load the text embeddings once, as weights only", "text encoder: download call",
+              "one call with weights_only=True", calls)
+        want = torch.relu(block.text_to_vision(stored.float())).reshape(want_shape)
+        check(close(out, want.detach(), 1e-5), "TextEncoder does not project the loaded text embeddings", "text encoder: loaded embeddings", want.tolist(), out.tolist(),
+              why="The class prompts of the network are not the pretrained text embeddings.")
+    else:
+        check(not calls, "TextEncoder downloads weights though pretrained is off or the embedding is random", "text encoder: no download", [], calls)
+
+
+def checkpoint_on_error_part(p, seed, work):
+    """``CheckpointSaver(save_final=True)`` when training stops with an error: the weights of that moment are saved, and the error still reaches the caller."""
+    from ignite.engine import Engine as _Engine
+
+    from monai.handlers import CheckpointSaver
+
+    fail_at = p.int(1, 6)
+    name = p.pick([None, "last.pt", "model at error.pt"])
+    key_name = p.pick([None, "key_metric"])
+    torch.manual_seed(seed)
+    net = nn.Linear(2, 1)
+    folder = os.path.join(work, "checkpoints")
+    harness.note("settings", dict(fail_at_iteration=fail_at, final_filename=name))
+    harness.code(f"saver = CheckpointSaver(save_dir='checkpoints', save_dict={{'net': net}}, save_final=True, final_filename={name!r})",
+                 f"# attached to an ignite Engine whose step raises RuntimeError at iteration {fail_at}", imports=["from monai.handlers import CheckpointSaver"])
+
+    def step(engine, batch):
+        with torch.no_grad():
+            net.weight.add_(1.0)
+        if engine.state.iteration == fail_at:
+            raise RuntimeError("stop here")
+        return 0.0
+
+    engine = _Engine(step)
+    why = "A crashed training run keeps its progress only through this file."
+    with harness.rejects(strict=True) as r:
+        CheckpointSaver(save_dir=folder, save_dict={"net": net}, save_final=True, final_filename=name, key_metric_name=key_name).attach(engine)
+    if not r.ok:
+        return
+    raised = None
+    logging.disable(logging.CRITICAL)
+    try:
+        engine.run(range(8), max_epochs=1)
+    except RuntimeError as e:
+        raised = e
+    finally:
+        logging.disable(logging.NOTSET)
+    check(raised is not None and "stop here" in str(raised), "The training error does not reach the caller when CheckpointSaver handles it", "checkpoint on error: the error is passed on",
+          "RuntimeError('stop here')", repr(raised), why)
+    files = sorted(os.listdir(folder)) if os.path.isdir(folder) else []
+    check(len(files) == 1 and (name is None or files == [name]), "CheckpointSaver(save_final=True) does not write one checkpoint when training stops with an error",
+          "checkpoint on error: one file", [name or "one file"], files, why)
+    if len(files) == 1:
+        state = torch.load(os.path.join(folder, files[0]), weights_only=True)
+        state = state.get("net", state)
+        check(close(state["weight"], net.weight.detach()), "The checkpoint written at the error does not hold the weights of that moment", "checkpoint on error: weights",
+              net.weight.detach().tolist(), state["weight"].tolist(), why)
+
+
 def mode_small_parts(p, seed, work):
-    """Small parts that no other mode calls: a volume metric, a linear solver, detection output helpers, two decorators, the CSV saver, the GPU kind checks and the Cell-SAM wrapper."""
-    part = p.pick(["volume", "solver", "detection outputs", "decorators", "csv", "gpu kind", "cell sam"])
+    """Small parts that no other mode calls: a volume metric, a linear solver, detection output helpers, two decorators, the CSV saver, the GPU kind checks, the Cell-SAM wrapper,
+    the dependency list of the project file, the text encoder block and the checkpoint that is written when training stops with an error."""
+    part = p.pick(["volume", "solver", "detection outputs", "decorators", "csv", "gpu kind", "cell sam", "dependencies", "text encoder", "checkpoint on error"])
     harness.feature("small part", part)
+    if part == "dependencies":
+        return dependencies_part(p, work)
+    if part == "text encoder":
+        return text_encoder_part(p, seed)
+    if part == "checkpoint on error":
+        return checkpoint_on_error_part(p, seed, work)
     if part == "csv":
         return csv_saver_part(p, seed, work)
     if part == "gpu kind":

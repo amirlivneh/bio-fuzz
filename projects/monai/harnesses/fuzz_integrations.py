@@ -394,6 +394,12 @@ def mode_video(p, seed, work):
         # JPEG frames lose a little color; the check needs the two orders to be far apart
         if np.abs(want - other).max() > 60:
             check(np.abs(mean - want).max() < 30, "A video frame comes back in another color order than asked for", "video: color order", want.tolist(), mean.tolist(), why)
+    if p.int(0, 3) == 0:
+        with harness.rejects(strict=True) as r:
+            codecs = VideoFileDataset.get_available_codecs()
+        if r.ok:
+            check(codecs.get("MJPG") == ".mjpeg" and set(codecs.values()) <= {".mp4", ".avi", ".mjpeg"}, "get_available_codecs does not list the MJPG codec that wrote this video",
+                  "video: available codecs", {"MJPG": ".mjpeg"}, codecs, why)
 
 
 def mode_collate(p, seed, work):
