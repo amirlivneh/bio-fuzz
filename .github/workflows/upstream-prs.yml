@@ -1,7 +1,8 @@
 # Fuzz open upstream pull requests, once a day: a bug found before a pull request is merged costs
 # its author the least. For each project, the most recently updated open pull requests that change
 # the package's Python files and merge cleanly are installed as merged into the development branch,
-# and every target is fuzzed for a few minutes, starting from the latest corpora. A finding that bio-fuzz has no issue for yet is
+# and every target is fuzzed for a few minutes, starting from the latest corpora. A project with many
+# targets gets several jobs per pull request, so that each job ends within its time limit. A finding that bio-fuzz has no issue for yet is
 # filed here (never upstream, and no comment is posted there), labelled `upstream-pr`.
 #
 # Pull-request code is untrusted. It runs in a job that has read-only access and no token in its
@@ -52,7 +53,7 @@ jobs:
           echo "any=$(echo "$matrix" | jq '.include | length > 0')" >> "$GITHUB_OUTPUT"
 
   fuzz:
-    name: fuzz ${{ matrix.project }} PR ${{ matrix.pr }}
+    name: fuzz ${{ matrix.project }} PR ${{ matrix.pr }} (${{ matrix.shard }})
     needs: plan
     if: needs.plan.outputs.any == 'true'
     runs-on: ubuntu-latest
@@ -94,18 +95,19 @@ jobs:
       - name: Fuzz every target for a few minutes
         run: |
           biofuzz run projects/${{ matrix.project }} --total-seconds 3000 --no-coverage \
+            --shard "${{ matrix.shard }}" \
             --upstream-commit ${{ matrix.commit }}
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: pr-${{ matrix.project }}-${{ matrix.pr }}
+          name: pr-${{ matrix.project }}-${{ matrix.pr }}-${{ matrix.part }}
           path: out/${{ matrix.project }}/*/report.json
           if-no-files-found: ignore
           retention-days: 14
 
   file:
-    name: issues for ${{ matrix.project }} PR ${{ matrix.pr }}
+    name: issues for ${{ matrix.project }} PR ${{ matrix.pr }} (${{ matrix.shard }})
     needs: [plan, fuzz]
     if: always() && needs.plan.outputs.any == 'true'
     runs-on: ubuntu-latest
@@ -124,7 +126,7 @@ jobs:
       - uses: actions/download-artifact@v8
         continue-on-error: true
         with:
-          name: pr-${{ matrix.project }}-${{ matrix.pr }}
+          name: pr-${{ matrix.project }}-${{ matrix.pr }}-${{ matrix.part }}
           path: results
       - name: Open issues for findings that are new with this pull request
         env:
