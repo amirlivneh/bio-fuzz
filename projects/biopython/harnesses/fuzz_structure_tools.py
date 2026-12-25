@@ -19,6 +19,8 @@ program's format with values that the harness chose; no real program runs. Modes
    with the lowest RMSD to its C-alpha neighbours.
 8. ``align``: ``StructureAlignment`` pairs the residues of two models as the alignment says.
 9. ``entity``: order and equality of atoms, residues and chains, renaming, ``PDBIO`` options.
+10. ``radii``: the atom radius table behind ``ResidueDepth`` gives atoms of amino acids, nucleotides,
+    cofactors and ions a radius from the table, and atoms of standard residues a radius of their element.
 """
 
 import base64
@@ -1140,7 +1142,85 @@ def mode_pdbml(p):
           {k: header.get(k) for k in expected}, MID, why=why)
 
 
-MODES = [mode_bcif, mode_mmtf, mode_depth, mode_dssp, mode_naccess, mode_psea, mode_fragments, mode_align, mode_entity, mode_mmcif, mode_pdbml]
+RADII_ATOMS = {  # residue name -> [(atom name, element)], real names from the Protein Data Bank
+    "ALA": [("N", "N"), ("CA", "C"), ("C", "C"), ("O", "O"), ("CB", "C"), ("OXT", "O"), ("H", "H")],
+    "ARG": [("CB", "C"), ("CG", "C"), ("CD", "C"), ("NE", "N"), ("CZ", "C"), ("NH1", "N"), ("NH2", "N")],
+    "ASN": [("CG", "C"), ("OD1", "O"), ("ND2", "N")], "ASP": [("CG", "C"), ("OD1", "O"), ("OD2", "O")],
+    "CYS": [("CB", "C"), ("SG", "S")], "GLN": [("CG", "C"), ("CD", "C"), ("OE1", "O"), ("NE2", "N")],
+    "GLU": [("CG", "C"), ("CD", "C"), ("OE1", "O"), ("OE2", "O")], "GLY": [("N", "N"), ("CA", "C"), ("C", "C"), ("O", "O")],
+    "HIS": [("CG", "C"), ("ND1", "N"), ("CD2", "C"), ("CE1", "C"), ("NE2", "N")], "ILE": [("CB", "C"), ("CG1", "C"), ("CG2", "C"), ("CD1", "C")],
+    "LEU": [("CB", "C"), ("CG", "C"), ("CD1", "C"), ("CD2", "C")], "LYS": [("CG", "C"), ("CD", "C"), ("CE", "C"), ("NZ", "N")],
+    "MET": [("CG", "C"), ("SD", "S"), ("CE", "C")], "PHE": [("CG", "C"), ("CD1", "C"), ("CE2", "C"), ("CZ", "C")],
+    "PRO": [("CB", "C"), ("CG", "C"), ("CD", "C")], "SER": [("CB", "C"), ("OG", "O")], "THR": [("CB", "C"), ("OG1", "O"), ("CG2", "C")],
+    "TRP": [("CG", "C"), ("CD1", "C"), ("CD2", "C"), ("NE1", "N"), ("CE2", "C"), ("CE3", "C"), ("CZ2", "C"), ("CZ3", "C"), ("CH2", "C")],
+    "TYR": [("CG", "C"), ("CD1", "C"), ("CE2", "C"), ("CZ", "C"), ("OH", "O")], "VAL": [("CB", "C"), ("CG1", "C"), ("CG2", "C")],
+    "A": [("P", "P"), ("OP1", "O"), ("O5'", "O"), ("C5'", "C"), ("N9", "N"), ("C8", "C"), ("N6", "N")], "DT": [("P", "P"), ("O4", "O"), ("C7", "C"), ("N3", "N")],
+}
+RADII_OTHER = [  # (hetero flag, residue name, atom name, element): cofactors, ions, old names and unknown atoms
+    ("W", "HOH", "O", "O"), ("H_CA", "CA", "CA", "CA"), ("H_CD", "CD", "CD", "CD"), ("H_ZN", "ZN", "ZN", "ZN"), ("H_CU", "CU", "CU", "CU"), ("H_MN", "MN", "MN", "MN"),
+    ("H_FE", "FE", "FE", "FE"), ("H_MG", "MG", "MG", "MG"), ("H_CO", "CO", "CO", "CO"), ("H_MSE", "MSE", "SE", "SE"), ("H_YB", "YB", "YB", "YB"),
+    ("H_HEM", "HEM", "FE", "FE"), ("H_HEM", "HEM", "NA", "N"), ("H_HEM", "HEM", "CHA", "C"), ("H_HEM", "HEM", "C1A", "C"), ("H_HEM", "HEM", "CMA", "C"), ("H_HEM", "HEM", "O1", "O"),
+    ("H_HEM", "HEM", "OH2", "O"), ("H_FS4", "FS4", "FE1", "FE"), ("H_FS4", "FS4", "S1", "S"), ("H_FS3", "FS3", "OXO", "O"), ("H_FEO", "FEO", "FE1", "FE"),
+    ("H_AZI", "AZI", "N1", "N"), ("H_MPD", "MPD", "C1", "C"), ("H_MPD", "MPD", "C2", "C"), ("H_MPD", "MPD", "C3", "C"), ("H_MPD", "MPD", "C4", "C"), ("H_MPD", "MPD", "O7", "O"),
+    ("H_SO4", "SO4", "S", "S"), ("H_SO4", "SO4", "O1", "O"), ("H_PO4", "PO4", "O2", "O"), ("H_PC", "PC ", "O1", "O"), ("H_PC", "PC ", "P1", "P"), ("H_PC", "PC ", "C1", "C"),
+    ("H_PC", "PC ", "C3", "C"), ("H_PC", "PC ", "N1", "N"), ("H_BIG", "BIG", "BAL", "X"), ("H_DOT", "DOT", "DOT", "X"), ("H_FMN", "FMN", "N1", "N"), ("H_FMN", "FMN", "C2", "C"),
+    ("H_FMN", "FMN", "O2", "O"), ("H_FMN", "FMN", "N3", "N"), ("H_FMN", "FMN", "C6", "C"), ("H_FMN", "FMN", "C7M", "C"), ("H_FMN", "FMN", "C1'", "C"), ("H_FMN", "FMN", "O2'", "O"),
+    ("H_FMN", "FMN", "O5'", "O"), ("H_FMN", "FMN", "OP1", "O"), ("H_MYR", "MYR", "OT1", "O"), ("H_MYR", "MYR", "C01", "C"), ("H_MYR", "MYR", "C14", "C"), ("H_ALK", "ALK", "C16", "C"),
+    ("H_ALK", "ALK", "C05", "C"), ("H_FAD", "FAD", "O1A", "O"), ("H_NAD", "NAD", "N7N", "N"), ("H_FAD", "FAD", "C2A", "C"), ("H_NAD", "NAD", "PA", "P"), ("H_ACE", "ACE", "CH3", "C"),
+    (" ", "ACE", "CA", "C"), (" ", "ACE", "CH3", "C"), (" ", "CUH", "SG", "S"), (" ", "CYX", "SG", "S"), (" ", "CYS", "LP1", "X"), (" ", "ASX", "OD1", "O"), (" ", "ASX", "ND2", "N"),
+    (" ", "ASX", "AD1", "X"), (" ", "ASN", "AD1", "X"), (" ", "ASP", "ED1", "X"), (" ", "GLX", "CD", "C"), (" ", "GLX", "AE1", "X"), (" ", "GLU", "EE1", "X"), (" ", "ARG", "RE", "N"),
+    (" ", "ARG", "RH1", "N"), (" ", "HID", "ND1", "N"), (" ", "HIE", "ND1", "N"), (" ", "HIP", "NE2", "N"), (" ", "HISL", "NE2", "N"), (" ", "HIS", "AD1", "X"), (" ", "HIP", "CE1", "C"),
+    (" ", "ILE", "CD", "C"), (" ", "LYS", "KZ", "N"), (" ", "CSO", "SEG", "S"), (" ", "CSO", "OD", "O"), (" ", "UNK", "SEG", "S"), (" ", "UNK", "OT1", "O"), (" ", "UNK", "SX", "S"),
+    (" ", "UNK", "AX", "X"), (" ", "UNK", "KX", "X"), (" ", "UNK", "PA", "P"), (" ", "UNK", "PX", "P"), (" ", "UNK", "RX", "N"), (" ", "UNK", "XX", "X"), (" ", "UNK", "D1", "D"),
+]
+ELEMENT_RADII = {"O": {1.40, 1.60}, "N": {1.54, 1.70, 1.80, 2.00}, "C": {1.74, 1.86, 2.00}, "S": {1.80, 1.85}, "P": {1.80}, "H": {1.20}}
+
+
+def mode_radii(p):
+    """The table of atom radii behind every molecular surface: each atom gets a radius of its own element."""
+    from Bio import BiopythonWarning
+    from Bio.PDB.Atom import Atom
+    from Bio.PDB.Residue import Residue
+
+    table = {r[2] for r in depth_module._atomic_radii.values()}, {r[1] for r in depth_module._atomic_radii.values()}
+    why = "The molecular surface, and every residue depth, is computed from these radii."
+    for _ in range(p.int(1, 6)):
+        if p.bool():
+            resname = p.pick(sorted(RADII_ATOMS))
+            name, element = p.pick(RADII_ATOMS[resname])
+            het, standard = " ", True
+        else:
+            het, resname, name, element = p.pick(RADII_OTHER)
+            standard = False
+        residue = Residue((het, 1, " "), resname, " ")
+        atom = Atom(name, np.zeros(3, dtype="f"), 0.0, 1.0, " ", f" {name:<3}", 1, element=element)
+        residue.add(atom)
+        harness.feature("radius", resname.strip(), name)
+        harness.code("from Bio.PDB.ResidueDepth import _get_atom_radius", "from Bio.PDB.Atom import Atom", "from Bio.PDB.Residue import Residue",
+                     f"residue = Residue(({het!r}, 1, ' '), {resname!r}, ' ')", f"atom = Atom({name!r}, np.zeros(3), 0.0, 1.0, ' ', {name!r}, 1, element={element!r})", "residue.add(atom)",
+                     "print(_get_atom_radius(atom, 'united'), _get_atom_radius(atom, 'explicit'))")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            with harness.rejects(strict=True) as r:
+                united = depth_module._get_atom_radius(atom, rtype="united")
+                explicit = depth_module._get_atom_radius(atom, rtype="explicit")
+        if not r.ok:
+            return
+        unknown = any(issubclass(w.category, BiopythonWarning) for w in caught)
+        if unknown:
+            check(united == explicit == 0.01 and not standard, "An atom of a standard residue is not in the radius table", "radii: standard atoms known", "a radius", (resname, name), MID, why)
+            continue
+        check(united in table[0] and explicit in table[1], "An atom gets a radius that is not in the radius table for the asked type", "radii: from the table", None, (united, explicit), MID, why)
+        check(united >= explicit, "The radius of an atom that stands for its hydrogens too is smaller than the radius without them", "radii: united not smaller", explicit, united, MID, why)
+        if standard and element in ELEMENT_RADII:
+            check(round(united, 2) in ELEMENT_RADII[element], "An atom of a standard residue gets the radius of another element", "radii: element", sorted(ELEMENT_RADII[element]),
+                  (resname, name, element, united), MID, why)
+    with harness.rejects(ValueError) as refusal:
+        depth_module._get_atom_radius(atom, rtype="other")
+    check(not refusal.ok, "The radius table accepts a radius type that does not exist", "radii: type refused", "ValueError", "a radius", LOW)
+
+
+MODES = [mode_bcif, mode_mmtf, mode_depth, mode_dssp, mode_naccess, mode_psea, mode_fragments, mode_align, mode_entity, mode_mmcif, mode_pdbml, mode_radii]
 
 
 def test_one_input(data: bytes) -> None:
