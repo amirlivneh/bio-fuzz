@@ -29,6 +29,7 @@ The published weights are not downloaded: the properties hold for any weights. T
 tokenizers read their small vocabulary files from the public model repository.
 """
 
+import contextlib
 import io
 from pathlib import Path
 
@@ -595,8 +596,94 @@ def annotations(p, model):
                   check="annotation decode sequence", expected=sequence, got=back.sequence, why=WHY)
 
 
+def residue_sites(p, model):
+    """Residue annotations (InterPro sites) become one token per position with the labels of that position."""
+    t = tokenizers().residue_annotations
+    known = sorted(t._description2label)
+    length = p.int(1, 10)
+    sequence = "".join(p.pick(esmgen.AMINO_ACIDS) for _ in range(length))
+    want = [set() for _ in range(length)]
+    sample = {"interpro_site_descriptions": [], "interpro_site_starts": [], "interpro_site_ends": [], "interpro_site_residues": []}
+    mismatch = False
+    for _ in range(p.int(0, 4)):
+        start = p.int(1, length)
+        end = p.int(start, length)
+        description = known[p.int(0, len(known) - 1)] if p.int(0, 4) else "a site that no table lists"
+        residues = sequence[start - 1:end]
+        flaw = p.pick(["", "", "", "", "range", "text", "count", "residue"])
+        harness.feature("site", flaw, description in t._description2label)
+        first, last = start, end
+        if flaw == "range":
+            first, last = p.pick([(0, end), (start, length + 1), (end + 1, start)])
+        elif flaw == "text":
+            first = p.pick(["", "x", None])
+        elif flaw == "count":
+            residues = residues + "A"
+        elif flaw == "residue":
+            other = "W" if residues[0] != "W" else "Y"
+            residues = other + residues[1:]
+            mismatch = True
+        if not flaw:
+            label = t._description2label[description] if description in t._description2label else None
+            token_id = t.vocab_to_index["<unk>"] if label is None else len(t.special_tokens) + 1 + t._labels.index(label)
+            for i in range(start - 1, end):
+                want[i].add(token_id)
+        sample["interpro_site_descriptions"].append(description)
+        sample["interpro_site_starts"].append(str(first) if p.bool() and first is not None else first)
+        sample["interpro_site_ends"].append(last)
+        sample["interpro_site_residues"].append(residues)
+    whole = p.pick(["", "", "", "none", "missing field", "ragged"])
+    if whole == "none":
+        sample = None
+    elif whole == "missing field":
+        sample[p.pick(sorted(sample))] = None
+    elif whole == "ragged":
+        sample["interpro_site_ends"] = sample["interpro_site_ends"] + [1]
+    strict = p.bool()
+    harness.note("sites", sample)
+    harness.code("from esm.tokenization.residue_tokenizer import ResidueAnnotationsTokenizer",
+                 "tokenizer = ResidueAnnotationsTokenizer()",
+                 f"tokens = tokenizer.tokenize({sample!r}, {sequence!r}, fail_on_mismatch={strict})",
+                 "print(tokens)", "print(tokenizer.encode(tokens))")
+    why = ("A site annotation tells ESM3 which residues are, for example, an active site. A label on another "
+           "residue, or a label that is lost, prompts the model with another protein function.")
+    out = io.StringIO()
+    with harness.rejects(ValueError) as r, contextlib.redirect_stdout(out):
+        tokens = t.tokenize(sample, sequence, fail_on_mismatch=strict)
+    # a site whose residues differ from the sequence drops the whole sample, but only when the tokenizer reaches it
+    if whole:
+        harness.check(r.ok and tokens == ["<pad>"] * length, "a sample without complete site fields is not read as not annotated",
+                      check="sites: incomplete sample", expected=["<pad>"] * length, got=tokens if r.ok else repr(r.error), why=why)
+        return
+    if mismatch:
+        harness.check((not r.ok) if strict else tokens == ["<pad>"] * length,
+                      "a site whose residues differ from the sequence is not refused", check="sites: residue mismatch",
+                      expected="ValueError" if strict else ["<pad>"] * length, got=tokens if r.ok else repr(r.error),
+                      why="The residues of a site are the check that the annotation belongs to this sequence.")
+        return
+    harness.check(r.ok, "tokenize refuses sites that match the sequence", check="sites: accepted", expected="tokens", got=repr(r.error), why=why)
+    if not r.ok:
+        return
+    got = [set() if token == "<none>" else {int(x) for x in token[4:-1].split(",")} if token.startswith("<ra:") else token for token in tokens]
+    harness.check(got == want, "a residue gets other site labels than the sites that cover it", check="sites: labels per residue",
+                  expected=[sorted(x) for x in want], got=[sorted(x) if isinstance(x, set) else x for x in got], why=why)
+    encoded = t.encode(tokens)
+    pad = t.vocab_to_index["<pad>"]
+    none = t.vocab_to_index["<none>"]
+    rows = [set(row) - {pad} for row in encoded.tolist()]
+    harness.check(tuple(encoded.shape) == (length + 2, t.max_annotations) and rows[0] == set() and rows[-1] == set()
+                  and rows[1:-1] == [x or {none} for x in want],
+                  "the encoded site tokens are not the labels of each residue between two padding rows", check="sites: encoded rows",
+                  expected=[sorted(x or {none}) for x in want], got=[sorted(x) for x in rows], why=why)
+    if any(t.vocab_to_index["<unk>"] in x for x in want):
+        return  # a site without a label is stored as the special token <unk>
+    harness.check(t.get_special_tokens_mask(encoded).tolist() == [True] + [False] * length + [True],
+                  "the special token mask of the site tokens marks a residue or misses a padding row", check="sites: special mask",
+                  expected=[True] + [False] * length + [True], got=t.get_special_tokens_mask(encoded).tolist(), why=why)
+
+
 FUNCTIONS = [batching, rigid, round_trip, generation, sampling, logits, structure_decoding, conversions,
-             annotations]
+             annotations, residue_sites]
 
 
 def test_one_input(data: bytes) -> None:
