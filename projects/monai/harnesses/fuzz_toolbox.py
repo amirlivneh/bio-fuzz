@@ -20,6 +20,10 @@ The last byte of the input picks the mode:
    ``version_geq`` and ``pytorch_after`` against the ``packaging`` library; ``optional_import`` of a
    missing module, a missing name and a version that is too old; ``instantiate`` in each mode;
    ``look_up_option`` with a near miss.
+6. ``perceptual``: ``PerceptualLoss`` with networks that need no download (a ResNet-50 with random
+   weights, and small stand-ins for the networks that MONAI loads from a model hub): the loss of an image
+   with itself is zero, the loss is symmetric and not negative, the inputs are not changed, and the
+   documented refusals hold.
 """
 
 import os
@@ -40,6 +44,7 @@ with harness.instrumented_imports("monai"):
     import torch
 
     from monai.data import MetaTensor, WSIReader
+    from monai.losses import PerceptualLoss
     from monai.transforms import (
         Flip,
         Flipd,
@@ -77,7 +82,7 @@ with harness.instrumented_imports("monai"):
 
 warnings.filterwarnings("ignore")
 torch.set_num_threads(1)
-MODES = ["mpp", "docs", "distance", "geometry", "versions"]
+MODES = ["mpp", "docs", "distance", "geometry", "versions", "perceptual"]
 TMP = tempfile.mkdtemp(prefix="biofuzz-toolbox-")
 
 
@@ -505,7 +510,83 @@ def mode_versions(p):
         check("bilinear" in str(r.error), "look_up_option does not suggest the closest option for a typing error", "versions: look_up_option suggestion", "bilinear", str(r.error)[:160])
 
 
-RUN = {"mpp": mode_mpp, "docs": mode_docs, "distance": mode_distance, "geometry": mode_geometry, "versions": mode_versions}
+LOSSES = {}
+
+
+def hub_stand_in(repo, model, **kwargs):
+    """What ``torch.hub.load`` returns for MONAI's perceptual models, without a download: a small network with fixed weights."""
+    torch.manual_seed(7)
+    if model.startswith("medicalnet"):
+        return torch.nn.Sequential(torch.nn.Conv3d(1, 4, 3, padding=1), torch.nn.ReLU(), torch.nn.Conv3d(4, 6, 3, padding=1))
+    return torch.nn.Sequential(torch.nn.Conv2d(3, 4, 3, padding=1), torch.nn.ReLU(), torch.nn.Conv2d(4, 6, 3, padding=1))
+
+
+def perceptual_loss(**kw):
+    key = tuple(sorted(kw.items()))
+    if key not in LOSSES:
+        original = torch.hub.load
+        torch.hub.load = hub_stand_in
+        try:
+            LOSSES[key] = PerceptualLoss(pretrained=False, **kw)
+        finally:
+            torch.hub.load = original
+    return LOSSES[key]
+
+
+def mode_perceptual(p):
+    why = "A perceptual loss trains image generators. A loss that is not zero for equal images, or that changes its inputs, corrupts the training."
+    case = p.pick(["resnet50", "resnet50 3D slices", "radimagenet", "radimagenet 3D slices", "medicalnet", "medicalnet per channel", "refusals"])
+    harness.feature("perceptual", case)
+    if case == "refusals":
+        kw = p.pick([dict(spatial_dims=1), dict(spatial_dims=2, network_type="medicalnet_resnet10_23datasets"),
+                     dict(spatial_dims=3, network_type="medicalnet_resnet10_23datasets", is_fake_3d=True), dict(spatial_dims=2, network_type="resnet50", channel_wise=True),
+                     dict(spatial_dims=2, network_type="resnet18"), "shape"])
+        harness.note("refusal", str(kw))
+        with harness.rejects(ValueError, NotImplementedError) as r:
+            if kw == "shape":
+                perceptual_loss(spatial_dims=2, network_type="radimagenet_resnet50")(torch.zeros(1, 3, 8, 8), torch.zeros(1, 3, 8, 9))
+            else:
+                PerceptualLoss(pretrained=False, **kw)
+        check(not r.ok, "PerceptualLoss accepts a setting that its documentation rules out", "perceptual: refusals", "an error", "a loss", why)
+        return
+    volume = "3D" in case or "medicalnet" in case
+    channels = p.pick([1, 3]) if "medicalnet" not in case else p.int(1, 3)
+    size = [p.pick([8, 12, 16]) for _ in range(3 if volume else 2)]
+    batch = p.int(1, 2)
+    kw = dict(spatial_dims=3 if volume else 2, network_type={"res": "resnet50", "rad": "radimagenet_resnet50", "med": "medicalnet_resnet10_23datasets"}[case[:3]])
+    if "slices" in case:
+        kw.update(is_fake_3d=True, fake_3d_ratio=p.pick([1.0, 1.0, 0.5]))
+    if "medicalnet" in case:
+        kw.update(is_fake_3d=False, channel_wise="per channel" in case)
+    rng = torch.Generator().manual_seed(p.int(0, 255))
+    first = torch.rand(batch, channels, *size, generator=rng)
+    second = torch.rand(batch, channels, *size, generator=rng)
+    harness.note("perceptual", dict(case=case, shape=list(first.shape), **{k: str(v) for k, v in kw.items()}))
+    loss = perceptual_loss(**kw)
+    kept_first, kept_second = first.clone(), second.clone()
+    whole = kw.get("fake_3d_ratio", 1.0) == 1.0
+    with harness.rejects(strict=True) as r, torch.no_grad():
+        same = loss(first.clone(), first.clone())
+        torch.manual_seed(3)
+        forward = loss(first, second)
+        torch.manual_seed(3)
+        backward = loss(kept_second.clone(), kept_first.clone())
+    if not r.ok:
+        return
+    want_shape = [channels] if kw.get("channel_wise") and channels > 1 else []
+    if not (kw.get("channel_wise") and channels == 1):  # one channel: the value per channel is a plain number
+        check(list(forward.shape) == want_shape, "PerceptualLoss returns another shape than a number, or a number per channel", "perceptual: shape", want_shape, list(forward.shape), why)
+    check(bool(torch.all(torch.isfinite(forward))) and float(forward.min()) >= -1e-7, "PerceptualLoss is negative or not finite", "perceptual: not negative", ">= 0",
+          forward.reshape(-1).tolist()[:4], why)
+    check(float(same.abs().max()) < 1e-6, "PerceptualLoss of an image with itself is not zero", "perceptual: zero for equal images", 0.0, same.reshape(-1).tolist()[:4], why)
+    if whole:
+        check(bool(torch.allclose(forward, backward, rtol=1e-4, atol=1e-7)), "PerceptualLoss changes when input and target are swapped", "perceptual: symmetric",
+              forward.reshape(-1).tolist()[:4], backward.reshape(-1).tolist()[:4], why)
+    check(bool(torch.equal(first, kept_first)) and bool(torch.equal(second, kept_second)), "PerceptualLoss changes the images that it compares", "perceptual: inputs stay unchanged",
+          "unchanged tensors", "changed tensors", "A loss that changes its inputs corrupts every other loss and metric that reads the same batch.")
+
+
+RUN = {"mpp": mode_mpp, "docs": mode_docs, "distance": mode_distance, "geometry": mode_geometry, "versions": mode_versions, "perceptual": mode_perceptual}
 
 
 def test_one_input(data: bytes) -> None:
