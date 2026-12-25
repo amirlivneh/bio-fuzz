@@ -24,6 +24,8 @@ builder, with drawn coordinates and confidences), and checks one property:
 7. ``MmcifWrapper`` reads the written mmCIF and finds the same chains and sequences.
 8. A damaged mmCIF text is either refused or read into a complex that can be written
    and read again with the same atoms.
+9. ``from_atomarray`` rebuilds the complex from the atoms of its own file, and ``dockq`` of a
+   protein complex against itself gives a score between 0 and 1.
 """
 
 import io
@@ -440,7 +442,61 @@ def damaged(p):
                   check="accepted file round trip", expected=list(read.sequence), got=list(back.sequence), why=WHY)
 
 
-FUNCTIONS = [building, mmcif, storage, scores, indexing, proteins, wrapper, damaged]
+def atom_arrays(p):
+    """A complex read back from the atoms of its own file, and the docking score against itself."""
+    import logging
+
+    import biotite.structure.io.pdbx as pdbx
+
+    protein_only = p.bool()
+    drawn = complex_(p, protein_only)
+    if drawn is None:
+        return
+    mc = drawn[0]
+    harness.code("import biotite.structure.io.pdbx as pdbx",
+                 "atoms = pdbx.get_structure(pdbx.CIFFile.read(io.StringIO(mc.to_mmcif())), model=1, extra_fields=['b_factor'], use_author_fields=False)",
+                 "back = MolecularComplex.from_atomarray(atoms)")
+    with harness.rejects(strict=True) as r:
+        text = mc.to_mmcif()
+    if not r.ok:
+        return
+    atoms = pdbx.get_structure(pdbx.CIFFile.read(io.StringIO(text)), model=1, extra_fields=["b_factor"], use_author_fields=False)
+    with harness.rejects(strict=True) as r:
+        back = MolecularComplex.from_atomarray(atoms, id="back")
+    if not r.ok:
+        return
+    harness.check(list(back.sequence) == list(mc.sequence), "from_atomarray groups the atoms of a file into other residues than the complex has", check="atom array residues",
+                  expected=list(mc.sequence), got=list(back.sequence), why=WHY)
+    harness.check(len(back.atom_positions) == len(mc.atom_positions) and np.allclose(back.atom_positions, mc.atom_positions, atol=2e-3),
+                  "from_atomarray loses atoms or moves them", check="atom array positions", expected=len(mc.atom_positions), got=len(back.atom_positions), why=WHY)
+    if list(back.sequence) == list(mc.sequence):
+        harness.check(chain_runs(back.chain_id) == chain_runs(mc.chain_id), "from_atomarray splits the residues into other chains", check="atom array chains",
+                      expected=chain_runs(mc.chain_id), got=chain_runs(back.chain_id), why=WHY)
+        harness.check(np.array_equal(back.token_to_atoms, mc.token_to_atoms), "from_atomarray gives residues other atom ranges", check="atom array atom ranges",
+                      expected=mc.token_to_atoms.tolist()[:8], got=back.token_to_atoms.tolist()[:8], why=WHY)
+        harness.check(np.allclose(back.plddt, mc.plddt, atol=2e-3), "The confidence of a residue changes when the complex is rebuilt from its atoms", check="atom array confidence",
+                      expected=np.round(mc.plddt, 3).tolist()[:8], got=np.round(back.plddt, 3).tolist()[:8], why=WHY)
+    if list(back.atom_elements) and len(back.atom_elements) == len(mc.atom_elements):
+        harness.check([str(e).upper() for e in back.atom_elements] == [str(e).upper() for e in mc.atom_elements], "from_atomarray changes the element of an atom", check="atom array elements",
+                      expected=list(mc.atom_elements)[:8], got=list(back.atom_elements)[:8], why=WHY)
+    if not protein_only:
+        return
+    chains_ = len(chain_runs(mc.chain_id))
+    harness.code("print(mc.dockq(mc))")
+    logging.disable(logging.WARNING)  # DockQ reports near-equal chains on the root logger
+    try:
+        with harness.rejects(RuntimeError, ValueError) as r:
+            result = mc.dockq(mc)
+    finally:
+        logging.disable(logging.NOTSET)
+    if chains_ < 2 or not r.ok:
+        return
+    total = result["total_dockq"] if isinstance(result, dict) else result.total_dockq
+    harness.check(np.isfinite(total) and 0.0 <= total <= 1.0 + 1e-6, "The docking score of a complex against itself is outside 0 to 1", check="molecular docking score range", expected="0 to 1",
+                  got=total, why=WHY)
+
+
+FUNCTIONS = [building, mmcif, storage, scores, indexing, proteins, wrapper, damaged, atom_arrays]
 
 
 def test_one_input(data: bytes) -> None:
