@@ -20,6 +20,8 @@ The last byte of the input picks the mode:
    ``AddExtremePointsChanneld``, ``SaveClassificationd`` read back from its CSV file, and ``MarchingCubes``.
 6. ``normalize``: ``NormalizeIntensity`` (also as dictionary transform and inside ``Compose``) vs its definition, and its
    inverse: the image comes back, also with ``nonzero`` and ``channel_wise``; a foreign record is refused.
+7. ``batch``: ``BatchInverseTransform`` gives back every original image of a batch (also after padded collation),
+   ``Decollated`` and the ``DecollateBatch`` handler split a batch into one entry for each item with the chosen keys.
 """
 
 import csv
@@ -87,7 +89,7 @@ warnings.filterwarnings("ignore")
 logging.disable(logging.CRITICAL)
 torch.set_num_threads(1)
 
-MODES = ["invertd", "single", "heatmap", "points", "items", "normalize"]
+MODES = ["invertd", "single", "heatmap", "points", "items", "normalize", "batch"]
 WORK = tempfile.mkdtemp(prefix="fuzz_inverse_")
 WHY = ("Predictions are mapped back to the original image before they are saved or scored. "
        "A wrong inverse puts the segmentation at the wrong place with no error.")
@@ -717,7 +719,157 @@ def mode_normalize(p, seed, work):
         check(not refusal.ok, "NormalizeIntensity.inverse accepts an image whose last step was another transform", "normalize: foreign record", "RuntimeError", "accepted")
 
 
-RUN = {"invertd": mode_invertd, "single": mode_single, "heatmap": mode_heatmap, "points": mode_points, "items": mode_items, "normalize": mode_normalize}
+def mode_batch(p, seed, work):
+    """``BatchInverseTransform`` undoes a chain on a whole batch; ``Decollated`` and the ``DecollateBatch`` handler split a batch."""
+    from ignite.engine import Engine, Events
+
+    from monai.data import DataLoader, Dataset, decollate_batch, pad_list_data_collate
+    from monai.handlers import DecollateBatch
+    from monai.transforms import BatchInverseTransform, Compose, Decollated
+    from monai.engines.utils import IterationEvents
+
+    part = p.pick(["inverse", "decollated", "handler"])
+    harness.feature("batch part", part)
+    if part == "inverse":
+        dims = p.pick([2, 3])
+        count, batch_size = p.int(1, 4), p.int(1, 3)
+        ragged = p.bool()
+        base_shape = [p.int(1, 2)] + [p.int(2, 6) for _ in range(dims)]
+        items = []
+        for i in range(count):
+            shape = [base_shape[0]] + [p.int(2, 6) for _ in range(dims)] if ragged and i else base_shape
+            g = torch.Generator().manual_seed(seed + i)
+            items.append({"image": MetaTensor(torch.randperm(int(np.prod(shape)), generator=g).float().reshape(shape) + 1), "name": f"case{i}"})
+        steps = [lossless_step(p, dims, ["image"]) for _ in range(p.int(1, 3))]
+        invertible = p.int(0, 5) != 0
+        chain = Compose([t for _, t in steps]) if invertible else (lambda d: d)
+        collate = pad_list_data_collate if ragged or p.bool() else None
+        loader = DataLoader(Dataset(items, transform=chain), batch_size=batch_size, collate_fn=collate) if collate else DataLoader(Dataset(items, transform=chain), batch_size=batch_size)
+        harness.note("settings", dict(steps=[n for n, _ in steps] if invertible else "a plain function (not a chain)", images=[list(d["image"].shape) for d in items], batch_size=batch_size,
+                                      collate="pad_list_data_collate" if collate else "default"))
+        harness.code("inverter = BatchInverseTransform(chain, loader)\nrestored = inverter(next(iter(loader)))",
+                     imports=["from monai.transforms import BatchInverseTransform", "from monai.data import DataLoader, Dataset, pad_list_data_collate"])
+        try:
+            batch = next(iter(loader))
+        except RuntimeError:
+            return  # a chain that gives images of other sizes cannot be stacked without padding
+        inverter = BatchInverseTransform(chain, loader)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            restored = inverter(batch)
+        n = min(batch_size, count)
+        check(isinstance(restored, list) and len(restored) == n, "BatchInverseTransform does not return one item for each image of the batch", "batch: item count", n,
+              len(restored) if isinstance(restored, list) else type(restored).__name__)
+        if not invertible:
+            check(any("not invertible" in str(w.message) for w in caught), "BatchInverseTransform is silent about a transform that it cannot undo", "batch: plain function warning",
+                  "a warning", "no warning")
+            return
+        for i in range(n):
+            got = restored[i]["image"]
+            if collate and not close(got, items[i]["image"]):
+                harness.check(False, "BatchInverseTransform after padded collation cuts real voxels off an image and keeps padding", check="batch: restored image after padded collation",
+                              expected=dict(item=i, image=items[i]["image"].tolist()), got=got.tolist(), priority=harness.MID,
+                              why=WHY + " `PadListDataCollate.inverse` removes the padding with a centre crop. The padding is not centred when it has an odd width, so "
+                                        "the crop is off by one voxel.")
+            check(close(got, items[i]["image"]), "BatchInverseTransform does not give back the original image of a batch item after steps that only move voxels",
+                  "batch: restored image", dict(item=i, shape=list(items[i]["image"].shape)), dict(shape=list(got.shape)))
+            check(restored[i]["name"] == f"case{i}", "BatchInverseTransform mixes up the other entries of the batch items", "batch: other entries", f"case{i}", restored[i]["name"])
+            check(len(got.applied_operations) == 0, "an image restored by BatchInverseTransform still lists applied operations", "batch: operations left", 0, len(got.applied_operations))
+        return
+    size = p.int(1, 4)
+    g = torch.Generator().manual_seed(seed)
+    batch = {"image": torch.randn(size, 1, 3, 3, generator=g), "label": torch.arange(size), "name": [f"case{i}" for i in range(size)]}
+    if part == "decollated":
+        keys = p.pick([None, "image", ["image", "name"], ["label", "missing"], ["image", "label", "name"]])
+        allow, as_list = p.bool(), p.int(0, 5) == 0
+        detach = p.bool()
+        batch["image"].requires_grad_(p.bool())
+        harness.note("settings", dict(keys=keys, allow_missing_keys=allow, detach=detach, input="list" if as_list else "dict", batch=size))
+        harness.code(f"Decollated(keys={keys!r}, detach={detach}, allow_missing_keys={allow})(batch)", imports=["from monai.transforms import Decollated"])
+        splitter = Decollated(keys=keys, detach=detach, allow_missing_keys=allow)
+        key_list = [keys] if isinstance(keys, str) else keys
+        if as_list:
+            rows = [{"image": batch["image"][i], "label": batch["label"][i]} for i in range(size)]
+            if keys is not None:
+                with harness.rejects(TypeError):
+                    splitter(rows)
+                return
+            got = splitter([torch.stack([r["image"] for r in rows]), torch.stack([r["label"] for r in rows])])
+            check(len(got) == size and all(close(got[i][0].detach(), batch["image"][i].detach()) and int(got[i][1]) == i for i in range(size)),
+                  "Decollated without keys does not split a list of batched tensors into one list for each item", "batch: list input", size, len(got))
+            return
+        if keys is not None and "missing" in key_list and not allow:
+            with harness.rejects(KeyError):
+                splitter(batch)
+            return
+        got = splitter(batch)
+        want_keys = sorted(batch) if keys is None else sorted(k for k in key_list if k in batch)
+        check(len(got) == size and all(sorted(row) == want_keys for row in got), "Decollated does not give one dictionary with the chosen keys for each batch item",
+              "batch: decollated keys", dict(items=size, keys=want_keys), dict(items=len(got), keys=sorted(got[0]) if got else None))
+        for i, row in enumerate(got):
+            same = all((row[k] == batch[k][i]) if k == "name" else close(torch.as_tensor(row[k]).detach(), batch[k][i].detach()) for k in want_keys)
+            check(same, "Decollated gives a batch item the values of another item", "batch: decollated values", f"item {i}", "other values")
+            if "image" in row:
+                check(row["image"].requires_grad == (batch["image"].requires_grad and not detach), "Decollated does not follow `detach` for a tensor that tracks gradients",
+                      "batch: detach", batch["image"].requires_grad and not detach, row["image"].requires_grad)
+        return
+    event = p.pick(["MODEL_COMPLETED", "ITERATION_COMPLETED", "model_completed", "EPOCH_COMPLETED"])
+    do_batch, do_output = p.bool(), p.bool()
+    batch_keys = p.pick([None, "image", ["image", "name"]])
+    output_keys = p.pick([None, "pred"])
+    output_form = p.pick(["dict", "list", "tensor"])
+    harness.note("settings", dict(event=event, decollate_batch=do_batch, decollate_output=do_output, batch_keys=batch_keys, output_keys=output_keys, output=output_form, batch=size))
+    harness.code(f"DecollateBatch(event={event!r}, decollate_batch={do_batch}, batch_keys={batch_keys!r}, decollate_output={do_output}, output_keys={output_keys!r}).attach(engine)",
+                 imports=["from monai.handlers import DecollateBatch"])
+    if event == "EPOCH_COMPLETED":
+        with harness.rejects(ValueError):
+            DecollateBatch(event=event)
+        return
+    pred = batch["image"] * 2
+
+    def step(engine, data):
+        engine.state.output = {"pred": pred, "loss": torch.tensor(0.5)} if output_form == "dict" else [pred, batch["label"]] if output_form == "list" else pred
+        engine.fire_event(IterationEvents.MODEL_COMPLETED)
+        seen["at_model"] = isinstance(engine.state.batch, list)
+        return engine.state.output
+
+    seen = {}
+    engine = Engine(step)
+    engine.register_events(*IterationEvents)
+    if output_form == "list" and output_keys is not None and do_output:
+        handler = DecollateBatch(event=event, detach=True, decollate_batch=do_batch, batch_keys=batch_keys, decollate_output=do_output, output_keys=output_keys)
+        handler.attach(engine)
+        with harness.rejects(TypeError):
+            engine.run([batch], max_epochs=1)
+        return
+    handler = DecollateBatch(event=event, detach=True, decollate_batch=do_batch, batch_keys=batch_keys, decollate_output=do_output, output_keys=output_keys)
+    handler.attach(engine)
+    engine.add_event_handler(Events.ITERATION_COMPLETED, lambda e: seen.update(batch=e.state.batch, output=e.state.output))
+    engine.run([batch], max_epochs=1)
+    check(seen["at_model"] == (do_batch and event.upper() == "MODEL_COMPLETED"), "DecollateBatch does not split the batch at the event that it was given", "batch: handler event",
+          do_batch and event.upper() == "MODEL_COMPLETED", seen["at_model"])
+    if do_batch:
+        key_list = sorted(batch) if batch_keys is None else sorted([batch_keys] if isinstance(batch_keys, str) else batch_keys)
+        ok = isinstance(seen["batch"], list) and len(seen["batch"]) == size and all(sorted(row) == key_list and close(row["image"], batch["image"][i]) for i, row in enumerate(seen["batch"]))
+        check(ok, "DecollateBatch does not turn engine.state.batch into one dictionary with the chosen keys for each item", "batch: handler batch", dict(items=size, keys=key_list),
+              type(seen["batch"]).__name__)
+    else:
+        check(seen["batch"] is batch, "DecollateBatch changes the batch although decollate_batch is off", "batch: handler batch kept", "the same object", type(seen["batch"]).__name__)
+    out = seen["output"]
+    if not do_output or output_form == "tensor":
+        check(not isinstance(out, list) or output_form == "list", "DecollateBatch changes an output that it must leave alone", "batch: handler output kept", output_form, type(out).__name__)
+        return
+    if output_form == "dict":
+        want_keys = ["loss", "pred"] if output_keys is None else ["pred"]
+        ok = len(out) == size and all(sorted(row) == want_keys and close(row["pred"], pred[i]) and (output_keys is not None or float(row["loss"]) == 0.5) for i, row in enumerate(out))
+        check(ok, "DecollateBatch does not turn engine.state.output into one dictionary for each item (a single number is copied to every item)", "batch: handler output",
+              dict(items=size, keys=want_keys), dict(items=len(out), keys=sorted(out[0]) if out and isinstance(out[0], dict) else None))
+    else:
+        ok = len(out) == size and all(close(row[0], pred[i]) and int(row[1]) == i for i, row in enumerate(out))
+        check(ok, "DecollateBatch does not turn a list output into one list for each item", "batch: handler list output", size, len(out))
+
+
+RUN = {"batch": mode_batch, "invertd": mode_invertd, "single": mode_single, "heatmap": mode_heatmap, "points": mode_points, "items": mode_items, "normalize": mode_normalize}
 
 
 def test_one_input(data: bytes) -> None:
