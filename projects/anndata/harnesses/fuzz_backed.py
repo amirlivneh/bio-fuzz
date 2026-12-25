@@ -102,7 +102,24 @@ def sparse_ds(p):
             shape2 = (k, m) if fmt == "csr" else (n, k)
             d2 = adgen.values(p, shape2, dtype)
             m2 = (sp.csr_matrix if fmt == "csr" else sp.csc_matrix)(d2)
-            harness.code(f"m2 = sp.{fmt}_matrix({adgen._lit(d2)})", "ds.append(m2)")
+            source = p.pick(["memory", "memory", "dataset", "dataset", "other format", "dense"])
+            harness.feature("append", source, kind)
+            if source in ("other format", "dense"):
+                other = d2 if source == "dense" else (sp.csc_matrix if fmt == "csr" else sp.csr_matrix)(d2)
+                harness.code(f"m2 = {'np.array' if source == 'dense' else 'sp.' + ('csc' if fmt == 'csr' else 'csr') + '_matrix'}({adgen._lit(d2)})", "ds.append(m2)")
+                with harness.rejects(ValueError, NotImplementedError) as refusal:
+                    ds.append(other)
+                harness.check(not refusal.ok, "sparse_dataset.append accepts a dense array or a matrix of the other format", check="append refusal",
+                              expected="ValueError or NotImplementedError", got="appended")
+                harness.check(adgen.same_array(mat, ds.to_memory()), "A refused sparse_dataset.append changes the stored matrix", check="append refusal leaves the data",
+                              expected=dense.tolist(), got=adgen._dense(ds.to_memory()).tolist(), why="Data appended to a file on disk is silently corrupted.")
+                return
+            if source == "dataset":  # the new rows come from another matrix on disk
+                adio.write_elem(f, "m2", m2)
+                m2 = adio.sparse_dataset(f["m2"])
+                harness.code(f"write_elem(f, 'm2', sp.{fmt}_matrix({adgen._lit(d2)}))", "ds.append(sparse_dataset(f['m2']))")
+            else:
+                harness.code(f"m2 = sp.{fmt}_matrix({adgen._lit(d2)})", "ds.append(m2)")
             with harness.rejects(strict=True) as r:
                 ds.append(m2)
             if r.ok:
