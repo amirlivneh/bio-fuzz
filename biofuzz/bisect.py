@@ -186,6 +186,14 @@ class History:
                 path.write_text(json.dumps(shim.defaults_table(source, self.project.packages)))
         return str(path)
 
+    def upstream(self, dev: str) -> Path:
+        """Test data that some harnesses read: always the development branch's."""
+        path = self.root / "upstream"
+        if not path.exists():
+            path.mkdir()
+            self._export(dev, path, ["."])
+        return path
+
     def _export(self, commit: str, dest: Path, paths: list[str]) -> bool:
         cmd = 'git --git-dir "$1" archive "$2" -- "${@:4}" | tar -x -C "$3"'
         res = subprocess.run(["bash", "-o", "pipefail", "-c", cmd, "_", str(self.git_dir), commit, str(dest), *paths],
@@ -489,12 +497,12 @@ def edge(answer, commits: list[str]) -> tuple[int, int, int]:
         return low, lo, f
 
 
-def search(history, answer: Judge, dev: str) -> Result:
-    """The commit that introduced the failure, on the project's own history."""
+def search(history, answer: Judge, dev: str, base: str = "") -> Result:
+    """The commit that introduced the failure, on the project's own history (after ``base``, if given)."""
     first = answer(dev)
     if first.state != FAILS:
         return Result("no-failure", why=first.why, kind=first.state)
-    commits, merge, base = history.commits(dev), "", ""
+    commits, merge, base = [base, *history.commits(dev, base)] if base else history.commits(dev), "", ""
     if not commits:
         return Result("oldest", dev, why="the history has no commit that changes the package")
     if history.tree(commits[-1]) != history.tree(dev):
@@ -1077,10 +1085,7 @@ def run(project: Project, api, dev: str, root: Path, python: Path, seconds: floa
     """Search for every open issue that has no result yet, until the time is up. Newest issues first."""
     deadline = time.time() + seconds
     history = History(project, root / project.name, python, log=log)
-    upstream = history.root / "upstream"  # test data that some harnesses read: always the development branch's
-    if not upstream.exists():
-        upstream.mkdir()
-        history._export(dev, upstream, ["."])
+    upstream = history.upstream(dev)
     tags = readiness.release_tags(project.repo, 1)
     if not dry_run:
         issues.ensure_labels(api, project.name)

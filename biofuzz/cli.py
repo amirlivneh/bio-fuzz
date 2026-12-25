@@ -12,9 +12,10 @@ import platform
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
-from . import bisect, campaign, issues, links, readiness
+from . import bisect, campaign, fixed, issues, links, readiness
 from .project import all_projects, load_project
 
 
@@ -274,11 +275,15 @@ def cmd_readiness(a) -> int:
 
 
 def cmd_bisect(a) -> int:
-    """The upstream commit that introduced each open issue's bug, written into the issue."""
+    """The upstream commit that introduced each open issue's bug, and the one that fixed a closed one, written into the issues."""
     project = load_project(a.project)
     dev = a.upstream_commit or _resolve(project.repo, project.branch)
     print(f"{project.name}: development branch {dev[:10]}", flush=True)
-    done = bisect.run(project, _api(a), dev, Path(a.work), Path(sys.executable), seconds=a.seconds, jobs=a.jobs,
+    started = time.time()
+    fixes = fixed.run(project, _api(a), dev, Path(a.work), Path(sys.executable), seconds=a.seconds, only=a.issue, shard=a.shard,
+                      dry_run=a.dry_run)
+    print(f"{project.name}: {len(fixes)} closed issues searched: {dict(collections.Counter(f.cause for f in fixes.values()))}")
+    done = bisect.run(project, _api(a), dev, Path(a.work), Path(sys.executable), seconds=a.seconds - (time.time() - started), jobs=a.jobs,
                       only=a.issue, shard=a.shard, again=a.again, dry_run=a.dry_run)
     counts = collections.Counter(r.status for r in done.values())
     print(f"{project.name}: {len(done)} issues searched: {dict(counts)}")

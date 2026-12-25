@@ -1,4 +1,5 @@
-# Find the upstream commit that introduced each open issue's bug, and write it into the issue.
+# Find the upstream commit that introduced each open issue's bug, and write it into the issue. For an issue
+# that bio-fuzz closed because its input stopped failing, find the commit that fixed it (biofuzz/fixed.py).
 #
 # Older upstream commits replay the issue's saved input with the same Python and dependencies, until one
 # commit fails and the one before it passes (biofuzz/bisect.py, docs/how-it-works.md). An issue that has
@@ -25,7 +26,7 @@ on:
         description: Only this project (empty = all)
         default: ""
       issues:
-        description: Search these issue numbers again (separated by spaces; empty = all without an answer)
+        description: Search these open or closed issue numbers again (separated by spaces; empty = all without an answer)
         default: ""
 
 permissions:
@@ -60,6 +61,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 150
     permissions:
+      actions: read  # when the run that last saw a fixed bug took place
       contents: read
       issues: write
     strategy:
@@ -68,7 +70,7 @@ jobs:
         include: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v7
-        with: {ref: main}  # a run that waited must not write answers of an old method
+        with: {ref: main, fetch-depth: 0}  # a run that waited must not write answers of an old method
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python || '3.12' }}

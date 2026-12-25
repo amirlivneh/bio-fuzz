@@ -59,6 +59,8 @@ _ORDER = ["low", "mid", "high"]
 BEHAVIOR_CHANGE = "behavior change: "  # how the signature of such a finding starts
 CLOSE_AFTER_PASSES = 3  # passing runs in a row before an issue is closed as fixed
 _PASSES_RE = re.compile(r"<!-- biofuzz-passes: (\d+) -->")
+FIND_FIX = "<!-- biofuzz-find-fix -->"  # closed as fixed; biofuzz.fixed replaces it by what fixed it
+_FIXED_RE = re.compile(r"<!-- biofuzz-fixed:start -->.*?<!-- biofuzz-fixed:end -->", re.DOTALL)
 MARKER = "biofuzz-signature"
 FORMAT_VERSION = 2
 _MARKER_RE = re.compile(r"<!-- " + MARKER + r": (.+?) -->")
@@ -488,10 +490,10 @@ def file_issues(report: dict, api: Api, run_url: str = "", dry_run: bool = False
     return done
 
 
-def open_issue_inputs(api: Api, project: str, target: str | None = None) -> list[tuple[dict, bytes]]:
-    """Open issues of a project (optionally one target) with their saved fuzzer input."""
+def open_issue_inputs(api: Api, project: str, target: str | None = None, state: str = "open") -> list[tuple[dict, bytes]]:
+    """Open (or closed) issues of a project, optionally of one target, with their saved fuzzer input."""
     out = []
-    for issue in _list_issues(api, state="open"):
+    for issue in _list_issues(api, state=state):
         b = issue.get("body") or ""
         m, inp = _MARKER_RE.search(b), _INPUT_RE.search(b)
         if not m or not inp:
@@ -541,9 +543,11 @@ def mark_reproduction(api: Api, issue: dict, reproduces: bool, where: str, dry_r
         if not dry_run:
             api("POST", f"issues/{num}/comments", {"body": f"The saved input has not failed for {passes} fuzzing runs in a "
                                                    f"row, most recently at {where}, so bio-fuzz is closing this as fixed. "
-                                                   "It is reopened automatically if fuzzing hits the bug again."})
-            api("PATCH", f"issues/{num}", {"state": "closed", "state_reason": "completed"})
-        issue["state"] = "closed"
+                                                   "The description will name the commit that fixed it, once bio-fuzz has "
+                                                   "searched for it. The issue is reopened automatically if fuzzing hits the "
+                                                   "bug again."})
+            api("PATCH", f"issues/{num}", {"state": "closed", "state_reason": "completed", "body": FIND_FIX + "\n" + old})
+        issue["state"], issue["body"] = "closed", FIND_FIX + "\n" + old
         return "closed as fixed"
     set_passes(passes)
     if STALE_LABEL not in labels:
@@ -619,6 +623,24 @@ def bisect_block(lines: list[str], fingerprint: str) -> str:
     """The *Introduced by* section. ``fingerprint`` says which input and method it is about, see :mod:`biofuzz.bisect`."""
     return "\n".join([f"<!-- biofuzz-bisect:start {fingerprint} -->", "### Introduced by", "", *lines, "",
                       "<!-- biofuzz-bisect:end -->"])
+
+
+def update_fixed(api: Api, issue: dict, lines: list[str], dry_run: bool = False, log=print) -> None:
+    """Write the *Fixed by* section into a closed issue. One that was reopened meanwhile is left alone."""
+    num = issue["number"]
+    now = issue if dry_run else api("GET", f"issues/{num}", None) or issue
+    if now["state"] != "closed":
+        return
+    block = "\n".join(["<!-- biofuzz-fixed:start -->", "### Fixed by", "", *lines, "", "<!-- biofuzz-fixed:end -->"])
+    old = (now.get("body") or "").replace(FIND_FIX + "\n", "").replace(FIND_FIX, "")
+    new = _FIXED_RE.sub(lambda _: block, old, count=1) if _FIXED_RE.search(old) else old.replace(
+        "\n### What goes wrong", "\n" + block + "\n\n### What goes wrong", 1)
+    if new == old:  # another layout
+        new = block + "\n\n" + old if not _FIXED_RE.search(old) else old
+    log(f"#{num}: \"Fixed by\" written")
+    if not dry_run:
+        api("PATCH", f"issues/{num}", {"body": new})
+    issue["body"] = new
 
 
 def bisect_fingerprint(issue: dict) -> str:

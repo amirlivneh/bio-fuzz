@@ -9,7 +9,7 @@
 #   6. save the grown corpus under a new cache key and prune older ones;
 # then, per project, replay every open issue on the latest releases and compare the latest release
 # with the development branch on the corpora (readiness), find the upstream commit that introduced each
-# new issue's bug (bisect), and finally append the run to the
+# new issue's bug and the one that fixed each closed issue's (bisect), and finally append the run to the
 # dashboard and publish it with GitHub Pages (dashboard.yml).
 #
 # Fuzzing is back to back: the last job of each run starts the next run. The 6-hour schedule is only
@@ -264,6 +264,7 @@ jobs:
     with:
       projects: ${{ needs.plan.outputs.projects }}
     permissions:
+      actions: read
       contents: read
       issues: write
 

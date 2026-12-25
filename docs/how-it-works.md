@@ -182,6 +182,21 @@ pip install uv
 biofuzz bisect projects/monai --repo OWNER/NAME --issue 82 --dry-run
 ```
 
+### Which commit fixed the bug?
+
+bio-fuzz closes an issue when its saved input has stopped failing for several runs. The `bisect` job then
+searches from the commit of the last failure for the first upstream commit on which the input does not fail.
+The issue's **Fixed by** section names it. Not every bug is fixed by a commit of the project, so the section
+can also say that:
+
+* a new release of a dependency fixed it: the project fails with the dependencies of the last failure and
+  passes with today's;
+* a check of bio-fuzz changed: the same project commit fails with the bio-fuzz version of the last failure and
+  passes with today's;
+* no commit is named: the input does not fail every time on the commit of the last failure either.
+
+`biofuzz bisect --issue` accepts the number of a closed issue too.
+
 New issues start as `triage: needs-triage`; move them by hand to `triage: confirmed`,
 `upstream-candidate`, `reported-upstream` or `fixed-upstream`. Other labels: `default-settings`,
 `validation-error`.
