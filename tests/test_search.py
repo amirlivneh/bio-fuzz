@@ -105,6 +105,7 @@ def test_verdict_follows_the_first_failure_and_the_earlier_runs():
     assert _verdict({"saved": 1, "new": 4, "first_new": 3}, {}) == "unclear"
     assert _verdict({}, {}) == "unclear"
     assert _verdict({"new": 1, "first_new": 12}) == "unclear"  # earlier runs are not known
+    assert _verdict({"new": 1, "first_new": 12}, {}, STATS | {"corpus_files_before": 9}) == "unclear"  # a run left inputs
     # Quick in this run, but the same test had run for millions of inputs before.
     assert _verdict({"new": 1, "first_new": 12}, past, **crash) == "many"
     assert _verdict({"new": 1, "first_new": 12}, past, commit="c2", **crash) == "unclear"  # or the bug is new

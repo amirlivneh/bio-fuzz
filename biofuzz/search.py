@@ -256,7 +256,7 @@ def _before(finding: dict, stats: dict, earlier: dict | None) -> int | None:
     if earlier is None:
         return None
     if not earlier.get("runs"):
-        return 0
+        return None if stats.get("corpus_files_before") else 0
     name = _check_name(finding, stats)
     if name is not None and earlier.get("check_runs"):
         return earlier["checks"].get(name, 0)
@@ -322,8 +322,8 @@ def section(finding: dict, stats: dict, earlier: dict | None, commit: str = "") 
                                                     "without inputs from earlier runs"))
     if earlier is None:
         lines.append("- Earlier runs of this test: not recorded")
-    elif not earlier.get("runs"):
-        lines.append("- Earlier runs of this test: none")
+    elif not earlier.get("runs"):  # a stopped run can save its inputs without reaching the dashboard
+        lines.append("- Earlier runs of this test: " + ("not recorded" if stats.get("corpus_files_before") else "none"))
     else:
         lines.append(f"- Earlier runs of this test: {earlier['runs']:,} since {earlier['since'][:10]}, with about "
                      f"{_about(earlier['inputs'])} inputs")
