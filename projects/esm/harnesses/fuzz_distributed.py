@@ -288,13 +288,17 @@ def complex_input(p):
     return StructurePredictionInput(sequences=items), lines
 
 
-def prepared(p, any_depth: bool = False):
+def prepared(p, any_depth: bool = False, alignment_blocks: int = 0):
     """A release model with random weights, the features of a complex and the fold settings."""
     kwargs = foldgen.settings(p)
     kwargs["type"] = "release"  # the wrappers support the release model only
     if not any_depth:
         # A trunk without layers cannot be wrapped (checked in `settings`).
         kwargs["parcae_num_coda_layers"] = max(1, kwargs["parcae_num_coda_layers"])
+    if alignment_blocks:
+        # Only a block before the last one holds the pair-weighted averaging and the transition.
+        kwargs["msa_encoder"].update(enabled=True, num_hidden_layers=alignment_blocks)
+        harness.note("alignment encoder blocks", alignment_blocks)
     model = foldgen.build(p, kwargs)
     prediction, lines = complex_input(p)
     seed = p.int(0, 9)
@@ -342,9 +346,9 @@ def same_fold(base, other, summary: str, check: str, tol: float = 2e-3):
                       got=None if got is None else np.round(got.float().flatten()[:12].tolist(), 4).tolist(), why=WHY)
 
 
-def wrapped_fold(p, wrap, text: str, check: str):
+def wrapped_fold(p, wrap, text: str, check: str, alignment_blocks: int = 0):
     """The plain fold against the fold of a copy that ``wrap`` made distributed."""
-    ready = prepared(p)
+    ready = prepared(p, alignment_blocks=alignment_blocks)
     if ready is None:
         return
     model, tensors, options = ready
@@ -378,7 +382,7 @@ def msa(p):
     comm = harness.setting("comm", p.pick(["gather", "ring"]), "gather")
     wrapped_fold(p, lambda m: wrap_model_with_cp_msa_encoder(m, manager(), comm=comm, bf16=False),
                  f"wrap_model_with_cp_msa_encoder(distributed, manager, comm={comm!r}, bf16=False)",
-                 "distributed alignment encoder matches")
+                 "distributed alignment encoder matches", alignment_blocks=2)
 
 
 def full(p):
