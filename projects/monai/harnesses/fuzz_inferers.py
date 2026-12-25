@@ -16,6 +16,9 @@ a setting MONAI refuses with an error of its own is skipped.
    twice from the same noise and seed gives the same sample.
 5. Scheduler noise: ``add_noise`` with zero noise at any timestep is a scaled copy of the image
    and ``step`` keeps the sample's shape and stays finite.
+6. Scheduler formulas with a perfect model (the model output is computed from the known image and
+   noise): DDPM, DDIM and rectified-flow steps land on the path of the diffusion process and predict
+   the image; ``reversed_step``, ``get_velocity``, ``add_noise`` and ``sample_timesteps``.
 """
 
 import warnings
@@ -33,7 +36,7 @@ with harness.instrumented_imports("monai"):
 warnings.filterwarnings("ignore")
 torch.set_num_threads(1)
 
-MODES = ["patch", "slice", "adapt", "simple", "diffusion", "latent", "controlnet", "scheduler", "saliency"]
+MODES = ["patch", "slice", "adapt", "simple", "diffusion", "latent", "controlnet", "scheduler", "saliency", "exact"]
 PAD = ["constant", "reflect", "replicate", "circular"]
 
 
@@ -233,9 +236,147 @@ def mode_scheduler(p):
         finite(f"The {kind} scheduler's step", prev)
 
 
+def mode_exact(p):
+    """Scheduler formulas with a perfect model: the model output is computed from the known image and noise."""
+    why = ("A sampler walks from noise to an image in many steps. A step that lands beside the path of the diffusion process adds an error at every step, "
+           "and the sample is no longer what the model learned.")
+    kind = p.pick(["ddim", "ddpm", "rflow", "velocity"])
+    harness.feature("exact scheduler", kind)
+    x0, eps = image(p, 2, [3, 3]), image(p, 2, [3, 3]) / 2
+    if kind == "rflow":
+        total = p.pick([1000, 100])
+        discrete, transform = p.bool(), p.bool()
+        steps = p.int(1, 30)
+        sch = S.RFlowScheduler(num_train_timesteps=total, use_discrete_timesteps=discrete, use_timestep_transform=transform, base_img_size_numel=8, spatial_dim=2,
+                               sample_method=p.pick(["uniform", "logit-normal"]))
+        harness.note("settings", dict(num_train_timesteps=total, use_discrete_timesteps=discrete, use_timestep_transform=transform, num_inference_steps=steps))
+        harness.code(f"scheduler = RFlowScheduler(num_train_timesteps={total}, use_discrete_timesteps={discrete}, use_timestep_transform={transform}, base_img_size_numel=8, spatial_dim=2)",
+                     f"scheduler.set_timesteps({steps}, input_img_size_numel=9)", "# every step gets the exact velocity (image - noise) and the next timestep, as DiffusionInferer.sample does",
+                     imports=["from monai.networks.schedulers import RFlowScheduler"])
+        torch.manual_seed(p.int(0, 50))
+        drawn = sch.sample_timesteps(torch.zeros(6, 2, 3, 3))
+        check_ = harness.check
+        check_(drawn.shape == (6,) and bool(((drawn >= 0) & (drawn <= total)).all()) and (drawn.dtype == torch.long) == (discrete and not transform),
+               "RFlowScheduler.sample_timesteps draws timesteps outside the training range, or of another kind than asked", check="exact: rflow drawn timesteps",
+               expected=f"6 values in [0, {total}]", got=drawn.tolist(), why=why)
+        t = torch.tensor([p.int(0, total), p.int(0, total)])
+        pair = torch.cat([x0, x0 * 2]), torch.cat([eps, -eps])
+        noisy = sch.add_noise(pair[0], pair[1], t)
+        want = torch.stack([(1 - t[i] / total) * pair[0][i] + (t[i] / total) * pair[1][i] for i in range(2)])
+        check_(torch.allclose(noisy, want, atol=1e-4), "RFlowScheduler.add_noise is not the straight line between the image and the noise", check="exact: rflow add_noise",
+               expected=want, got=noisy, why=why)
+        sch.set_timesteps(steps, input_img_size_numel=9)
+        ts = sch.timesteps
+        after = torch.cat((ts[1:], torch.zeros(1, dtype=ts.dtype)))
+        x = (1 - ts[0] / total) * x0 + (ts[0] / total) * eps
+        for now, then in zip(ts, after):
+            x, guess = sch.step(x0 - eps, now, x, then)
+            if discrete:  # with continuous timesteps the sample drifts off the path (the finding below), and the prediction with it
+                check_(torch.allclose(guess, x0, atol=1e-3), "RFlowScheduler.step with the exact velocity does not predict the image", check="exact: rflow prediction",
+                       expected=x0, got=guess, why=why)
+        scale = float((x0 - eps).abs().max()) + 1e-6
+        off = float((x - x0).abs().max()) / scale
+        harness.check(off < 2e-3, "RFlowScheduler steps with the exact velocity do not end on the image: with continuous timesteps every step is too long",
+                      check="exact: rflow path end", expected="the image (relative error under 0.002)", got=f"relative error {off:.4f} after {steps} steps", priority=harness.LOW,
+                      why=why + " `step` cuts `next_timestep` to a whole number, so a step from 966.5 to 933.5 has the length of a step to 933.")
+        return
+    total = p.pick([50, 20, 1000])
+    schedule = p.pick(["linear_beta", "scaled_linear_beta", "sigmoid_beta"])
+    prediction = p.pick(["epsilon", "sample", "v_prediction"])
+    if kind == "velocity":
+        sch = p.pick([S.DDPMScheduler, S.DDIMScheduler, S.PNDMScheduler])(num_train_timesteps=total, schedule=schedule)
+        t = torch.tensor([p.int(0, total - 1), p.int(0, total - 1)])
+        a = sch.alphas_cumprod[t].view(2, 1, 1, 1)
+        pair = torch.cat([x0, eps]), torch.cat([eps, x0])
+        harness.note("settings", dict(scheduler=type(sch).__name__, num_train_timesteps=total, schedule=schedule, timesteps=t.tolist()))
+        harness.code(f"scheduler = {type(sch).__name__}(num_train_timesteps={total}, schedule={schedule!r})", f"scheduler.get_velocity(image, noise, torch.tensor({t.tolist()}))",
+                     imports=[f"from monai.networks.schedulers import {type(sch).__name__}"])
+        noisy, velocity = sch.add_noise(pair[0], pair[1], t), sch.get_velocity(pair[0], pair[1], t)
+        harness.check(torch.allclose(noisy, a.sqrt() * pair[0] + (1 - a).sqrt() * pair[1], atol=1e-4), "add_noise differs from sqrt(a) image + sqrt(1 - a) noise for a batch of timesteps",
+                      check="exact: add_noise", expected=a.sqrt() * pair[0] + (1 - a).sqrt() * pair[1], got=noisy, why=why)
+        harness.check(torch.allclose(velocity, a.sqrt() * pair[1] - (1 - a).sqrt() * pair[0], atol=1e-4), "get_velocity differs from sqrt(a) noise - sqrt(1 - a) image",
+                      check="exact: velocity", expected=a.sqrt() * pair[1] - (1 - a).sqrt() * pair[0], got=velocity, why=why)
+        # the image and the noise come back from the noisy sample and the velocity
+        back = a.sqrt() * noisy - (1 - a).sqrt() * velocity
+        harness.check(torch.allclose(back, pair[0], atol=1e-3), "the noisy sample and the velocity of the same timestep do not give the image back", check="exact: velocity inverse",
+                      expected=pair[0], got=back, why=why)
+        return
+
+    def output(a):
+        return eps if prediction == "epsilon" else x0 if prediction == "sample" else a.sqrt() * eps - (1 - a).sqrt() * x0
+
+    def at(a):
+        return a.sqrt() * x0 + (1 - a).sqrt() * eps
+
+    def near(got, want, a, name, text):
+        tol = 2e-4 * (1 + float(1 / a.sqrt())) * (1 + float(want.abs().max()))
+        harness.check(torch.allclose(got, want, atol=tol), text, check=name, expected=want, got=got, why=why)
+
+    if kind == "ddim":
+        steps = p.pick([total, total // 2, 5, 10])
+        to_one = p.bool()
+        sch = S.DDIMScheduler(num_train_timesteps=total, schedule=schedule, prediction_type=prediction, clip_sample=False, set_alpha_to_one=to_one)
+        sch.set_timesteps(steps)
+        jump = total // steps
+        t = int(sch.timesteps[steps - 1 - p.int(0, steps - 1)])
+        eta = p.pick([0.0, 0.0, 1.0, 0.5])
+        seed = p.int(0, 50)
+        harness.note("settings", dict(num_train_timesteps=total, schedule=schedule, prediction_type=prediction, set_alpha_to_one=to_one, num_inference_steps=steps, timestep=t, eta=eta))
+        harness.code(f"scheduler = DDIMScheduler(num_train_timesteps={total}, schedule={schedule!r}, prediction_type={prediction!r}, clip_sample=False, set_alpha_to_one={to_one})",
+                     f"scheduler.set_timesteps({steps})", f"scheduler.step(model_output, {t}, noisy, eta={eta})  # model_output is exact for the known image and noise",
+                     imports=["from monai.networks.schedulers import DDIMScheduler"])
+        a = sch.alphas_cumprod[t]
+        a_prev = sch.alphas_cumprod[t - jump] if t - jump >= 0 else sch.final_alpha_cumprod
+        check_one = bool(to_one) == bool(float(sch.final_alpha_cumprod) == 1.0)
+        harness.check(check_one, "DDIMScheduler does not follow set_alpha_to_one for the last step", check="exact: ddim final alpha", expected=to_one, got=float(sch.final_alpha_cumprod), why=why)
+        prev, guess = sch.step(output(a), t, at(a), eta=eta, generator=torch.Generator().manual_seed(seed))
+        near(guess, x0, a, "exact: ddim prediction", "DDIMScheduler.step with an exact model output does not predict the image")
+        sigma = eta * ((1 - a_prev) / (1 - a) * (1 - a / a_prev)).sqrt()
+        want = a_prev.sqrt() * x0 + (1 - a_prev - sigma**2).clamp(min=0).sqrt() * eps
+        if eta > 0:
+            want = want + sigma * torch.randn(x0.shape, generator=torch.Generator().manual_seed(seed))
+        near(prev, want, a, "exact: ddim step", "DDIMScheduler.step with an exact model output does not land on the diffusion path of the previous timestep")
+        if t + jump < total:
+            a_next = sch.alphas_cumprod[t + jump]
+            later, guess = sch.reversed_step(output(a), t, at(a))
+            near(guess, x0, a, "exact: ddim reversed prediction", "DDIMScheduler.reversed_step with an exact model output does not predict the image")
+            near(later, at(a_next), a, "exact: ddim reversed step", "DDIMScheduler.reversed_step with an exact model output does not land on the diffusion path of the next timestep")
+            back, _ = sch.step(output(a_next), t + jump, later)
+            near(back, at(a), min(a, a_next), "exact: ddim there and back", "A DDIM step after a reversed step does not return to the sample")
+        return
+    variance = p.pick(["fixed_small", "fixed_large", "learned", "learned_range"])
+    sch = S.DDPMScheduler(num_train_timesteps=total, schedule=schedule, prediction_type=prediction, variance_type=variance, clip_sample=False)
+    t = p.pick([p.int(1, total - 1), 0, p.int(1, total - 1), total - 1])
+    seed = p.int(0, 50)
+    edge = p.pick([1.0, -1.0])
+    a = sch.alphas_cumprod[t]
+    a_prev = sch.alphas_cumprod[t - 1] if t > 0 else torch.tensor(1.0)
+    beta = sch.betas[t]
+    small = ((1 - a_prev) / (1 - a) * beta)
+    model_output = output(a)
+    if variance in ("learned", "learned_range"):
+        second = torch.full_like(x0, 0.25) if variance == "learned" else torch.full_like(x0, edge)
+        model_output = torch.cat([model_output, second], dim=1)
+    harness.note("settings", dict(num_train_timesteps=total, schedule=schedule, prediction_type=prediction, variance_type=variance, timestep=t,
+                                  predicted_variance=None if variance.startswith("fixed") else (0.25 if variance == "learned" else edge)))
+    harness.code(f"scheduler = DDPMScheduler(num_train_timesteps={total}, schedule={schedule!r}, prediction_type={prediction!r}, variance_type={variance!r}, clip_sample=False)",
+                 f"scheduler.step(model_output, {t}, noisy, generator=torch.Generator().manual_seed({seed}))  # model_output is exact for the known image and noise",
+                 imports=["from monai.networks.schedulers import DDPMScheduler"])
+    prev, guess = sch.step(model_output, t, at(a), generator=torch.Generator().manual_seed(seed))
+    near(guess, x0, a, "exact: ddpm prediction", "DDPMScheduler.step with an exact model output does not predict the image")
+    mean = (a_prev.sqrt() * beta / (1 - a)) * x0 + (sch.alphas[t].sqrt() * (1 - a_prev) / (1 - a)) * at(a)
+    near(sch._get_mean(t, x0, at(a)), mean, a, "exact: ddpm mean", "DDPMScheduler._get_mean differs from the mean of the posterior q(x[t-1] | x[t], x[0])")
+    if t == 0:
+        near(prev, x0, a, "exact: ddpm last step", "The last DDPM step with an exact model output does not return the image without noise")
+        return
+    var = {"fixed_small": small.clamp(min=1e-20), "fixed_large": beta, "learned": torch.tensor(0.25), "learned_range": beta if edge > 0 else small}[variance]
+    want = mean + var.sqrt() * torch.randn(model_output[:, :2].shape, generator=torch.Generator().manual_seed(seed))
+    near(prev, want, a, "exact: ddpm step", "DDPMScheduler.step does not return the posterior mean plus noise of the chosen variance")
+
+
 RUN = {"patch": mode_patch, "slice": mode_slice, "adapt": mode_adapt, "simple": mode_simple, "saliency": mode_saliency,
        "diffusion": mode_diffusion, "latent": lambda p: mode_diffusion(p, "latent"), "controlnet": lambda p: mode_diffusion(p, "controlnet"),
-       "scheduler": mode_scheduler}
+       "scheduler": mode_scheduler, "exact": mode_exact}
 
 
 def test_one_input(data: bytes) -> None:
