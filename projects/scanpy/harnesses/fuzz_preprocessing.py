@@ -20,7 +20,7 @@ preset (``scanpy-v1`` or ``scanpy-v2-preview``), and one function with fuzzed se
 Every function is also run on the other storage (dense vs sparse) of the same matrix, and with
 ``copy=True`` vs in place: the answers must agree.
 
-The last function runs one of twelve steps on a NumPy matrix and on a JAX matrix (the array library
+The last function runs one of seventeen steps on a NumPy matrix and on a JAX matrix (the array library
 of Scanpy's array API support): the step must run on both and give the same values.
 """
 
@@ -353,6 +353,15 @@ def other_library(p, adata, X):
         "normalize_pearson_residuals": ("sc.experimental.pp.normalize_pearson_residuals(adata)", lambda a: sc.experimental.pp.normalize_pearson_residuals(a), lambda a: a.X),
         "neighbors": (f"sc.pp.neighbors(adata, n_neighbors={min(3, n)}, use_rep='X')", lambda a: sc.pp.neighbors(a, n_neighbors=min(3, n), use_rep="X"),
                       lambda a: scgen.dense(a.obsp["distances"])),
+        "rank_genes_groups, t-test": ("sc.tl.rank_genes_groups(adata, 'half', method='t-test')", lambda a: sc.tl.rank_genes_groups(a, "half", method="t-test"),
+                                      lambda a: np.sort(np.asarray(a.uns["rank_genes_groups"]["scores"]["a"], dtype=float))),
+        "rank_genes_groups, wilcoxon": ("sc.tl.rank_genes_groups(adata, 'half', method='wilcoxon')", lambda a: sc.tl.rank_genes_groups(a, "half", method="wilcoxon"),
+                                        lambda a: np.sort(np.asarray(a.uns["rank_genes_groups"]["scores"]["a"], dtype=float))),
+        "morans_i": (f"sc.pp.neighbors(adata, n_neighbors={min(3, n)}, use_rep='X'); sc.metrics.morans_i(adata)",
+                     lambda a: sc.pp.neighbors(a, n_neighbors=min(3, n), use_rep="X"), lambda a: sc.metrics.morans_i(a)),
+        "gearys_c": (f"sc.pp.neighbors(adata, n_neighbors={min(3, n)}, use_rep='X'); sc.metrics.gearys_c(adata)",
+                     lambda a: sc.pp.neighbors(a, n_neighbors=min(3, n), use_rep="X"), lambda a: sc.metrics.gearys_c(a)),
+        "combat": ("sc.pp.combat(adata, 'half')", lambda a: sc.pp.combat(a, "half"), lambda a: a.X),
     }
     name = p.pick(list(steps))
     harness.feature("other library", name)
@@ -361,6 +370,7 @@ def other_library(p, adata, X):
 
     def run(matrix):
         a = ad.AnnData(matrix, obs=adata.obs.copy(), var=adata.var.copy())
+        a.obs["half"] = pd.Categorical(["a", "b"] * (n // 2) + ["a"] * (n % 2))  # the groups of the last five steps
         out = call(a)
         a = out if isinstance(out, ad.AnnData) else a
         return np.asarray(scgen.dense(a.X) if read is None and not hasattr(a.X, "__jax_array__") and sp.issparse(a.X) else a.X if read is None else read(a)).astype(float)
