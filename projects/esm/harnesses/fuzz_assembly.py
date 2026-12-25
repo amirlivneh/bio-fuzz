@@ -18,12 +18,18 @@ checks one group:
 7. ``rmsd``, ``lddt_ca``, ``gdt_ts`` and ``dockq`` between a complex and a moved copy are perfect
    when the chains are compared in the given order.
 8. A chain with break tokens splits into the complex that the breaks describe.
+9. ``dockq`` reads the report of a stand-in DockQ program: the total, the chain mapping, each
+   interface and the order of the aligned chains are the ones that the report holds.
 """
 
 import contextlib
 import dataclasses
 import io
+import os
+import shutil
 import subprocess
+import sys
+import tempfile
 
 import numpy as np
 from biotite.structure import BadStructureError  # coordinates that a PDB file cannot hold
@@ -35,6 +41,7 @@ with harness.instrumented_imports("esm"):
     import esm.sdk.api  # noqa: F401 - first, to avoid the import cycle with esm.utils.decoding
     from esm.utils.structure.protein_chain import ProteinChain
     from esm.utils.structure.protein_complex import ProteinComplex, protein_chain_to_protein_complex
+    from DockQ.DockQ import dockq_formula
 
 import esmgen  # noqa: E402
 import fuzz_complex  # noqa: E402 - the chain builder
@@ -323,6 +330,93 @@ def scores(p, parts, pc, lines):
                       check=f"complex {which}, given chain order", expected=1.0, got=value, why=WHY)
 
 
+_STAND_IN = tempfile.mkdtemp(prefix="biofuzz-dockq-")
+with open(os.path.join(_STAND_IN, "DockQ"), "w") as _f:
+    _f.write(f"""#!{sys.executable} -S
+import os, sys
+sys.stdout.write(open(os.environ["BIOFUZZ_DOCKQ_REPORT"]).read())
+""")
+os.chmod(os.path.join(_STAND_IN, "DockQ"), 0o755)
+
+
+def report(p, parts, pc, lines):
+    """``dockq`` reads the report of the DockQ program: total, chain mapping, each interface, and the chains in native order."""
+    why = "DockQ ranks predicted complexes. A value read from the wrong line or the wrong chain pair ranks the wrong model first."
+    first = dataclasses.replace(parts[0], chain_id="A")
+    twin = dataclasses.replace(parts[0], chain_id="B", atom37_positions=parts[0].atom37_positions + np.float32(p.pick([3.0, 10.0, 25.0])))
+    others = [dataclasses.replace(c, chain_id="CD"[i]) for i, c in enumerate(parts[1:3])]
+    with harness.rejects(strict=True) as r:
+        native = ProteinComplex.from_chains([first, twin, *others])
+    if not r.ok:
+        return
+    ids = [c.chain_id for c in native.chain_iter()]
+    swap = p.bool()
+    model_of = {"A": "B", "B": "A"} if swap else {"A": "A", "B": "B"}  # native chain to model chain
+    model_of.update({i: i for i in ids[2:]})
+    total = round(p.float(0.0, 1.0), 3)
+    pairs = [(a, b) for k, a in enumerate(ids) for b in ids[k + 1:] if p.bool()] or [("A", "B")]
+    values = {}
+    text = ["****************************************************************", "*                       DockQ                                  *",
+            "****************************************************************", "Model  : self.pdb", "Native : native.pdb"]
+    form = p.pick(["current", "current", "current", "no mapping", "no model line"])
+    order = "".join(model_of[i] for i in ids) + ":" + "".join(ids)
+    if form == "no mapping":
+        text.append(f"Total DockQ over {len(pairs)} native interfaces: {total:.3f}")
+    else:
+        text.append(f"Total DockQ over {len(pairs)} native interfaces: {total:.3f} with {order} model:native mapping")
+    for a, b in pairs:
+        numbers = {"DockQ": round(p.float(0.0, 1.0), 3), "iRMSD": round(p.float(0.0, 20.0), 3), "LRMSD": round(p.float(0.0, 60.0), 3),
+                   "fnat": round(p.float(0.0, 1.0), 3), "fnonnat": round(p.float(0.0, 1.0), 3), "F1": round(p.float(0.0, 1.0), 3), "clashes": float(p.int(0, 5))}
+        values[(model_of[a], model_of[b])] = ((a, b), numbers)
+        text.append(f"Native chains: {a}, {b}")
+        text.append(f"\tModel chains: {model_of[a]}, {model_of[b]}")
+        text.extend(f"\t{key}: {value:.3f}" if key != "clashes" else f"\t{key}: {int(value)}" for key, value in numbers.items())
+    if form == "no model line":
+        text = [line for line in text if not line.startswith("Model")]
+    folder = tempfile.mkdtemp(prefix="biofuzz-dockq-report-")
+    path = os.path.join(folder, "report.txt")
+    with open(path, "w") as handle:
+        handle.write("\n".join(text) + "\n")
+    harness.note("report of the stand-in DockQ program", "\n".join(text))
+    harness.code(*lines, "# complex: chain A, a shifted copy of it as chain B, then the other chains; a stand-in DockQ program prints the report in the notes",
+                 "print(complex.dockq(complex))", imports=IMPORTS)
+    old = os.environ.get("PATH", "")
+    os.environ["PATH"] = _STAND_IN + os.pathsep + old
+    os.environ["BIOFUZZ_DOCKQ_REPORT"] = path
+    try:
+        with harness.rejects(RuntimeError, StopIteration, BadStructureError, *(() if form == "current" else (KeyError,))) as r:
+            result = native.dockq(native)
+    finally:
+        os.environ["PATH"] = old
+        shutil.rmtree(folder, ignore_errors=True)
+    if form == "no mapping":
+        harness.check(not r.ok, "dockq accepts a total line without the chain mapping", check="dockq report: other version", expected="RuntimeError",
+                      got="a result", why=why, priority=harness.LOW)
+        return
+    if not r.ok:
+        return
+    harness.feature("score ran", "dockq report")
+    harness.check(result.total_dockq == total and result.native_interfaces == len(pairs), "dockq reads another total or interface count than the report holds",
+                  check="dockq report: total", expected=(total, len(pairs)), got=(result.total_dockq, result.native_interfaces), why=why)
+    want = {model_of[i]: i for i in ids}
+    harness.check(result.chain_mapping == want, "dockq reads another chain mapping than the report holds", check="dockq report: mapping",
+                  expected=want, got=result.chain_mapping, why=why)
+    got = {pair: (score.native_chains, {"DockQ": score.DockQ, "iRMSD": score.interface_rms, "LRMSD": score.ligand_rms, "fnat": score.fnat,
+                                        "fnonnat": score.fnonnat, "F1": score.F1, "clashes": score.clashes}) for pair, score in result.interfaces.items()}
+    harness.check(got == values, "dockq reads other interface values than the report holds", check="dockq report: interfaces",
+                  expected=values, got=got, why=why)
+    for pair, score in result.interfaces.items():
+        f1 = dockq_formula(score.F1, score.interface_rms, score.ligand_rms)
+        harness.check(esmgen.close(score.DockQ_F1, f1, rtol=1e-9, atol=1e-12), "DockQ_F1 is not the DockQ formula with F1 in place of fnat",
+                      check="dockq report: DockQ_F1", expected=f1, got=score.DockQ_F1, why=why)
+    aligned = [c.chain_id for c in result.aligned.chain_iter()]
+    harness.check(aligned == [model_of[i] for i in ids], "The aligned complex of dockq does not hold the model chains in the order of their native partners",
+                  check="dockq report: aligned order", expected=[model_of[i] for i in ids], got=aligned, why=why)
+    harness.check(np.isfinite(result.aligned_rmsd) and result.aligned_rmsd < 1e-2 * (1 + float(np.abs(np.nan_to_num(native.atom37_positions, posinf=0.0)).max())) or swap,
+                  "The aligned complex of dockq is away from the native complex though both are the same", check="dockq report: aligned rmsd",
+                  expected=0.0, got=result.aligned_rmsd, why=why)
+
+
 def breaks(p, parts, pc, lines):
     harness.code(*lines, "joined = complex.as_chain(force_conversion=True)",
                  "split = protein_chain_to_protein_complex(joined)", imports=IMPORTS)
@@ -347,7 +441,7 @@ def breaks(p, parts, pc, lines):
                       expected="distinct ids", got=ids, why=WHY)
 
 
-FUNCTIONS = [builders, selection, shape, names, adjacency_row, cbeta, scores, breaks]
+FUNCTIONS = [builders, selection, shape, names, adjacency_row, cbeta, scores, breaks, report]
 
 
 def test_one_input(data: bytes) -> None:
