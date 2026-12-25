@@ -22,6 +22,10 @@ The last byte of the input picks the mode:
 
 The ``pretrained`` mode builds SE networks, EfficientNet and MedicalNet ResNets with ``pretrained=True``. A stand-in
 serves a weight file in the published key layout (no download), and every weight of the file must reach the network.
+
+The ``embeddings`` mode checks the sine-cosine and Fourier position tables against their formulas, that ``PatchEmbeddingBlock``
+adds its table to the patches, and ``get_rel_pos`` and ``add_decomposed_rel_pos`` against the definition of decomposed
+relative positions in 2-D and 3-D.
 """
 
 import contextlib
@@ -742,6 +746,149 @@ def mode_pretrained(p):
 
 MODES.append("pretrained")
 RUN["pretrained"] = mode_pretrained
+
+
+def mode_embeddings(p):
+    """Position embeddings: the sine-cosine and Fourier tables, the patch embedding block that adds them, and decomposed relative positions in attention."""
+    from monai.networks.blocks.attention_utils import add_decomposed_rel_pos, get_rel_pos
+    from monai.networks.blocks.patchembedding import PatchEmbeddingBlock
+    from monai.networks.blocks.pos_embed_utils import build_fourier_position_embedding, build_sincos_position_embedding
+    from monai.networks.blocks.selfattention import SABlock
+
+    why = "A transformer knows where a patch lies only through these tables. A wrong table gives every patch the position of another patch, and no error shows it."
+    part = p.pick(["sincos", "fourier", "block", "relative"])
+    harness.feature("embedding part", part)
+    dims = p.pick([2, 3])
+    grid = [p.int(1, 4) for _ in range(dims)]
+    if part == "sincos":
+        embed = p.pick([4, 8, 12, 24, 6, 10])
+        temperature = p.pick([10000.0, 100.0, 2.0])
+        harness.note("settings", dict(grid_size=grid, embed_dim=embed, spatial_dims=dims, temperature=temperature))
+        harness.code(f"build_sincos_position_embedding({grid}, {embed}, {dims}, {temperature})", imports=["from monai.networks.blocks.pos_embed_utils import build_sincos_position_embedding"])
+        with harness.rejects(AssertionError, strict=True) as r:
+            table = build_sincos_position_embedding(grid, embed, dims, temperature)
+        check(r.ok == (embed % (2 * dims) == 0), "build_sincos_position_embedding does not refuse exactly an embedding size that is no multiple of twice the dimensions",
+              "embeddings: sincos refusal", embed % (2 * dims) == 0, r.ok, why)
+        if not r.ok:
+            return
+        per = embed // (2 * dims)
+        omega = 1.0 / temperature ** (torch.arange(per, dtype=torch.float64) / per)
+        rows = []
+        for index in np.ndindex(*grid):
+            coords = [index[1], index[0]] + list(index[2:])  # the table lists the second axis first
+            rows.append(torch.cat([f(c * omega) for c in coords for f in (torch.sin, torch.cos)]))
+        want = torch.stack(rows)[None]
+        check(close(table, want) and not table.requires_grad, "build_sincos_position_embedding differs from sines and cosines of the grid coordinates, or can be trained",
+              "embeddings: sincos table", want[0, -1].tolist(), table[0, -1].tolist() if table.shape == want.shape else list(table.shape), why)
+        return
+    if part == "fourier":
+        embed = p.pick([4, 8, 6, 2, 5])
+        scales = p.pick([1.0, 0.5, [1.0, 2.0, 0.25][:dims], [1.0], 3.0])
+        seed = p.int(0, 50)
+        harness.note("settings", dict(grid_size=grid, embed_dim=embed, spatial_dims=dims, scales=scales, torch_seed=seed))
+        harness.code(f"torch.manual_seed({seed})", f"build_fourier_position_embedding({grid}, {embed}, {dims}, {scales})",
+                     imports=["from monai.networks.blocks.pos_embed_utils import build_fourier_position_embedding"])
+        refused = embed % 2 == 1 or (isinstance(scales, list) and len(scales) != dims)
+        torch.manual_seed(seed)
+        with harness.rejects(ValueError, strict=True) as r:
+            table = build_fourier_position_embedding(grid, embed, dims, scales)
+        check(r.ok != refused, "build_fourier_position_embedding does not refuse exactly an odd embedding size or a scale list of another length", "embeddings: fourier refusal",
+              not refused, r.ok, why)
+        if not r.ok:
+            return
+        torch.manual_seed(seed)
+        directions = torch.randn(embed // 2, dims) * torch.tensor(scales if isinstance(scales, list) else [scales] * dims)
+        positions = torch.tensor([[i / (g - 1) if g > 1 else 0.0 for i, g in zip(index, grid)] for index in np.ndindex(*grid)], dtype=torch.float32)
+        angle = (2 * torch.pi * positions) @ directions.T
+        want = torch.cat([torch.sin(angle), torch.cos(angle)], dim=-1)[None]
+        check(close(table, want, tol=1e-3) and not table.requires_grad, "build_fourier_position_embedding differs from sines and cosines of scaled random directions, or can be trained",
+              "embeddings: fourier table", want[0, -1].tolist(), table[0, -1].tolist() if table.shape == want.shape else list(table.shape), why)
+        return
+    if part == "block":
+        patch = p.pick([1, 2])
+        img = [g * patch for g in grid]
+        kind = p.pick(["sincos", "fourier", "learnable"])
+        heads = 2
+        hidden = 2 * dims * heads * p.pick([1, 2])
+        channels = p.int(1, 2)
+        proj = p.pick(["conv", "perceptron"])
+        kwargs = {"temperature": p.pick([10000.0, 50.0])} if kind == "sincos" and p.bool() else {"scales": p.pick([0.5, [1.0] * dims])} if kind == "fourier" and p.bool() else {}
+        harness.note("settings", dict(img_size=img, patch_size=patch, hidden_size=hidden, pos_embed_type=kind, proj_type=proj, pos_embed_kwargs=kwargs))
+        harness.code(f"PatchEmbeddingBlock({channels}, {img}, {patch}, {hidden}, {heads}, proj_type={proj!r}, pos_embed_type={kind!r}, spatial_dims={dims}, pos_embed_kwargs={kwargs})",
+                     imports=["from monai.networks.blocks.patchembedding import PatchEmbeddingBlock"])
+        torch.manual_seed(p.int(0, 50))
+        block = PatchEmbeddingBlock(channels, img, patch, hidden, heads, proj_type=proj, pos_embed_type=kind, spatial_dims=dims, pos_embed_kwargs=kwargs).eval()
+        bare = PatchEmbeddingBlock(channels, img, patch, hidden, heads, proj_type=proj, pos_embed_type="none", spatial_dims=dims).eval()
+        bare.load_state_dict({k: v for k, v in block.state_dict().items() if k != "position_embeddings"}, strict=False)
+        if kind == "learnable":
+            with torch.no_grad():
+                block.position_embeddings.copy_(values(p, block.position_embeddings.shape))
+        x = values(p, [2, channels, *img], 3)
+        with torch.no_grad():
+            got, plain = block(x), bare(x)
+        n = int(np.prod(grid))
+        check(tuple(block.position_embeddings.shape) == (1, n, hidden) and block.position_embeddings.requires_grad == (kind == "learnable"),
+              "PatchEmbeddingBlock builds a position table of another shape, or trains a fixed table", "embeddings: block table", (1, n, hidden), tuple(block.position_embeddings.shape), why)
+        check(close(got, plain + block.position_embeddings, tol=1e-4), "PatchEmbeddingBlock does not add its position table to the patch embeddings", "embeddings: block sum",
+              "patches + table", f"largest difference {worst(got, plain + block.position_embeddings):.3g}", why)
+        if kind == "sincos" and not kwargs:
+            want = build_sincos_position_embedding(grid, hidden, dims)
+            check(close(block.position_embeddings, want), "PatchEmbeddingBlock builds another sine-cosine table than build_sincos_position_embedding for its grid", "embeddings: block sincos",
+                  "the table of the grid", f"largest difference {worst(block.position_embeddings, want):.3g}", why)
+        return
+    channels, batch = p.pick([2, 4]), p.int(1, 2)
+    n = int(np.prod(grid))
+    q = values(p, [batch, n, channels])
+    attention = values(p, [batch, n, n], 5)
+    stored = [p.pick([2 * g - 1, 2 * g - 1, 2 * g + 1, 3]) for g in grid]  # another length is resized by interpolation
+    tables = torch.nn.ParameterList([torch.nn.Parameter(values(p, [s, channels], 7 + i)) for i, s in enumerate(stored)])
+    harness.note("settings", dict(input_size=grid, channels=channels, batch=batch, stored_lengths=stored))
+    harness.code(f"add_decomposed_rel_pos(attention, q, tables, {tuple(grid)}, {tuple(grid)})  # attention: {list(attention.shape)}, q: {list(q.shape)}",
+                 imports=["from monai.networks.blocks.attention_utils import add_decomposed_rel_pos"])
+    per_axis = []
+    for g, table in zip(grid, tables):
+        resized = get_rel_pos(g, g, table)
+        check(tuple(resized.shape) == (g, g, channels), "get_rel_pos does not return one vector for each pair of positions", "embeddings: relative table shape", (g, g, channels),
+              tuple(resized.shape), why)
+        if table.shape[0] == 2 * g - 1:
+            want = torch.stack([torch.stack([table[i - j + g - 1] for j in range(g)]) for i in range(g)])
+            check(close(resized, want), "get_rel_pos does not look the stored vectors up by the distance between two positions", "embeddings: relative lookup", "table[i - j + size - 1]",
+                  f"largest difference {worst(resized, want):.3g}", why)
+        per_axis.append(resized)
+    # Definition: the score of query position a and key position b grows by q[a] . table_axis[a_axis, b_axis], summed over the axes.
+    positions = list(np.ndindex(*grid))
+    want = attention.clone()
+    for a, pa in enumerate(positions):
+        for b, pb in enumerate(positions):
+            for axis in range(dims):
+                want[:, a, b] += q[:, a] @ per_axis[axis][pa[axis], pb[axis]]
+    with torch.no_grad():
+        want = want.detach()
+        if dims == 2:
+            got = add_decomposed_rel_pos(attention, q, tables, tuple(grid), tuple(grid))
+            check(close(got, want, tol=1e-3), "add_decomposed_rel_pos in 2-D differs from the definition of decomposed relative positions", "embeddings: relative 2-D", "the definition",
+                  f"largest difference {worst(got, want):.3g}", why)
+            heads = 2
+            block = SABlock(hidden_size=channels * heads, num_heads=heads, rel_pos_embedding="decomposed", input_size=tuple(grid)).eval()
+            plain = SABlock(hidden_size=channels * heads, num_heads=heads).eval()
+            plain.load_state_dict(block.state_dict(), strict=False)
+            x = values(p, [batch, n, channels * heads], 11)
+            check(close(block(x), plain(x), tol=1e-4), "SABlock with relative positions that are all zero differs from the block without them", "embeddings: zero relative positions",
+                  "equal outputs", f"largest difference {worst(block(x), plain(x)):.3g}", why)
+            return
+        try:
+            got = add_decomposed_rel_pos(attention, q, tables, tuple(grid), tuple(grid))
+            result = f"largest difference {worst(got, want):.3g}"
+            ok = close(got, want, tol=1e-3)
+        except RuntimeError as exc:
+            ok, result = False, f"RuntimeError: {str(exc)[:160]}"
+    harness.check(ok, "add_decomposed_rel_pos in 3-D fails or differs from the definition of decomposed relative positions", check="embeddings: relative 3-D", expected="the definition",
+                  got=result, priority=harness.MID,
+                  why=why + " The 3-D branch looks the depth table up with the width index, and it adds the width and depth terms on other axes than the key width and key depth.")
+
+
+MODES.append("embeddings")
+RUN["embeddings"] = mode_embeddings
 
 
 def test_one_input(data: bytes) -> None:
