@@ -15,7 +15,8 @@ install:
   # pytorch-ignite: the engines target (trainers, evaluators, handlers).
   - pip install pytorch-ignite
   # Image file libraries: the readers target (DICOM, NRRD, MetaImage, TIFF, whole slides).
-  - pip install itk pydicom pynrrd tifffile pillow
+  # openslide-bin ships the OpenSlide library, so the OpenSlide backend of WSIReader runs too.
+  - pip install itk pydicom pynrrd tifffile pillow openslide-python openslide-bin
   # Libraries that compute the same things: the vs_simpleitk, vs_torchio and vs_torchmetrics targets.
   - pip install SimpleITK torchio torchmetrics "torch<2.16" "torchvision<0.29"
   # jsonschema: the bundle target (verify_metadata checks metadata against a schema).

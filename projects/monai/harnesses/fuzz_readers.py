@@ -15,8 +15,9 @@ gives it. Two readers of one file must agree.
    directions and origin; MetaImage written with ITK.
 4. PNG, TIFF, BMP and JPEG through ``PILReader``; ``.npy`` and ``.npz`` through ``NumpyReader``;
    several files stack into one image.
-5. Whole-slide images written as pyramidal TIFF: ``WSIReader`` returns the requested region of the
-   requested level, and the level sizes and downsample ratios of the file.
+5. Whole-slide images written as pyramidal TIFF: ``WSIReader`` with the tifffile and the OpenSlide
+   backend returns the requested region of the requested level, and the level sizes and
+   downsample ratios of the file.
 6. ``itk_image_to_metatensor`` and ``metatensor_to_itk_image`` round trip.
 7. A DICOM segmentation file written with pydicom: ``PydicomReader`` returns one channel per
    segment with the frames of that segment in slice order, also with ``label_dict``, and refuses
@@ -53,6 +54,12 @@ torch.set_num_threads(1)
 itk.ProcessObject.SetGlobalWarningDisplay(False)
 
 MODES = ["nifti", "dicom", "nrrd", "pil", "numpy", "wsi", "bridge"]
+try:  # OpenSlide is a second backend of WSIReader; the tifffile backend runs without it
+    import openslide  # noqa: F401
+
+    HAS_OPENSLIDE = True
+except Exception:  # noqa: BLE001
+    HAS_OPENSLIDE = False
 WORK = tempfile.mkdtemp(prefix="fuzz_readers_")
 WHY = ("Every pipeline starts by reading an image. A voxel that comes back with another value, or at another place in the "
        "patient, makes every later step wrong with no error.")
@@ -363,11 +370,13 @@ def mode_wsi(p, seed, work):
     channel_dim = harness.setting("channel_dim", p.pick([0, -1]), 0)
     mode = harness.setting("mode", p.pick(["RGB", "RGBA"]), "RGB")
     whole = p.bool()
+    backend = harness.setting("backend", p.pick(["tifffile", "openslide"]) if HAS_OPENSLIDE else "tifffile", "tifffile")
+    harness.feature("wsi backend", backend)
     harness.note("slide", dict(height=height, width=width, levels=levels, tile=tile, mpp=mpp, seed=seed))
-    harness.note("WSIReader", dict(backend="tifffile", level=level, channel_dim=channel_dim, mode=mode))
+    harness.note("WSIReader", dict(backend=backend, level=level, channel_dim=channel_dim, mode=mode))
     harness.note("region", "whole level" if whole else dict(location=location, size=size))
     with harness.rejects(strict=True) as r:
-        reader = WSIReader(backend="tifffile", level=level, channel_dim=channel_dim, mode=mode)
+        reader = WSIReader(backend=backend, level=level, channel_dim=channel_dim, mode=mode)
         wsi = reader.read(path)
         sizes = [tuple(reader.get_size(wsi, i)) for i in range(reader.get_level_count(wsi))]
         ratios = [reader.get_downsample_ratio(wsi, i) for i in range(len(sizes))]
@@ -391,6 +400,11 @@ def mode_wsi(p, seed, work):
     else:
         ratio = height / lh
         top, left = round(location[0] / ratio), round(location[1] / ratio)  # the reader rounds to the nearest pixel
+        if backend == "openslide" and (location[0] % ratio or location[1] % ratio):
+            # OpenSlide takes the location in pixels of the first level. Between two pixels of the
+            # requested level it blends them, so only the shape is known.
+            check(got.shape[:2] == size, "WSIReader returns a region of another size than requested", "WSIReader: region size between pixels", size, got.shape)
+            return
         if top + size[0] > lh or left + size[1] > lw:
             return  # a region that leaves the level; readers differ on how they fill it
         want = pyramid[level][top : top + size[0], left : left + size[1]]
