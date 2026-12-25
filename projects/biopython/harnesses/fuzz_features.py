@@ -13,11 +13,15 @@ and picks an operation. It checks:
 4. ``record.reverse_complement()`` keeps every feature on the same letters, and doing it twice
    returns the original record.
 5. Adding two records keeps the features of both, the second shifted by the length of the first.
+6. ``record.reverse_complement(...)`` and ``record.translate(...)`` keep, drop or replace the id, name,
+   description, cross references, features, annotations and per-letter annotations as each argument says.
+7. ``translate(cds=True)`` returns the protein of a complete coding sequence and refuses an incomplete one.
 """
 
 from biofuzz import harness
 
 with harness.instrumented_imports("Bio"):
+    from Bio.Data import CodonTable
     from Bio.Seq import Seq, reverse_complement
     from Bio.SeqIO.InsdcIO import _insdc_location_string
     from Bio.SeqFeature import AfterPosition, BeforePosition, CompoundLocation, ExactPosition, Location, SeqFeature, SimpleLocation
@@ -66,7 +70,7 @@ def test_one_input(data: bytes) -> None:
     s = "".join(p.pick("ACGT") for _ in range(n))
     features = [SeqFeature(draw_location(p, n), type=p.pick(["gene", "CDS", "exon"]), id=f"f{i}") for i in range(p.int(1, 4))]
     record = SeqRecord(Seq(s), id="rec", features=features, annotations={"molecule_type": "DNA"})
-    op = p.pick(["extract", "text", "slice", "reverse", "add"])
+    op = p.pick(["extract", "text", "slice", "reverse", "add", "inherit", "cds"])
     harness.feature("op", op)
     harness.note("sequence", s)
     harness.note("features", describe(features))
@@ -123,6 +127,94 @@ def test_one_input(data: bytes) -> None:
         harness.check(str(twice.seq) == s and sorted(describe(twice.features)) == sorted(describe(features)),
                       "Reverse complementing a record twice does not return the original features",
                       check="reverse complement twice", expected=sorted(describe(features)), got=sorted(describe(twice.features)), why=WHY)
+    elif op == "inherit":
+        how = p.pick(["reverse_complement", "translate"])
+        body = s if how == "reverse_complement" else (s + "AC")[: max(3, len(s) // 3 * 3)]
+        quality = [p.int(0, 40) for _ in body] if p.bool() else None
+        record = SeqRecord(Seq(body), id="rec", name="nm", description="desc", dbxrefs=["DB:1"], features=features if how == "reverse_complement" else [],
+                           annotations={"molecule_type": "DNA", "source": "x"}, letter_annotations={"phred": quality} if quality else None)
+        out_len = len(body) if how == "reverse_complement" else len(body) // 3
+        new_feature = SeqFeature(SimpleLocation(0, 1, 1), type="misc")
+        new_letters = {"q": list(range(out_len))}
+        kwargs = {}
+        for name, new in (("id", "new"), ("name", "new"), ("description", "new"), ("dbxrefs", ["X:1"]), ("features", [new_feature]),
+                          ("annotations", {"note": "n"}), ("letter_annotations", new_letters)):
+            choice = p.pick(["default", "default", True, False, "new"])
+            if choice != "default":
+                kwargs[name] = new if choice == "new" else choice
+        harness.note("record call", dict(method=how, sequence=body, quality=quality, arguments={k: (v if isinstance(v, (bool, str)) else "a new value") for k, v in kwargs.items()}))
+        shown = ", ".join(f"{k}={v!r}" if isinstance(v, (bool, str)) or k != "features" else "features=[SeqFeature(SimpleLocation(0, 1, 1), type='misc')]" for k, v in kwargs.items())
+        harness.code(f"record = SeqRecord(Seq({body!r}), id='rec', name='nm', description='desc', dbxrefs=['DB:1'], annotations={{'molecule_type': 'DNA', 'source': 'x'}}"
+                     + (f", letter_annotations={{'phred': {quality!r}}})" if quality else ")"),
+                     f"out = record.{how}({shown})", "print(out.id, out.name, out.description, out.dbxrefs, out.annotations, out.letter_annotations, len(out.features))",
+                     imports=imports + ["from Bio.SeqFeature import SimpleLocation"])
+        refuse = how == "translate" and (kwargs.get("features") is True or (quality is not None and kwargs.get("letter_annotations") is True))
+        with harness.rejects(TypeError) as r:
+            out = getattr(record, how)(**{k: (dict(v) if isinstance(v, dict) else list(v) if isinstance(v, list) else v) for k, v in kwargs.items()})
+        why = ("These arguments say which labels the new record keeps. A label that is kept, dropped or replaced against the argument "
+               "puts the wrong name or annotation on a sequence.")
+        if refuse:
+            harness.check(not r.ok, "translate keeps features or per-letter annotations, which no longer fit the protein", check="inherit refuses",
+                          expected="TypeError", got="a record", why=why)
+            return
+        harness.check(r.ok, f"{how} refuses documented arguments", check="inherit accepts", expected="a record", got=repr(r.error), why=why)
+        if not r.ok:
+            return
+        defaults = {"id": False, "name": False, "description": False, "dbxrefs": False, "annotations": False,
+                    "features": how == "reverse_complement", "letter_annotations": how == "reverse_complement"}
+        asked = {k: kwargs.get(k, defaults[k]) for k in defaults}
+        want = {}
+        for name, old, empty in (("id", "rec", "<unknown id>"), ("name", "nm", "<unknown name>"), ("description", "desc", "<unknown description>"),
+                                 ("dbxrefs", ["DB:1"], [])):
+            want[name] = old if asked[name] is True else empty if asked[name] is False else asked[name]
+        notes = dict(record.annotations) if asked["annotations"] is True else {} if asked["annotations"] is False else dict(asked["annotations"])
+        if how == "translate":
+            notes["molecule_type"] = "protein"
+        want["annotations"] = notes
+        if isinstance(asked["letter_annotations"], dict):
+            want["letter_annotations"] = asked["letter_annotations"]
+        elif asked["letter_annotations"] and quality:
+            want["letter_annotations"] = {"phred": quality[::-1]}
+        else:
+            want["letter_annotations"] = {}
+        want["features"] = 1 if isinstance(asked["features"], list) else len(record.features) if asked["features"] else 0
+        got = {"id": out.id, "name": out.name, "description": out.description, "dbxrefs": list(out.dbxrefs), "annotations": dict(out.annotations),
+               "letter_annotations": {k: list(v) for k, v in out.letter_annotations.items()}, "features": len(out.features)}
+        for name in want:
+            harness.check(got[name] == want[name], f"{how} does not keep, drop or replace the {name.replace('_', ' ')} as its argument says",
+                          check=f"inherit {name}", expected=want[name], got=got[name], why=why)
+        harness.check(record.id == "rec" and record.dbxrefs == ["DB:1"] and record.annotations == {"molecule_type": "DNA", "source": "x"}
+                      and len(record.features) == (len(features) if how == "reverse_complement" else 0),
+                      f"{how} changes the record it is called on", check="inherit leaves the source", expected="the same record",
+                      got=[record.id, record.dbxrefs, record.annotations], why=why)
+    elif op == "cds":
+        table = CodonTable.unambiguous_dna_by_id[p.pick([1, 2, 11])]
+        sense = sorted(table.forward_table)
+        middle = [p.pick(sense) for _ in range(p.int(0, 6))]
+        start = p.pick(sorted(table.start_codons))
+        stop = p.pick(sorted(table.stop_codons))
+        flaw = p.pick(["", "", "", "no start", "no stop", "inner stop", "length"])
+        if flaw == "no start":
+            start = next(c for c in sense if c not in table.start_codons)
+        elif flaw == "no stop":
+            stop = sense[0]
+        elif flaw == "inner stop":
+            middle.insert(p.int(0, len(middle)), sorted(table.stop_codons)[0])
+        cds = start + "".join(middle) + stop + ("A" if flaw == "length" else "")
+        lower = p.bool()
+        cds = cds.lower() if lower else cds
+        harness.feature("cds", flaw, table.id)
+        harness.note("coding sequence", cds)
+        harness.code(f"print(SeqRecord(Seq({cds!r})).translate(table={table.id}, cds=True).seq)", imports=imports)
+        with harness.rejects(CodonTable.TranslationError) as r:
+            protein = str(SeqRecord(Seq(cds), id="cds").translate(table=table.id, cds=True).seq)
+        if flaw:
+            harness.check(not r.ok, f"translate(cds=True) accepts a coding sequence with a flaw ({flaw})", check="cds refuses", expected="TranslationError",
+                          got=protein if r.ok else None, why="cds=True promises that the sequence is one complete coding sequence, so a broken one must not give a protein.")
+            return
+        want = "M" + "".join(table.forward_table[c] for c in middle)
+        harness.check(r.ok and protein == want, "translate(cds=True) gives another protein than the codons of the coding sequence",
+                      check="cds protein", expected=want, got=protein if r.ok else repr(r.error), why=WHY)
     else:
         harness.code(*build, "both = record + record", "for f in both.features:", "    print(f.location, f.extract(both.seq))", imports=imports)
         both = record + record
