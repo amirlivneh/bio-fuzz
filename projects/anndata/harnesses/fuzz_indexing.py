@@ -23,6 +23,10 @@ The last byte picks the mode:
   ``drop_last``. Checks: every cell is loaded once with its own row of X; without ``shuffle`` in order.
 * ``frame``: the lazy annotation table of ``read_lazy`` (``Dataset2D``): columns, ``iloc``, ``reindex``,
   column assignment and ``to_memory``. Check: each result equals the same operation on the pandas table.
+* ``array_api``: indexes that are arrays of another array library (JAX, which anndata's own tests use
+  for the Python array API standard): integers, masks, whole-number floats, a column vector, and
+  invalid ones. Also X, a layer and an ``obsm`` array as arrays of that library. Checks: the subset equals NumPy indexing,
+  invalid indexes are refused, and the matrix stays an array of its library.
 """
 
 import os
@@ -43,10 +47,11 @@ with harness.instrumented_imports("anndata"):
     from anndata.experimental import read_lazy
 
 import adgen  # noqa: E402
+import jax.numpy as xp  # noqa: E402
 
 warnings.filterwarnings("ignore")
 TMP = tempfile.mkdtemp(prefix="anndata-indexing-")
-MODES = ["index", "backed", "settings", "names", "tables", "frame", "loader"]
+MODES = ["index", "backed", "settings", "names", "tables", "frame", "loader", "array_api"]
 WHY = "Selecting cells or genes is the most common operation; a wrong row silently pairs data with the wrong cell."
 
 INDEX_KINDS = ["all", "int_list", "int_array", "small_int_array", "float_array", "bool_array", "bool_list", "bool_series",
@@ -638,8 +643,102 @@ def mode_loader(p, adata):
     harness.check(size == expected_len, "len(AnnLoader) is not the number of batches", check="AnnLoader length",
                   expected=expected_len, got=size, priority="mid", why="Progress bars and learning-rate schedules use this number.")
 
+def _xp_index(p, n, names):
+    """One index along an axis of length n as an array API array (or a plain form). Returns (index, source text, positions or None for a refusal)."""
+    kind = p.pick(["int", "int", "bool", "small int", "unsigned", "column", "whole float", "fraction", "outside", "short bool", "all", "names"])
+    pos = [p.int(-n, n - 1) for _ in range(p.int(0, min(n + 1, 5)))] if n else []
+    norm = [i % n for i in pos]
+    if kind == "all" or n == 0:
+        return slice(None), ":", list(range(n)), "all"
+    if kind == "names":
+        return [names[i] for i in norm], repr([names[i] for i in norm]), norm, kind
+    if kind == "bool":
+        mask = [p.bool() for _ in range(n)]
+        return xp.asarray(mask), f"xp.asarray({mask!r})", [i for i, m in enumerate(mask) if m], kind
+    if kind == "short bool":
+        mask = [True] * (n + 1)
+        return xp.asarray(mask), f"xp.asarray({mask!r})", None, kind
+    if kind == "outside":
+        return xp.asarray([n + p.int(0, 3)]), f"xp.asarray([{n}+])", None, kind
+    if kind == "fraction":
+        return xp.asarray([0.5]), "xp.asarray([0.5])", None, kind
+    if kind == "whole float":
+        return xp.asarray([float(i) for i in norm], dtype=xp.float32), f"xp.asarray({[float(i) for i in norm]!r})", norm, kind
+    if kind == "column" and n > 1:
+        mask = [p.bool() for _ in range(n)]
+        return xp.reshape(xp.asarray(mask), (n, 1)), f"xp.reshape(xp.asarray({mask!r}), ({n}, 1))", [i for i, m in enumerate(mask) if m], kind
+    if kind == "unsigned":
+        return xp.asarray(norm, dtype=xp.uint8), f"xp.asarray({norm!r}, dtype=xp.uint8)", norm, kind
+    dtype = "int16" if kind == "small int" else "int32"
+    return xp.asarray(pos, dtype=getattr(xp, dtype)), f"xp.asarray({pos!r}, dtype=xp.{dtype})", norm, kind
 
-RUN = {"loader": mode_loader, "index": mode_index, "backed": mode_backed, "settings": mode_settings, "names": mode_names, "tables": mode_tables,
+
+def _to_numpy(x):
+    return np.asarray(x)
+
+
+def mode_array_api(p, adata):
+    """Indexes that are arrays of another array library (the Python array API standard), and a matrix of that library."""
+    oi, os_, rows, okind = _xp_index(p, adata.n_obs, list(adata.obs_names))
+    vi, vs, cols, vkind = _xp_index(p, adata.n_vars, list(adata.var_names))
+    harness.feature("array API index", okind, vkind)
+    own = p.pick([False, True]) and adata.X is not None
+    if own:
+        # X, one layer and one obsm array as arrays of the other library
+        dense = adgen._dense(adata.X).astype(np.float32)
+        adata = ad.AnnData(X=xp.asarray(dense), obs=adata.obs.copy(), var=adata.var.copy())
+        adata.layers["twice"] = xp.asarray(dense * 2)
+        adata.obsm["first"] = xp.asarray(dense[:, :1])
+        harness.code("adata = ad.AnnData(X=xp.asarray(np.asarray(adata.X, dtype='float32')), obs=adata.obs, var=adata.var)", "adata.layers['twice'] = adata.X * 2",
+                     "adata.obsm['first'] = adata.X[:, :1]")
+    style = p.pick(["both", "rows", "copy", "chained", "chained slice"])
+    if style == "chained slice" and rows is not None:
+        part = slice(p.pick([None, 0, 1, -1, -2, 2]), p.pick([None, -1, 1, 2, 3]))
+        expr, call, cols, rows = f"adata[{os_}][{part.start}:{part.stop}]", lambda: adata[oi][part], list(range(adata.n_vars)), rows[part]
+    elif style == "rows":
+        expr, call, cols = f"adata[{os_}]", lambda: adata[oi], list(range(adata.n_vars))
+    elif style == "chained":
+        expr, call = f"adata[{os_}][:, {vs}]", lambda: adata[oi][:, vi]
+    else:
+        expr, call = f"adata[{os_}, {vs}]", lambda: adata[oi, vi]
+    harness.code(f"sub = {expr}{'.copy()' if style == 'copy' else ''}", "print(sub.obs_names.tolist(), sub.var_names.tolist(), sub.X)", imports=["import jax.numpy as xp"])
+    refused = rows is None or cols is None
+    # a view that a mask of the other library selects, then a slice of its rows: a known finding with its own check name
+    known = " (a slice of a mask view)" if style in ("chained", "chained slice") and okind in ("bool", "column") else ""
+    try:
+        sub = call()
+        if style == "copy":
+            sub = sub.copy()
+        X = None if sub.X is None else _to_numpy(sub.X) if own else adgen._dense(sub.X)
+        twice = _to_numpy(sub.layers["twice"]) if own else None
+        first = _to_numpy(sub.obsm["first"]) if own else None
+    except (IndexError, KeyError, TypeError, ValueError) as e:
+        harness.check(refused, f"{expr} with array API indexes ({okind}, {vkind}) is refused: {type(e).__name__}: {str(e)[:200]}",
+                      check="array API index: valid indexes are accepted" + known, expected="the selected rows and columns", got=f"{type(e).__name__}: {str(e)[:300]}", why=WHY)
+        return
+    harness.check(not refused, f"{expr} accepts an array API index that selects no valid position ({okind}, {vkind})", check="array API index: invalid indexes are refused",
+                  expected="IndexError", got=f"an object of shape {sub.shape}", why=WHY)
+    if own:
+        want = dense[np.ix_(rows, cols)]
+        diffs = []
+        if list(sub.obs_names) != [adata.obs_names[i] for i in rows] or list(sub.var_names) != [adata.var_names[j] for j in cols]:
+            diffs.append(f"names {list(sub.obs_names)!r} x {list(sub.var_names)!r}")
+        if X.shape != want.shape or not adgen.same_array(want, X):
+            diffs.append(f"X {X.tolist()!r}, expected {want.tolist()!r}")
+        if twice.shape != want.shape or not adgen.same_array(want * 2, twice):
+            diffs.append(f"layer {twice.tolist()!r}, expected {(want * 2).tolist()!r}")
+        if first.shape != dense[rows][:, :1].shape or not adgen.same_array(dense[rows][:, :1], first):
+            diffs.append(f"obsm {first.tolist()!r}, expected {dense[rows][:, :1].tolist()!r}")
+        harness.check(not diffs, f"{expr} on a matrix of another array library selects the wrong data", check="array API matrix: indexing equals NumPy indexing" + known, got="; ".join(diffs)[:1500], why=WHY)
+        harness.check(type(sub.X) is type(adata.X), f"{expr} changes the matrix of another array library into {type(sub.X).__name__}", check="array API matrix: the subset keeps the library",
+                      expected=type(adata.X).__name__, got=type(sub.X).__name__, why="A matrix on another device or library must stay there; a silent change to NumPy moves data off its device.")
+        return
+    diffs = subset_differences(expected_subset(adata, rows, cols), sub)
+    harness.check(not diffs, f"{expr} with array API indexes ({okind}, {vkind}) selects the wrong data", check="array API index: indexing equals NumPy indexing" + known,
+                  expected="the rows and columns at the index's positions", got="; ".join(diffs)[:1500], why=WHY)
+
+
+RUN = {"array_api": mode_array_api, "loader": mode_loader, "index": mode_index, "backed": mode_backed, "settings": mode_settings, "names": mode_names, "tables": mode_tables,
        "frame": mode_frame}
 
 
