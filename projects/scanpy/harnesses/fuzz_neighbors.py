@@ -12,7 +12,8 @@ Each input draws expression data, the settings preset, and one of:
    brute force with SciPy; connectivities are symmetric and in [0, 1].
 3. ``sc.tl.umap``, ``sc.tl.tsne``, ``sc.tl.diffmap``, ``sc.tl.draw_graph``, ``sc.tl.dpt``: finite
    coordinates of the right shape, the same seed gives the same result; diffusion eigenvalues
-   are at most 1 and sorted; pseudotime is 0 at the root and in [0, 1] elsewhere.
+   are at most 1 and sorted; pseudotime is 0 at the root and in [0, 1] elsewhere. UMAP and graph
+   layouts also start from positions that the caller gives by array, name or accessor.
 """
 
 import warnings
@@ -247,6 +248,62 @@ def embeddings(p, adata, preset):
         same = close(Y, Y2, rtol=1e-4, atol=1e-5) or (tool == "diffmap" and close(np.abs(Y), np.abs(Y2), rtol=1e-4, atol=1e-5))
         harness.check(same, f"sc.tl.{tool} gives different coordinates for the same seed", check=f"{tool} reproducible",
                       expected="the same coordinates", got=f"max difference {np.max(np.abs(Y - Y2)) if Y.shape == Y2.shape else 'shape'}")
+    if tool in ("umap", "draw_graph") and p.bool():
+        start_positions(p, adata, tool, preset, seed)
+
+
+def start_positions(p, adata, tool, preset, seed):
+    """Start a layout from positions that the caller gives, by array, by name and by accessor."""
+    from anndata.acc import A
+
+    n = adata.n_obs
+    start = np.random.default_rng(seed).random((n, 2)).astype(np.float32) * 10
+    adata.obsm["start"] = start
+    kinds = ["key", "accessor", "unknown name", "accessor of another shape"] + (["array", "short array", "auto", "tswspectral", "recursive"] if tool == "umap" else ["flag", "none"])
+    kind = p.pick(kinds)
+    harness.feature("start positions", f"{tool} {kind}")
+    adata.obsm["other"] = np.zeros((n, 3), dtype=np.float32) + np.arange(3)
+    value = {"key": "start", "accessor": A.obsm["start"], "unknown name": "nothing", "accessor of another shape": A.obsm["other"], "array": start, "short array": start[: n - 1],
+             "auto": "auto", "tswspectral": "tswspectral", "recursive": "recursive", "flag": p.bool(), "none": None}[kind]
+    harness.note("start positions", dict(tool=tool, kind=kind))
+    harness.code("adata.obsm['start'] = start  # random positions, cells x 2", f"sc.tl.{tool}(adata, init_pos=<{kind}>, copy=True)")
+
+    def call():
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            if tool == "umap":
+                return sc.tl.umap(adata, init_pos=value, maxiter=p_iter, rng=seed, copy=True)
+            return sc.tl.draw_graph(adata, init_pos=value, layout="fr", random_state=seed, copy=True)
+
+    p_iter = p.pick([0, 1, 5])
+    import igraph
+
+    with harness.rejects(ValueError, TypeError, KeyError, igraph.InternalError) as r:  # igraph refuses positions that are not cells x 2
+        out = call()
+    v1 = preset == "scanpy-v1"
+    refused = kind in ("unknown name", "short array") or (kind == "key" and not v1) or (kind == "flag" and value is True)
+    accepted = kind in ("accessor", "array", "auto", "none") or (kind == "key" and v1) or (kind == "flag" and value is False)
+    why = "A layout that starts from given positions keeps figures comparable between runs. A refused or ignored start breaks that."
+    if refused:
+        harness.check(not r.ok, f"sc.tl.{tool} accepts starting positions that do not exist or do not fit the cells", check=f"{tool} refuses bad starting positions", expected="an error",
+                      got="a result", why=why)
+        return
+    if accepted:
+        harness.check(r.ok, f"sc.tl.{tool} refuses starting positions in a documented form", check=f"{tool} accepts starting positions ({kind})", expected="a layout", got=repr(r.error)[:200], why=why)
+    if not r.ok:
+        return
+    slot = [k for k in out.obsm if ("umap" in k if tool == "umap" else "graph" in k)]
+    harness.check(len(slot) == 1, f"sc.tl.{tool} does not store its coordinates", check=f"{tool} stores a layout from starting positions", expected=1, got=sorted(out.obsm))
+    if not slot:
+        return
+    Y = np.asarray(out.obsm[slot[0]], dtype=float)
+    harness.check(Y.shape[0] == n and np.all(np.isfinite(Y)), f"sc.tl.{tool} from starting positions returns coordinates that are not finite or miss cells",
+                  check=f"{tool} from starting positions is finite", expected=n, got=Y.shape, why=why)
+    if tool == "umap" and kind in ("key", "accessor", "array"):
+        value = start
+        other = np.asarray(call().obsm[slot[0]], dtype=float)
+        harness.check(close(Y, other, rtol=1e-4, atol=1e-5), "sc.tl.umap gives another layout for the same starting positions when they come by name instead of as an array",
+                      check="umap starting positions by name and by array agree", expected="the same coordinates", got=f"max difference {np.max(np.abs(Y - other))}", why=why)
 
 
 def test_one_input(data: bytes) -> None:
