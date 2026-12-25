@@ -138,6 +138,10 @@ def patch_imports() -> None:
         except Exception as e:  # noqa: BLE001
             module, why = None, f"{type(e).__name__}: {e}"
         if not fromlist:
+            if module is None:  # "import a.b.c as x" and sys.modules["a.b.c"] look here for it
+                parts = name.split(".")
+                for n in range(2, len(parts) + 1):
+                    sys.modules.setdefault(".".join(parts[:n]), Placeholder(".".join(parts[:n]), why))
             return top
         out = types.ModuleType(name)
         if module is not None:

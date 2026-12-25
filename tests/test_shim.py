@@ -16,6 +16,7 @@ with harness.instrumented_imports("shimdemo"):
     from shimdemo.api import moved, added
     from shimdemo.gone import thing
     from shimdemo.gone import GoneError
+    import shimdemo.gone.deep as deep
     from shimdemo.old import scale, READERS, KINDS
 
 FORMATS = sorted(READERS)
@@ -35,6 +36,8 @@ def test_one_input(data):
             pass
     if data[0] == 9:
         added()
+    if data[0] == 10:
+        deep.call()
     harness.check(data[0] != 7, "seven", check="not seven")
 
 harness.run(test_one_input)
@@ -77,6 +80,8 @@ def test_names_that_moved_are_found_and_missing_ones_matter_only_when_used(tmp_p
     assert log["rejected"][0]["message"] == "no eights"
     res, log = _run(tmp_path, 9)
     assert res.returncode == 4 and log["absent"][0] == {"name": "shimdemo.api.added", "why": "does not exist", "defined": []}
+    res, log = _run(tmp_path, 10)  # "import a.b.c as x" of a module that does not exist
+    assert res.returncode == 4 and log["absent"][0]["name"] == "shimdemo.gone.deep.call"
 
 
 def test_a_new_parameter_is_left_out_only_at_its_default(tmp_path):

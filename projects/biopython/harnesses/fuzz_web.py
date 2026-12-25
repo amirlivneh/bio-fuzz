@@ -147,8 +147,9 @@ CLOCK = types.SimpleNamespace(time=NET.time, sleep=NET.sleep)
 PDB_LIST = sys.modules["Bio.PDB.PDBList"]  # Bio.PDB.PDBList itself is the class
 for _name in ("Bio.Entrez", "Bio.TogoWS", "Bio.KEGG.REST", "Bio.ExPASy", "Bio.ExPASy.ScanProsite", "Bio.UniProt", "Bio.PDB.PDBList",
               "Bio.PDB.alphafold_db", "Bio.Blast", "Bio.Blast.NCBIWWW"):
-    _module = sys.modules[_name]
-    assert isinstance(_module, types.ModuleType) and hasattr(_module, "urlopen"), _name
+    _module = sys.modules.get(_name)
+    if not isinstance(_module, types.ModuleType) or not hasattr(_module, "urlopen"):
+        continue  # an older version, replayed by `biofuzz bisect`; _no_network still refuses every connection
     _module.urlopen = NET.urlopen
     if hasattr(_module, "time"):
         _module.time = CLOCK
