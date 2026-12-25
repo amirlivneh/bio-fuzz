@@ -1,8 +1,9 @@
-"""GitHub issues for findings: one readable issue per finding signature, never duplicated.
+"""GitHub issues for findings: one readable issue per bug, never duplicated.
 
-The signature is kept as a hidden marker in the issue body, so later runs find the issue again:
+:mod:`biofuzz.bugs` says which findings are one bug, whichever targets found them. The signature and the bug
+key are kept as hidden markers in the issue body, so later runs find the issue again:
 
-* open issue with the signature: the finding is *known*. Only its "Last seen" line and hit count
+* open issue for the bug: the finding is *known*. Only its "Last seen" line and hit count
   are updated (an edit, which notifies nobody). Fuzzing is never blocked by it.
 * closed as completed: the bug is back, so the issue is reopened with a comment (*regressed*).
 * closed as not planned: left alone (*ignored*).
@@ -24,15 +25,17 @@ Issues are only filed in the repository given with ``--repo`` (this one), never 
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Callable, Optional
 
-from . import links, search
+from . import bugs, links, search
 
 LABEL = "fuzz-finding"
 STALE_LABEL = "no-longer-reproduces"
@@ -62,6 +65,14 @@ _PASSES_RE = re.compile(r"<!-- biofuzz-passes: (\d+) -->")
 FIND_FIX = "<!-- biofuzz-find-fix -->"  # closed as fixed; biofuzz.fixed replaces it by what fixed it
 _FOUND_RE = re.compile(r"^### How it was found\n.*?(?=^(?:### |<!-- ))", re.DOTALL | re.MULTILINE)
 _FIXED_RE = re.compile(r"<!-- biofuzz-fixed:start -->.*?<!-- biofuzz-fixed:end -->", re.DOTALL)
+NEW_PER_FUNCTION = 3  # new issues for one function of the project from one target's run; the rest wait
+MAX_VARIANTS = 20  # other inputs kept in one issue
+MAX_BODY = 60_000  # GitHub refuses a body above 65,536 characters
+_BUG_RE = re.compile(r"<!-- biofuzz-bug: (.+?) -->")
+_VARIANT_RE = re.compile(r"<!-- biofuzz-variant: (\S+) (\S+) ([A-Za-z0-9+/=]+) -->\n?")
+_VARIANTS_LINE_RE = re.compile(r"^- Other inputs with this failure: .*\n", re.MULTILINE)
+_DUPLICATE_RE = re.compile(r"<!-- biofuzz-duplicate-of: #(\d+) (.+?) -->")
+_TRACEBACK_RE = re.compile(r"<summary>Traceback</summary>\s*```\n(.*?)\n```", re.DOTALL)
 MARKER = "biofuzz-signature"
 FORMAT_VERSION = 2
 _MARKER_RE = re.compile(r"<!-- " + MARKER + r": (.+?) -->")
@@ -254,12 +265,14 @@ def _seen(report: dict, run_url: str) -> str:
 
 
 def body(report: dict, finding: dict, run_url: str, first_seen: str = "", hits: int | None = None,
-         readiness: str = "", related: list[dict] | None = None, how_found: str = "") -> str:
+         readiness: str = "", related: list[dict] | None = None, how_found: str = "",
+         lookalikes: list[int] | None = None) -> str:
     project, target, kind = report["project"], finding["target"], finding["kind"]
     prio = priority(finding)
     display = report.get("display_name") or project
     lines = [
         f"<!-- {MARKER}: {signature(project, finding)} -->",
+        *([f"<!-- biofuzz-bug: {finding['bug']} -->"] if finding.get("bug") else []),
         f"<!-- biofuzz-format: {FORMAT_VERSION} -->",
         f"<!-- biofuzz-priority: {prio} -->",
         f"<!-- biofuzz-input: {finding.get('input_b64', '')} -->",
@@ -269,6 +282,9 @@ def body(report: dict, finding: dict, run_url: str, first_seen: str = "", hits: 
         "### What goes wrong",
         "",
     ]
+    if lookalikes:
+        lines[-3:-3] = ["", "**Possible duplicate of " + ", ".join(f"#{n}" for n in lookalikes) + ".** The checks have nearly the "
+                        "same name. No person has compared the issues."]
     where = _where(finding)
     if kind in ("wrong-result", "behavior-change"):
         lines.append(finding.get("summary") or _first_line(finding.get("message", "")) or "A result check failed.")
@@ -372,17 +388,90 @@ def _list_issues(api: Api, state: str = "all") -> list[dict]:
         page += 1
 
 
-def existing_issues(api: Api) -> dict[str, dict]:
-    """Map signature -> issue over every issue with the label; an open issue wins."""
-    found: dict[str, dict] = {}
-    for issue in _list_issues(api):
-        m = _MARKER_RE.search(issue.get("body") or "")
-        if not m:
+def issue_bug(issue: dict) -> str:
+    """The bug key of an issue's crash. An issue from before the keys gets one from its traceback."""
+    text = issue.get("body") or ""
+    m = _BUG_RE.search(text)
+    if m:
+        return m.group(1)
+    tb = _TRACEBACK_RE.search(text)
+    return bugs.from_traceback(issue_signature(issue).split("|", 2)[-1], tb.group(1)) if tb else ""
+
+
+def issue_key(issue: dict) -> str:
+    """The same for a finding and for its issue, see :func:`biofuzz.bugs.key`. "" without a signature."""
+    parts = issue_signature(issue).split("|", 2)
+    return bugs.key(*parts, issue_bug(issue)) if len(parts) == 3 else ""
+
+
+class Tracker:
+    """The issues of the repository, looked up by finding."""
+
+    def __init__(self, listed: list[dict]):
+        self.issues = [i for i in listed if issue_signature(i)]
+        self.by_signature: dict[str, list[dict]] = {}
+        self.by_key: dict[str, list[dict]] = {}
+        for i in self.issues:
+            self._index(i)
+
+    def _index(self, issue: dict) -> None:
+        self.by_signature.setdefault(issue_signature(issue), []).append(issue)
+        self.by_key.setdefault(issue_key(issue), []).append(issue)
+
+    def add(self, issue: dict) -> None:
+        self.issues.append(issue)
+        self._index(issue)
+
+    def find(self, project: str, finding: dict, only_open: bool = False) -> dict | None:
+        """The issue of this bug. An open one wins, then the one with the closest signature.
+
+        A closed issue also counts when only its signature is the same: upstream may have edited the line
+        since. An open one does not, because one function can fail alike on two lines."""
+        key, sig = bugs.of_finding(project, finding), signature(project, finding)
+        same = self.by_key.get(key, [])
+        found = same + [i for i in self.by_signature.get(sig, []) if i["state"] != "open" or not issue_bug(i) or not finding.get("bug")]
+        found = [i for i in found if i["state"] == "open" or not only_open]
+        return min(found, key=lambda i: (i["state"] != "open", -bugs.likeness(issue_signature(i), sig)), default=None)
+
+    def lookalikes(self, project: str, finding: dict) -> list[int]:
+        """Open issues of the same target for a check with nearly the same name."""
+        if finding.get("kind") != "wrong-result":
+            return []
+        head = f"{project}|{finding['target']}|wrong result: "
+        return bugs.lookalikes(finding["signature"], [(i["number"], issue_signature(i).split("|", 2)[2]) for i in self.issues
+                                                      if i["state"] == "open" and issue_signature(i).startswith(head)])
+
+
+def add_variants(text: str, target: str, variants: dict[str, str]) -> str:
+    """Keep other inputs that show the bug in its issue: {signature: input}. They are replayed once its own input passes."""
+    own = _MARKER_RE.search(text)
+    kept = {(m.group(1), m.group(2)): m.group(3) for m in _VARIANT_RE.finditer(text)}
+    for sig, data in variants.items():
+        name = (target, hashlib.sha1(sig.encode()).hexdigest()[:10])
+        if not data or own and own.group(1).split("|", 1)[1] == f"{target}|{sig}" or name in kept or len(kept) >= MAX_VARIANTS:
             continue
-        sig, prev = m.group(1), found.get(m.group(1))
-        if prev is None or (issue["state"] == "open" and prev["state"] != "open"):
-            found[sig] = issue
-    return found
+        marker = f"\n<!-- biofuzz-variant: {name[0]} {name[1]} {data} -->"
+        if len(text) + len(marker) + 300 < MAX_BODY:
+            kept[name] = data
+            text += marker
+    if not kept:
+        return text
+    targets = ", ".join(f"`{t}`" for t in sorted({t for t, _ in kept}))
+    line = (f"- Other inputs with this failure: {len(kept)} (from {targets}), kept in this text. They are replayed when the input "
+            "above passes, and get a new issue if they still fail.\n")
+    text = _VARIANTS_LINE_RE.sub("", text, count=1)
+    return re.sub(r"^- Hits: .*\n", lambda m: m.group(0) + line, text, count=1, flags=re.MULTILINE)
+
+
+def kept_inputs(api: Api, issue: dict) -> list[tuple[str, bytes]]:
+    """(target, input) of the other inputs of an issue: those in its text, and those of the duplicates closed for it."""
+    out = [(m.group(1), base64.b64decode(m.group(3))) for m in _VARIANT_RE.finditer(issue.get("body") or "")]
+    for other in _list_issues(api, state="closed"):
+        text = other.get("body") or ""
+        m, saved = _DUPLICATE_RE.search(text), _INPUT_RE.search(text)
+        if m and saved and int(m.group(1)) == issue["number"]:
+            out.append((m.group(2).split("|", 2)[1], base64.b64decode(saved.group(1))))
+    return list(dict.fromkeys(out))
 
 
 def ensure_labels(api: Api, project: str) -> None:
@@ -412,8 +501,11 @@ def ensure_labels(api: Api, project: str) -> None:
 
 
 def file_issues(report: dict, api: Api, run_url: str = "", dry_run: bool = False, log=print,
-                earlier: Callable[[], Optional[dict]] = lambda: None) -> dict[str, list]:
-    """Open, reopen or update one issue per finding. Returns {status: [(signature, issue url)]}.
+                earlier: Callable[[], Optional[dict]] = lambda: None, only_open: bool = False) -> dict[str, list]:
+    """Open, reopen or update one issue per bug. Returns {status: [(signature, issue url)]}.
+
+    A function that fails in many new ways gets ``NEW_PER_FUNCTION`` issues; the others are *held* for a later
+    run, which files them if they still look new. ``only_open`` leaves closed issues alone and has no such limit.
 
     ``earlier`` loads what earlier runs did (:func:`biofuzz.search.load`). It is called for a new issue only."""
     project = report["project"]
@@ -425,8 +517,8 @@ def file_issues(report: dict, api: Api, run_url: str = "", dry_run: bool = False
         return done
     if not dry_run:
         ensure_labels(api, project)
-    existing = existing_issues(api)
-    for f in findings:
+    tracker, opened = Tracker(_list_issues(api)), {}
+    for f in sorted(findings, key=lambda f: (-_ORDER.index(priority(f)), -int(f.get("hits", 1)))):
         sig = signature(project, f)
         if f.get("suppressed"):
             done["suppressed"].append((sig, f["suppressed"].get("link", "")))
@@ -438,14 +530,20 @@ def file_issues(report: dict, api: Api, run_url: str = "", dry_run: bool = False
             done.setdefault("harness", []).append((sig, ""))
             log(f"harness problem, not filed: {sig}")
             continue
-        issue = existing.get(sig)
+        issue = tracker.find(project, f, only_open)
         if issue is None and f.get("validation"):
             # The project raised this error itself, with a message: most likely it rejects the
             # input on purpose. Not a finding to file; it is listed in the job log only.
             done.setdefault("rejected", []).append((sig, ""))
             log(f"rejected on purpose, not filed: {sig}")
             continue
+        func = bugs.function(f)
+        if issue is None and func and not only_open and opened.get(func, 0) >= NEW_PER_FUNCTION:
+            done.setdefault("held", []).append((sig, ""))
+            log(f"held for a later run, {NEW_PER_FUNCTION} new issues for {func} are enough: {sig}")
+            continue
         if issue is None:
+            opened[func] = opened.get(func, 0) + 1
             log(f"open [{f.get('priority')}]: {title(project, f)}")
             url, how, found_label = "", "", []
             if f.get("kind") != "behavior-change":  # that is a comparison of two versions, not a search
@@ -459,10 +557,10 @@ def file_issues(report: dict, api: Api, run_url: str = "", dry_run: bool = False
                 labels = [LABEL, f"project: {project}", f"priority: {priority(f)}", "triage: needs-triage",
                           *evidence_labels(f), *found_label]
                 related = related_upstream(api, report.get("repo", ""), f)
-                new = api("POST", "issues", {"title": title(project, f),
-                                             "body": body(report, f, run_url, related=related, how_found=how),
+                text = body(report, f, run_url, related=related, how_found=how, lookalikes=tracker.lookalikes(project, f))
+                new = api("POST", "issues", {"title": title(project, f), "body": add_variants(text, f["target"], f.get("variants") or {}),
                                              "labels": labels})
-                existing[sig] = new
+                tracker.add(new)
                 url = new.get("html_url", "")
                 log(f"  {url}")
             done["new"].append((sig, url))
@@ -473,13 +571,14 @@ def file_issues(report: dict, api: Api, run_url: str = "", dry_run: bool = False
             log(f"ignored: #{num} was closed as not planned ({sig})")
             continue
         old = issue.get("body") or ""
+        variants = {**(f.get("variants") or {}), f["signature"]: f.get("input_b64", "")}
         m = _HITS_RE.search(old)
         hits = (int(m.group(1)) if m else 0) + int(f.get("hits", 1))
         fmt = _FORMAT_RE.search(old)
         ready = _READY_RE.search(old)
         how_match = _FOUND_RE.search(old)  # about the first time; a later run cannot tell it again
         how = how_match.group(0) if how_match else ""
-        if not fmt or int(fmt.group(1)) < FORMAT_VERSION:  # older layout: rewrite, keeping first seen
+        if (not fmt or int(fmt.group(1)) < FORMAT_VERSION) and issue_signature(issue) == sig:  # older layout: rewrite, keeping first seen
             fs = _FIRST_SEEN_RE.search(old)
             new_body = body(report, f, run_url, first_seen=fs.group(1) if fs else "", hits=hits,
                             readiness=ready.group(0) if ready else "", how_found=how)
@@ -491,13 +590,15 @@ def file_issues(report: dict, api: Api, run_url: str = "", dry_run: bool = False
         else:
             new_body = _LAST_SEEN_RE.sub(lambda _: f"- Last seen: {_seen(report, run_url)}", old, count=1)
             new_body = _HITS_RE.sub(lambda _: f"- Hits: {hits} (inputs that failed this way, over all runs)", new_body, count=1)
+        new_body = add_variants(new_body, f["target"], variants)
         if issue["state"] == "closed":
             done["regressed"].append((sig, url))
             log(f"reopen: #{num} ({sig})")
             if not dry_run:
-                api("PATCH", f"issues/{num}", {"state": "open", "body": body(report, f, run_url, hits=hits,
-                                                                             readiness=ready.group(0) if ready else "",
-                                                                             how_found=how)})
+                new_body = body(report, f, run_url, hits=hits, readiness=ready.group(0) if ready else "", how_found=how)
+                new_body += "".join("\n" + m.group(0).strip() for m in _VARIANT_RE.finditer(old))
+                new_body = add_variants(new_body, f["target"], f.get("variants") or {})
+                api("PATCH", f"issues/{num}", {"state": "open", "title": title(project, f), "body": new_body})
                 api("POST", f"issues/{num}/comments", {"body": f"bio-fuzz hit this again after it was closed, at "
                                                        f"{_seen(report, run_url)}. The description now has the latest input."})
             issue["state"] = "open"
@@ -619,19 +720,82 @@ def issue_signature(issue: dict) -> str:
     return m.group(1) if m else ""
 
 
-def close_duplicate(api: Api, issue: dict, original: dict, dry_run: bool = False, log=print) -> None:
-    """Close an issue whose signature an older open issue has, and take its marker away.
+def update_bug(api: Api, issue: dict, finding: dict, dry_run: bool = False, log=print) -> None:
+    """Follow an open issue's bug after upstream edited the failing line, so that it is not filed again."""
+    old, new = issue_bug(issue), finding.get("bug") or ""
+    if not old or not new or not bugs.moved(old, new):
+        return
+    marker, text = f"<!-- biofuzz-bug: {new} -->", issue["body"]
+    text = _BUG_RE.sub(lambda _: marker, text, count=1) if _BUG_RE.search(text) else _MARKER_RE.sub(
+        lambda m: m.group(0) + "\n" + marker, text, count=1)
+    log(f"#{issue['number']}: the failing line is now {new}")
+    if not dry_run:
+        api("PATCH", f"issues/{issue['number']}", {"body": text})
+    issue["body"] = text
 
-    Without the marker, fuzzing never matches the closed copy, so later hits go to the original.
+
+def _first_failure(issue: dict) -> tuple[bool, str, str]:
+    """What *Introduced by* says: (one commit is proven, the commit, its day)."""
+    found = _BISECT_RE.search(issue.get("body") or "")
+    m = re.search(r"^- .*?/commit/(\w+)\)[^(\n]*\((\d{4}-\d\d-\d\d)\)", found.group(0), re.MULTILINE) if found else None
+    return ("- **Introduced by** [" in found.group(0), m.group(1), m.group(2)) if m else (False, "", "")
+
+
+def different_bugs(a: dict, b: dict) -> bool:
+    """True when the search for the commits proves that two issues with one key are two bugs.
+
+    That is: one bug came with a known commit, and the other input failed before that commit."""
+    for x, y in ((a, b), (b, a)):
+        (proven, commit, day), (_, other, earlier) = _first_failure(x), _first_failure(y)
+        if proven and other and other != commit and earlier < day:
+            return True
+    return False
+
+
+def close_duplicates(api: Api, project: str = "", pause: float = 0, limit: int = 0, dry_run: bool = False,
+                     log=print) -> list[tuple[int, int]]:
+    """Close every open issue whose bug has another open issue. Returns [(closed, kept)].
+
+    Jobs that fuzz two targets at once can both file a bug, and issues from before the bug keys were filed per
+    message. An issue that a person has triaged is kept before others, then the oldest."""
+    groups: dict[str, list[dict]] = {}
+    for issue in _list_issues(api, state="open"):
+        key = issue_key(issue)
+        if key and (not project or key.split("|", 1)[0] == project):
+            groups.setdefault(key, []).append(issue)
+    done = []
+    for group in groups.values():
+        kept: list[dict] = []
+        for issue in sorted(group, key=lambda i: ("triage: needs-triage" in _label_names(i), i["number"])):
+            same = [k for k in kept if not different_bugs(k, issue)]
+            original = max(same, key=lambda k: bugs.likeness(issue_signature(k), issue_signature(issue)), default=None)
+            if original is None:
+                kept.append(issue)
+                continue
+            if limit and len(done) >= limit:
+                return done
+            close_duplicate(api, issue, original, dry_run=dry_run, log=log)
+            done.append((issue["number"], original["number"]))
+            if pause and not dry_run:
+                time.sleep(pause)
+    return done
+
+
+def close_duplicate(api: Api, issue: dict, original: dict, dry_run: bool = False, log=print) -> None:
+    """Close an issue whose bug an older open issue has, and take its marker away.
+
+    Without the marker, fuzzing never matches the closed copy, so later hits go to the original. The text
+    keeps the input, which :func:`kept_inputs` finds when the original looks fixed. The note stands in the
+    text, not in a comment, so that one edit does it all.
     """
     num, b = issue["number"], issue.get("body") or ""
     body = _MARKER_RE.sub(lambda m: f"<!-- biofuzz-duplicate-of: #{original['number']} {m.group(1)} -->", b, count=1)
+    note = (f"> **Duplicate of #{original['number']}.** Both fail at the same place in the same way, so bio-fuzz tracks the bug "
+            "there. If this input still fails after that issue is fixed, it gets a new issue.\n\n")
+    body = note + body
     log(f"#{num} is a duplicate of #{original['number']}; closing")
     if not dry_run:
-        api("POST", f"issues/{num}/comments", {"body": f"Duplicate of #{original['number']}. Both saved inputs spend their "
-                                               "time in the same place, so bio-fuzz now gives them one signature and "
-                                               "keeps tracking the bug there."})
-        api("PATCH", f"issues/{num}", {"state": "closed", "state_reason": "not_planned", "body": body})
+        links._patient(api, "PATCH", f"issues/{num}", {"state": "closed", "state_reason": "not_planned", "body": body}, log)
     issue["body"], issue["state"] = body, "closed"
 
 

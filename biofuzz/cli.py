@@ -145,12 +145,67 @@ def cmd_file_issues(a) -> int:
     return 0
 
 
+def _replay_alone(project, target: str, data: bytes) -> tuple[int, dict | None]:
+    """Exit code (not 0: it fails) and finding of one saved input. It gets less time than a filing replay."""
+    unit = int(project.option(target, "timeout", 25))
+    env = campaign._env(project, target, None)
+    env["BIOFUZZ_HANG_SECONDS"] = str(unit)
+    env["BIOFUZZ_REPLAY_SCALE"] = "0.25"  # below the filing line (0.5), see harness.replay_scale
+    finding = None
+    with tempfile.NamedTemporaryFile(suffix=".bin", delete=False) as fh:
+        fh.write(data)
+    try:
+        res = subprocess.run([sys.executable, str(project.harness(target)), "--finding", fh.name], env=env,
+                             capture_output=True, text=True, errors="replace", timeout=unit * 3 + 60)
+        rc = res.returncode
+        if rc == 1:
+            try:  # the JSON record is the last thing printed; the project may print before it
+                finding = json.loads(res.stdout[res.stdout.rindex("\n{\n") + 1:] if "\n{\n" in res.stdout
+                                     else res.stdout)
+            except ValueError:
+                finding = None
+            if not finding:  # a hang stopped by the wall-clock watchdog prints stack samples instead
+                pick = campaign.hang_pick(project, res.stderr)
+                if pick:
+                    finding = {"kind": "hang", "signature": f"hang in {pick}"}
+    except subprocess.TimeoutExpired:
+        rc = -1
+    os.unlink(fh.name)
+    return rc, finding
+
+
+def _retest_kept_inputs(project, api, issue: dict, a) -> int:
+    """An issue was closed as fixed: replay the other inputs that it stood for, and file those that still fail."""
+    found = []
+    for target, data in issues.kept_inputs(api, issue):
+        if target not in project.targets or _replay_alone(project, target, data)[0] == 0:
+            continue
+        with tempfile.TemporaryDirectory() as tmp:
+            kind = "timeout" if issues.issue_signature(issue).split("|", 2)[-1].startswith("hang") else "crash"
+            path = Path(tmp) / f"{kind}-saved"
+            path.write_bytes(data)
+            f = campaign.classify_artifact(project, target, path)
+        if f.get("reproduced") is False:
+            continue
+        f.pop("note", None)
+        k = project.suppressed(target, f["signature"])
+        found.append({**f, "target": target, "known_when_written": project.known(target, f["signature"]),
+                      **({"suppressed": {"reason": k.reason, "link": k.link}} if k else {})})
+    print(f"#{issue['number']}: {len(found)} of its other inputs still fail")
+    if found:
+        report = {"project": project.name, "display_name": project.display_name or project.name, "repo": project.repo,
+                  "upstream_commit": a.upstream_commit, "environment": _environment(project),
+                  "targets": [{"target": f["target"], "stats": {}, "findings": [f]} for f in found]}
+        issues.file_issues(report, api, run_url=a.run_url, dry_run=a.dry_run, only_open=True)
+    return len(found)
+
+
 def cmd_verify_issues(a) -> int:
     """Replay the saved input of every open issue at the current upstream commit."""
     project = load_project(a.project)
     api = _api(a)
     where = f"{project.name} commit {a.upstream_commit[:10] or '(unknown)'}" + (f" ([run]({a.run_url}))" if a.run_url else "")
-    seen: dict[str, dict] = {}  # signature -> the oldest open issue that has it
+    seen: dict[str, dict] = {}  # bug -> the oldest open issue that has it
     for issue, data in sorted(issues.open_issue_inputs(api, project.name, a.target), key=lambda x: x[0]["number"]):
         target = issues._MARKER_RE.search(issue["body"]).group(1).split("|")[1]
         if target not in project.targets:
@@ -159,41 +214,29 @@ def cmd_verify_issues(a) -> int:
             # One version alone cannot show a difference between two: readiness.check_issues compares them.
             print(f"#{issue['number']} {issue['title']}: left to the readiness job")
             continue
-        unit = int(project.option(target, "timeout", 25))
-        with tempfile.NamedTemporaryFile(suffix=".bin", delete=False) as fh:
-            fh.write(data)
-        env = campaign._env(project, target, None)
-        env["BIOFUZZ_HANG_SECONDS"] = str(unit)
-        env["BIOFUZZ_REPLAY_SCALE"] = "0.25"  # below the filing line (0.5), see harness.replay_scale
-        finding = None
-        try:
-            res = subprocess.run([sys.executable, str(project.harness(target)), "--finding", fh.name], env=env,
-                                 capture_output=True, text=True, errors="replace", timeout=unit * 3 + 60)
-            rc = res.returncode
-            if rc == 1:
-                try:  # the JSON record is the last thing printed; the project may print before it
-                    finding = json.loads(res.stdout[res.stdout.rindex("\n{\n") + 1:] if "\n{\n" in res.stdout
-                                         else res.stdout)
-                except ValueError:
-                    finding = None
-                if not finding:  # a hang stopped by the wall-clock watchdog prints stack samples instead
-                    pick = campaign.hang_pick(project, res.stderr)
-                    if pick:
-                        finding = {"kind": "hang", "signature": f"hang in {pick}"}
-        except subprocess.TimeoutExpired:
-            rc = -1
-        os.unlink(fh.name)
+        rc, finding = _replay_alone(project, target, data)
         if finding:
             finding["target"] = target
             issues.resign(api, issue, project.name, finding, dry_run=a.dry_run)
-        sig = issues.issue_signature(issue)
-        if rc != 0 and sig in seen:  # two issues now name the same bug: keep the older one
-            issues.close_duplicate(api, issue, seen[sig], dry_run=a.dry_run)
-            print(f"#{issue['number']} {issue['title']}: duplicate of #{seen[sig]['number']}")
+            issues.update_bug(api, issue, finding, dry_run=a.dry_run)
+        bug = issues.issue_key(issue)
+        if rc != 0 and bug in seen and not issues.different_bugs(seen[bug], issue):  # keep the older one
+            issues.close_duplicate(api, issue, seen[bug], dry_run=a.dry_run)
+            print(f"#{issue['number']} {issue['title']}: duplicate of #{seen[bug]['number']}")
             continue
-        seen.setdefault(sig, issue)
+        if rc != 0:
+            seen.setdefault(bug, issue)
         state = issues.mark_reproduction(api, issue, rc != 0, where, dry_run=a.dry_run)
         print(f"#{issue['number']} {issue['title']}: {state}")
+        if state == "closed as fixed":
+            _retest_kept_inputs(project, api, issue, a)
+    return 0
+
+
+def cmd_close_duplicates(a) -> int:
+    """Close open issues whose bug has another open issue."""
+    done = issues.close_duplicates(_api(a), a.project, pause=a.pause, limit=a.limit, dry_run=a.dry_run)
+    print(f"{len(done)} duplicates" + (" found" if a.dry_run else " closed"))
     return 0
 
 
@@ -392,6 +435,14 @@ def main(argv=None) -> int:
     s.add_argument("issues", type=int, nargs="+")
     s.add_argument("--repo", required=True)
     s.set_defaults(fn=cmd_refile_issues, dry_run=False)
+
+    s = sub.add_parser("close-duplicates", help="close open issues whose bug has another open issue")
+    s.add_argument("--project", default="", help="only issues of this project")
+    s.add_argument("--repo", required=True)
+    s.add_argument("--pause", type=float, default=2.0, help="seconds between two edits")
+    s.add_argument("--limit", type=int, default=0, help="close at most this many")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_close_duplicates)
 
     s = sub.add_parser("verify-issues", help="replay open issues' inputs; flag the ones that stopped failing")
     s.add_argument("project")

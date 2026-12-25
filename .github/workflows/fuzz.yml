@@ -140,7 +140,7 @@ jobs:
             --seconds "$SECONDS_PER_TARGET" --plateau ${{ matrix.idle_seconds }} --upstream-commit ${{ matrix.commit }}
           echo "code=$?" >> "$GITHUB_OUTPUT"
 
-      # One issue per finding signature. A known finding only updates its open issue, so fuzzing
+      # One issue per bug, whichever targets found it (biofuzz/bugs.py). A known finding only updates its open issue, so fuzzing
       # is never blocked by bugs that are already reported.
       - name: Open or update issues
         if: always() && env.FILE_ISSUES == 'true' && hashFiles(format('out/{0}/{1}/report.json', matrix.project, matrix.target)) != ''
@@ -230,6 +230,13 @@ jobs:
         with:
           pattern: fuzz-${{ matrix.project }}-*
           path: artifacts
+      # Two targets that hit a new bug at the same time each open an issue for it.
+      - name: Close open issues whose bug has another open issue
+        if: env.FILE_ISSUES == 'true'
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: biofuzz close-duplicates --project ${{ matrix.project }} --repo "${{ github.repository }}"
       - name: Check open issues on the latest releases; compare the latest release with ${{ matrix.commit }}
         env:
           GITHUB_TOKEN: ${{ github.token }}

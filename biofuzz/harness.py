@@ -56,7 +56,7 @@ import traceback
 import zlib
 from typing import Any, Callable, Iterable, Iterator, Sequence
 
-from . import search
+from . import bugs, search
 
 REPLAY = "--replay" in sys.argv or "--digest" in sys.argv
 _OFFLINE = REPLAY or any(f in sys.argv for f in ("--reproduce", "--finding", "--minimize", "--prepare"))
@@ -573,6 +573,22 @@ def classify(exc: BaseException) -> tuple[str, str, str]:
     return "crash", f"{name} in {where}{suffix}", MID
 
 
+def bug_key(exc: BaseException) -> str:
+    """What decides whether two crashes are one bug, see :mod:`biofuzz.bugs`. "" for a failure that is no crash."""
+    kind, sig, _ = classify(exc)
+    where = bugs.crash_where(sig) if kind == "crash" else ""
+    if not where:
+        return ""
+    seen = set()
+    while exc.__cause__ is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        exc = exc.__cause__
+    frames = traceback.extract_tb(exc.__traceback__)
+    f = ([f for f in frames if _is_target_frame(f.filename)] or [f for f in frames if _is_harness_frame(f.filename)] or frames)[-1]
+    library = bugs.library_name(frames[-1].filename, frames[-1].name) if frames[-1] is not f else ""
+    return bugs.crash_key(where, f.line or "", library, str(exc))
+
+
 def _raised_under_target(frames) -> bool:
     """True when the exception was raised by the target or by code the target called."""
     last_target = max((i for i, f in enumerate(frames) if _is_target_frame(f.filename)), default=-1)
@@ -651,6 +667,7 @@ def finding_record(exc: BaseException, data: bytes, target: str = "") -> dict:
         "target": target or os.environ.get("BIOFUZZ_TARGET", ""),
         "kind": kind,
         "signature": sig,
+        "bug": bug_key(exc),
         "priority": priority,
         "exception": type(root).__name__,
         "message": str(root)[:2000],
@@ -836,9 +853,9 @@ def _wrap(test_one_input: Callable[[bytes], None], time_limit: float = 0) -> Cal
 
 
 def keep_going(test_one_input: Callable[[bytes], None], findings_dir: str) -> Callable[[bytes], None]:
-    """Record each failure once per signature and continue fuzzing.
+    """Record each failure once per bug and continue fuzzing.
 
-    Each signature gets ``finding-<hash>.json`` holding the shortest input seen so far and a hit
+    Each bug (:mod:`biofuzz.bugs`) gets ``finding-<hash>.json`` holding the shortest input seen so far and a hit
     count (rewritten when a shorter input turns up and whenever the count has grown by 1%). A file
     left by an earlier restart of the same campaign is merged, not overwritten. ``found`` says where
     the failing inputs came from, see :mod:`biofuzz.search`.
@@ -851,6 +868,8 @@ def keep_going(test_one_input: Callable[[bytes], None], findings_dir: str) -> Ca
     earlier: dict[str, dict] = {}  # what earlier restarts of this campaign recorded
     recorder = search.recorder()
 
+    signatures: dict[str, set] = {}  # the ones kept for each bug: the lead and its variants
+
     def save(sig: str, rec: dict | None) -> None:
         path = os.path.join(findings_dir, f"finding-{hashlib.sha1(sig.encode()).hexdigest()[:12]}.json")
         old = None
@@ -859,7 +878,7 @@ def keep_going(test_one_input: Callable[[bytes], None], findings_dir: str) -> Ca
                 old = json.load(fh)
         if sig not in earlier:
             earlier[sig] = {"hits": 0, "found": {}} | (old or {})
-        out = old if rec is None or (old and old["input_len"] <= rec["input_len"]) else rec
+        out = old if rec is None else bugs.combine(old, rec)
         out["hits"] = earlier[sig]["hits"] + hits[sig]
         if recorder:
             out["found"] = search.merge(earlier[sig]["found"], found[sig])
@@ -873,16 +892,20 @@ def keep_going(test_one_input: Callable[[bytes], None], findings_dir: str) -> Ca
         try:
             test_one_input(data)
         except Exception as exc:  # noqa: BLE001 - every unexpected exception is a finding
-            kind, sig, priority = classify(exc)
+            kind, name, priority = classify(exc)
+            sig = bug_key(exc) or name
             n = hits[sig] = hits.get(sig, 0) + 1
             if recorder:
                 found[sig] = search.merge(found.get(sig), recorder.failure(origin))
                 if n == 1:
                     recorder.flush()
             if n == 1:
-                print(f"\n*** FINDING [{priority}] {sig}\n", file=sys.stderr, flush=True)
-            if n == 1 or len(data) < shortest[sig]:
-                shortest[sig] = len(data)
+                print(f"\n*** FINDING [{priority}] {name}\n", file=sys.stderr, flush=True)
+            names = signatures.setdefault(sig, set())
+            variant = name not in names and len(names) <= 10
+            if n == 1 or variant or len(data) < shortest[sig]:
+                names.add(name)
+                shortest[sig] = min(len(data), shortest.get(sig, len(data)))
                 save(sig, finding_record(exc, data))
             elif n >= saved[sig] * 1.01:
                 save(sig, None)
@@ -1175,12 +1198,12 @@ def _outcome(test_one_input: Callable[[bytes], None], data: bytes) -> tuple[str,
     try:
         test_one_input(data)
     except Exception as exc:  # noqa: BLE001
-        return classify(exc)[1], exc
+        return bug_key(exc) or classify(exc)[1], exc
     return "", None
 
 
 def _minimize(test_one_input: Callable[[bytes], None], path: str, separator: bytes = b"") -> None:
-    """Shrink a failing input while it keeps its signature.
+    """Shrink a failing input while it shows the same bug.
 
     Cost is (settings away from their defaults, length, sum of the bytes), so settings return to
     their defaults first, then the data gets shorter and simpler. Inputs that run out of bytes

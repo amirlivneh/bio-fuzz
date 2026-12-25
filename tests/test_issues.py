@@ -216,7 +216,7 @@ def test_an_issue_is_closed_after_its_input_passes_three_runs_in_a_row():
 
 
 def test_hang_moves_to_its_stable_frame_and_duplicates_close():
-    from biofuzz.issues import close_duplicate, existing_issues, issue_signature, resign
+    from biofuzz.issues import Tracker, close_duplicate, issue_signature, resign
 
     gh = FakeGitHub()
     for func in ("_find_gap_open", "_recover_alignments"):
@@ -228,7 +228,7 @@ def test_hang_moves_to_its_stable_frame_and_duplicates_close():
     assert issue_signature(first) == issue_signature(second)
     close_duplicate(gh, second, first, log=quiet)
     assert second["state"] == "closed" and second["state_reason"] == "not_planned"
-    assert existing_issues(gh)[issue_signature(first)]["number"] == first["number"]
+    assert Tracker(gh.issues).find("monai", stable)["number"] == first["number"]
 
 
 def test_the_introducing_commit_is_kept_by_later_hits_and_searched_again_after_a_reopen():

@@ -1,0 +1,45 @@
+# Close open issues whose bug has another open issue (biofuzz/bugs.py says which findings are one bug). Every
+# fuzzing run does this for its projects. Run it by hand after a change of the rule.
+
+name: close-duplicates
+
+on:
+  workflow_dispatch:
+    inputs:
+      project:
+        description: Only this project (empty for all)
+        default: ""
+      limit:
+        description: Close at most this many (0 for all)
+        default: "0"
+      dry_run:
+        description: Only list what would be closed
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: close-duplicates
+
+jobs:
+  close:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install pyyaml
+      - env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PROJECT: ${{ inputs.project }}
+          LIMIT: ${{ inputs.limit }}
+        run: |
+          python -u -m biofuzz.cli close-duplicates --repo "${{ github.repository }}" --project "$PROJECT" \
+            --limit "$LIMIT" --pause 5 ${{ inputs.dry_run && '--dry-run' || '' }}

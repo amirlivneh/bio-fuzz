@@ -74,11 +74,9 @@ The first such targets are `lifecycle` and `sparse_lifecycle` (anndata) and `wor
 
 ## Known bugs never block fuzzing
 
-* Python exceptions and failed checks are caught inside the harness, recorded once per
-  **signature** (the check, or the exception type, the innermost function in the project and the
-  message with its numbers blanked out; no line numbers, so a bug keeps its signature as upstream
-  code moves, but a new crash in a function with a known crash gets its own issue), and fuzzing
-  continues.
+* Python exceptions and failed checks are caught inside the harness, recorded once per bug (see
+  [One issue per bug](#one-issue-per-bug)), and fuzzing continues. Each finding has a **signature**: the
+  check, or the exception type, the innermost function in the project and the message.
 * Hangs, out-of-memory and native crashes end the libFuzzer process. The runner replays the input
   to find where it hangs or crashes (Python stack via `faulthandler`), records it, removes it from
   the corpus so it cannot crash the next start, and restarts fuzzing for the time left.
@@ -112,8 +110,29 @@ closed as *completed* is reopened if the bug comes back; *not planned* stops tra
 fuzzing, every run also replays the saved input of each open issue at the new upstream commit, and
 labels issues whose input stopped failing `no-longer-reproduces` (with one comment). After three
 such runs in a row the issue is closed as fixed; one failing run resets the count. The same replay moves an issue to a finer signature when the signature format gains
-detail (e.g. the message class) or a hang moves to a steadier frame, so the bug is not filed twice. When two open
-issues end up with one signature, the newer one is closed as a duplicate of the older one. The priority label is set once, so a priority changed by hand is kept.
+detail (e.g. the message class) or a hang moves to a steadier frame, so the bug is not filed twice. The priority label is set once, so a priority changed by hand is kept.
+
+### One issue per bug
+
+[`biofuzz/bugs.py`](../biofuzz/bugs.py) decides whether a finding is new before an issue is opened:
+
+* **Crashes** are one bug when the exception type, the function, the text of the failing line and the message are
+  the same. Quoted text and numbers in the message do not count, because they come from the input. The target
+  does not count either.
+* **Hangs and native crashes** are one bug when they stop in the same function.
+* **Wrong results** have no failing line, so each check keeps its own issue. A new issue names open issues of the
+  same target whose check has nearly the same name as a *possible duplicate*.
+
+One key can still hide a second bug. So an issue keeps the other inputs that led to it, up to 20, and an issue
+closed as a duplicate keeps its own. When an issue is closed as fixed, all these inputs are replayed. Those that
+still fail get a new issue.
+
+One function gets at most three new issues from one target's run. The others are *held* (listed in the job log)
+and filed by a later run if they still look new.
+
+Two jobs can hit a new bug at the same time and both file it. The `readiness` job then closes the newer issue. It
+leaves both open when their *Introduced by* sections prove two bugs: one names a commit, and the other input
+failed before that commit. The `close-duplicates` workflow does the same for all projects by hand.
 
 What is **not** filed: a finding of any kind that does not reproduce when its input is replayed
 alone (counted in the job summary; a wrong result or crash that needs earlier inputs comes from state

@@ -34,7 +34,7 @@ answer against an independent reference or a property that must hold. A failed c
 result**; an uncaught exception, native crash or hang is a **crash**.
 
 Fuzzing runs every 6 hours on GitHub Actions against the latest upstream commit. Known bugs never
-block it: a failure is recorded once per signature and fuzzing continues.
+block it: a failure is recorded once per bug and fuzzing continues.
 
 ## Issues
 

@@ -35,7 +35,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import harness, search
+from . import bugs, harness, search
 from .project import Project
 
 DONE_RE = re.compile(r"#(\d+)\s+(?:DONE|INITED|NEW|REDUCE|pulse)\s+cov: (\d+) ft: (\d+) corp: (\d+)/")
@@ -431,11 +431,11 @@ def classify_artifact(project: Project, target: str, path: Path) -> dict:
 
 
 def _merge_native(findings: Path, rec: dict) -> None:
-    path = findings / f"finding-{hashlib.sha1(rec['signature'].encode()).hexdigest()[:12]}.json"
+    path = findings / f"finding-{hashlib.sha1(bugs.identity(rec).encode()).hexdigest()[:12]}.json"
     if path.exists():
         old = json.loads(path.read_text())
         hits, found = old.get("hits", 1) + 1, search.merge(old.get("found"), rec.get("found"))
-        old = rec if rec["input_len"] < old["input_len"] else old
+        old = bugs.combine(old, rec)
         path.write_text(json.dumps({**old, "hits": hits, "found": found}, indent=1))
     else:
         path.write_text(json.dumps(rec, indent=1))
@@ -587,7 +587,7 @@ def _merge_worker_findings(findings: Path) -> None:
                 old = json.loads(dest.read_text())
                 hits = old.get("hits", 1) + rec.get("hits", 1)
                 found = search.merge(old.get("found"), rec.get("found"))
-                rec = old if old["input_len"] <= rec["input_len"] else rec
+                rec = bugs.combine(old, rec)
                 rec["hits"] = hits
                 rec["found"] = found
             dest.write_text(json.dumps(rec, indent=1))
@@ -629,7 +629,7 @@ def confirm_findings(project: Project, target: str, findings: Path, run: dict) -
             pick = hang_pick(project, err) if rc == 1 and not again else None
             if again and again.get("kind") == "hang" or pick or rc in harness.OOM_EXITS:
                 continue
-        elif again and again.get("signature") == rec["signature"]:
+        elif again and bugs.identity(again) == bugs.identity(rec):
             continue
         run["unreproduced"][kind] = run["unreproduced"].get(kind, 0) + rec.get("hits", 1)
         print(f"{rec['signature']}: the input passes when replayed alone; not a finding", flush=True)
@@ -662,11 +662,11 @@ def minimize_findings(project: Project, target: str, findings: Path, total_secon
                 new = json.loads(dst.read_text())
             except json.JSONDecodeError:
                 continue
-        if new.get("signature") != rec["signature"]:
+        if bugs.identity(new) != bugs.identity(rec):
             continue
         new["hits"] = rec.get("hits", 1)
         new["minimized"] = {"from": rec["input_len"], "to": new["input_len"]}
-        for k in ("note", "suppressed", "found"):
+        for k in ("note", "suppressed", "found", "variants"):
             if k in rec:
                 new[k] = rec[k]
         path.write_text(json.dumps(new, indent=1))
