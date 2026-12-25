@@ -19,6 +19,8 @@ Each input draws expression data with a grouping, the settings preset, and one o
    ``sc.metrics.confusion_matrix`` vs ``pandas.crosstab``.
 7. ``sc.tl.marker_gene_overlap`` (overlap count, overlap coefficient, Jaccard; normalization; markers
    by number or by adjusted p-value) vs set arithmetic, and its documented refusals.
+8. The ``out`` argument of seven tools: ``out=True`` returns the result and leaves the object
+   alone, an accessor names the one place of the result, and a place of the wrong kind is refused.
 """
 
 import warnings
@@ -351,7 +353,79 @@ def overlap(p, adata):
                   got="; ".join(diffs)[:1500])
 
 
-FUNCTIONS = [aggregate, leiden, paga, dendrogram, score_genes, metrics, overlap]
+def outputs(p, adata):
+    """Where a tool puts its result: returned (``out=True``), at a place that the caller names, or refused."""
+    from anndata.acc import A
+
+    n = adata.n_obs
+    graph(adata, min(p.int(2, 8), n))
+    seed = p.int(0, 3)
+    genes = list(adata.var_names[: max(1, min(2, adata.n_vars))])
+    tool = p.pick(["leiden", "score_genes", "umap", "diffmap", "draw_graph", "tsne", "embedding_density"])
+    harness.feature("output of", tool)
+    calls = {
+        "leiden": (lambda **k: sc.tl.leiden(adata, rng=seed, flavor="igraph", n_iterations=2, directed=False, **k), "obs", True),
+        "score_genes": (lambda **k: sc.tl.score_genes(adata, genes, ctrl_size=1, n_bins=2, rng=seed, **k), "obs", False),
+        "umap": (lambda **k: sc.tl.umap(adata, rng=seed, maxiter=2, **k), "obsm", True),
+        "diffmap": (lambda **k: sc.tl.diffmap(adata, n_comps=min(4, n - 1), rng=seed, **k), "obsm", False),
+        "draw_graph": (lambda **k: sc.tl.draw_graph(adata, random_state=seed, layout="fr", **k), "obsm", False),
+        "tsne": (lambda **k: sc.tl.tsne(adata, rng=seed, use_rep="X", perplexity=2, **k), "obsm", True),
+        "embedding_density": (lambda **k: sc.tl.embedding_density(adata, basis="umap", **k), "obs", True),
+    }
+    call, kind, legacy_key = calls[tool]
+    why = "The out argument says where a result goes. A result at another place, or a changed object after out=True, breaks pipelines that rely on it."
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        if tool == "embedding_density":
+            with harness.rejects(strict=True) as r:
+                sc.tl.umap(adata, rng=0, maxiter=2)
+            if not r.ok:
+                return
+
+        def places():
+            return set(adata.obs.columns), set(adata.obsm), set(adata.uns)
+
+        before = places()
+        harness.code(f"value = sc.tl.{tool}(adata, ..., out=True)", f"sc.tl.{tool}(adata, ..., out=A.{kind}['mine'])")
+        with harness.rejects(strict=True) as r:
+            value = call(out=True)
+        if not r.ok:
+            return
+        harness.check(value is not None, f"sc.tl.{tool}(out=True) returns nothing", check=f"out=True returns the result ({tool})", why=why)
+        harness.check(places() == before, f"sc.tl.{tool}(out=True) also writes into the object", check=f"out=True leaves the object alone ({tool})", expected=sorted(before[0] | before[1]),
+                      got=sorted((places()[0] | places()[1] | places()[2]) - (before[0] | before[1] | before[2])), why=why)
+        target = getattr(A, kind)["mine"]
+        with harness.rejects(strict=True) as r:
+            nothing = call(out=target)
+        if not r.ok:
+            return
+        store = adata.obs if kind == "obs" else adata.obsm
+        harness.check(nothing is None and "mine" in store, f"sc.tl.{tool}(out=A.{kind}['mine']) does not write its result there", check=f"out names the place ({tool})", expected="mine",
+                      got=sorted(set(store.keys()) - (before[0] if kind == "obs" else before[1])), why=why)
+        extra = (places()[0] - before[0] - {"mine"}) | (places()[1] - before[1] - {"mine"})
+        harness.check(not extra, f"sc.tl.{tool}(out=...) also writes its result at another place", check=f"out writes one result ({tool})", expected=[], got=sorted(extra), why=why)
+        if "mine" in store and value is not None and tool != "umap":  # UMAP is not reproducible for one seed (a known finding)
+            got, want = np.asarray(store["mine"]), np.asarray(value)
+            same = got.shape == want.shape and (np.allclose(got.astype(float), want.astype(float), equal_nan=True, atol=1e-5) if got.dtype.kind in "fiu" else list(got) == list(want))
+            harness.check(same, f"sc.tl.{tool} stores another result with out=A.{kind}[...] than it returns with out=True", check=f"out=True equals the stored result ({tool})",
+                          expected=np.asarray(value).tolist()[:6], got=np.asarray(store["mine"]).tolist()[:6], why=why)
+        wrong = getattr(A, "obsm" if kind == "obs" else "layers")["wrong"]
+        try:
+            call(out=wrong)
+        except (TypeError, ValueError):
+            pass
+        else:
+            harness.check(False, f"sc.tl.{tool} accepts an out place of the wrong kind", check=f"out of the wrong kind is refused ({tool})", expected="TypeError", got=repr(wrong), why=why)
+        if legacy_key:
+            try:
+                call(out=target, key_added="older")
+            except TypeError:
+                pass
+            else:
+                harness.check(False, f"sc.tl.{tool} accepts out together with key_added", check=f"out and key_added together are refused ({tool})", expected="TypeError", got="a result", why=why)
+
+
+FUNCTIONS = [aggregate, leiden, paga, dendrogram, score_genes, metrics, overlap, outputs]
 
 
 def test_one_input(data: bytes) -> None:
