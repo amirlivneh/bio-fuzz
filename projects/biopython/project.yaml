@@ -45,6 +45,9 @@ known_issues:
     reason: GC123 leaves out U, so it returns too high a GC content for RNA. Biopython has a report of this already.
     link: https://redirect.github.com/biopython/biopython/issues/5494
     targets: [sequtils]
+  - match: "^behavior change: mktest: old and new$"
+    reason: The development branch corrected the G-test of the McDonald-Kreitman test. The new p-value is the right one (it equals SciPy's).
+    targets: [codon]
 # Bugs that were known when their test was written: the issue says so (docs/adding-a-project.md).
 known_when_written:
   - {match: "^wrong result: flexibility windows$", how: local run, targets: [sequtils]}

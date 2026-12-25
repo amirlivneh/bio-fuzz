@@ -155,6 +155,8 @@ def test_one_input(data: bytes) -> None:
     if got is None:
         return
     fmt, opt, body = got
+    if not filefuzz.plausible(fmt, body):
+        return
     harness.feature("format", fmt)
     harness.note("format", fmt)
     harness.note("file", body[:400])

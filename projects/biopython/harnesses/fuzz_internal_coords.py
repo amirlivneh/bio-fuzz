@@ -173,7 +173,7 @@ def mode_peptide(p):
                 check(abs(dist - value) < 2e-3, "Two bonded atoms are not at the bond length that was set", "peptide: atoms at the set length", value, dist)
         else:
             got = ric.get_angle(key)
-            ok = got is not None and angle_gap(got, value) < 0.05
+            ok = got is not None and angle_gap(got, value) < 0.25  # the standard geometry that peptides are built from closes to about 0.2 degrees; measured structures are exact
         check(ok, f"An angle or length measured from the rebuilt atoms differs from the value that {how} set", f"peptide: measured after {how}", value, got)
     with harness.rejects(strict=True) as r:
         report = structure_rebuild_test(structure)

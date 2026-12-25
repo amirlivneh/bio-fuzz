@@ -61,7 +61,8 @@ def use_new(aln, opt):
                       "memory of the Python process.")
     with harness.rejects() as r:
         text = rows(aln)
-    if not r.ok:
+        letters = not any(isinstance(aln[i], list) for i in range(n_rows))
+    if not r.ok or not letters:  # a tabular file without the letters of its sequences gives an empty list per row
         return
     harness.check(len(text) == n_rows and all(len(t) == n_cols for t in text),
                   "An alignment's rows do not have the length its shape reports", check="rows match shape", priority=harness.MID,
@@ -116,6 +117,8 @@ def test_one_input(data: bytes) -> None:
     if got is None:
         return
     (kind, fmt), opt, body = got
+    if not filefuzz.plausible(fmt, body):
+        return
     filefuzz.forget_parser_state()
     harness.feature("format", kind, fmt)
     harness.note("reader", f"Bio.{kind}.parse(..., {fmt!r})")

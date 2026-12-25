@@ -33,6 +33,7 @@ import warnings
 from biofuzz import harness
 
 with harness.instrumented_imports("Bio"):
+    import Bio
     from Bio import AlignIO, SeqIO
     from Bio.AlignIO.MafIO import MafIndex
     from Bio.Seq import MutableSeq, Seq, complement, complement_rna, reverse_complement, reverse_complement_rna, back_transcribe, transcribe
@@ -161,7 +162,8 @@ def mode_sff(p):
     with open(path, "rb") as handle:
         original = handle.read()
     if use_index and not xml:
-        check(out.getvalue() == original, "Reads read from an SFF file are written as another file", "sff: stable file", len(original), len(out.getvalue()), MID)
+        check(out.getvalue() == original, "Reads read from an SFF file are written as another file", "sff: stable file", len(original) - len(Bio.__version__),
+              len(out.getvalue()) - len(Bio.__version__), MID)  # the file holds the version of Biopython that wrote it
 
 
 # --- maf --------------------------------------------------------------------------------------------------------------

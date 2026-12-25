@@ -52,6 +52,27 @@
 
 The workflows pick up new projects and targets automatically.
 
+## Findings that are not worth an issue
+
+Before you commit a harness, run it for a few minutes and check every finding by hand. Each one must be a bug that a
+user can meet with ordinary input. Fix the harness when a finding is a mistake of the test, the right answer to bad
+input, or a bug that only empty, tiny or contrived input shows. These causes were seen most often:
+
+| Cause | How to avoid it |
+| --- | --- |
+| The file is damaged in a way that no program writes: control bytes, numbers of 20 digits, counts larger than the file | Skip it before the check. See `plausible` and `complete_blast` in `projects/biopython/harnesses/filefuzz.py` |
+| The error comes from reading the damaged input, inside a block that tests what happens afterwards | Read the whole input first, inside `harness.rejects()`, and test only what was accepted |
+| Seeds are cut in the middle, so no seed is a complete file | Shorten test files by whole records |
+| The value is outside the documented range, or a required option is missing | Draw only values that the documentation allows |
+| Input is empty, has one element or one constant value | Start from sizes that people use; test the empty case only if the documentation names it |
+| The tolerance is a guess | Derive it from the precision and size of the values, or compare in float64 |
+| The reference is wrong or uses another convention | Check the reference on published or hand-computed values first |
+| Values depend on the order of a set, the time, a version string or random numbers | Sort them, remove them, or set the seed |
+| An optional dependency is missing | Add it to `install`, or skip the function |
+| The result is of another type than the test expects, such as a list instead of text | Check the type before the comparison |
+
+The daily review closes such issues and fixes their harness: [Reviewing new issues](issue-review.md).
+
 ## Bugs you already know
 
 You often know a bug before continuous fuzzing reports it, because you read the code or saw the failure in a local

@@ -165,10 +165,10 @@ def mode_types(p):
         check(False, "An index past the last alignment is accepted", "types: index out of range", "IndexError", "an alignment", MID)
     # The printed form: both rows without gaps are the aligned parts of the sequences.
     printed = format(first, "")
-    if form_a in ("Seq", "MutableSeq", "bytes") and form_b in ("Seq", "MutableSeq", "bytes"):
+    if form_a in ("Seq", "MutableSeq") and form_b in ("Seq", "MutableSeq"):  # bytes print as numbers, by design
         want_text = format(text_alignments[0], "")
-        check(printed == want_text, "The printed alignment of bytes or Seq objects differs from the printed alignment of the same text", "types: printed",
-              want_text, printed, LOW, "A caller who prints an alignment of bytes gets numbers or another layout than for text.")
+        check(printed == want_text, "The printed alignment of Seq objects differs from the printed alignment of the same text", "types: printed",
+              want_text, printed, LOW, "A caller who prints an alignment of Seq objects gets another layout than for text.")
 
 
 # --- short ------------------------------------------------------------------------------------------------------------
@@ -638,6 +638,8 @@ def mode_unicode(p):
     if coordinates(first) != coordinates(twin):
         return
     top, bottom = ("".join(back.get(c, c) for c in row) for row in (twin[0], twin[1]))
+    if top.isascii() and bottom.isascii():
+        return  # the aligned parts are ASCII, so they are printed in the layout for ASCII, with names and positions
     pattern = "".join("|" if a == b else "-" if "-" in (a, b) else "." for a, b in zip(top, bottom))
     want = f"{top}\n{pattern}\n{bottom}\n"
     check(text == want, "A printed alignment of text outside ASCII shows other rows than the alignment holds", "unicode: printed alignment",

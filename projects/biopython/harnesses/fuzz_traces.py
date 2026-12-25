@@ -26,6 +26,7 @@ import datetime
 import io
 import struct
 
+import filefuzz
 from biofuzz import harness
 import numpy as np
 
@@ -300,6 +301,8 @@ def mode_damaged(p):
     harness.feature("damaged", kind)
     harness.attach("input.bin", bytes(body).decode("latin-1"))
     harness.note("damaged file", dict(kind=kind, size=len(body)))
+    if kind != "cel" and not filefuzz.plausible(kind, bytes(body)):
+        return
     with harness.rejects():
         if kind == "cel":
             CelFile.read(io.BytesIO(bytes(body)))

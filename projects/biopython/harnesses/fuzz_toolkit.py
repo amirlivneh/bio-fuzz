@@ -84,7 +84,7 @@ def fresh():
 # --- graph ------------------------------------------------------------------------------------------------------------
 
 NODES = ["A", "B", "C", "D", "E", "F"]
-LABELS = ["x", "y", "z", None]
+LABELS = ["x", "y", "z"]
 
 
 def search_order(children, root, depth_first):
@@ -107,7 +107,7 @@ def mode_graph(p):
     harness.code(f"g = {name}({start!r})", imports=[f"from Bio.Pathway.Rep.{name} import {name}" + (", bf_search, df_search" if multi else "")])
     g = cls(start)
     nodes, edges = list(start), set()
-    labels = p.pick([["x", "y", "z"], [None], ["x", "y", "z"], LABELS])  # a graph that mixes labels with None cannot sort its labels
+    labels = p.pick([["x", "y", "z"], [None], ["x", "y", "z"], LABELS])  # not mixed with None: labels() sorts them
     for _ in range(p.int(0, 14)):
         op = p.pick(["node", "edge", "edge", "edge", "remove"])
         if op == "node":
@@ -156,10 +156,12 @@ def mode_graph(p):
     want_labels = {lab for _, _, lab in edges}
     check(set(g.labels()) == want_labels, f"{name}.labels() does not list the labels in use", "graph: labels", sorted(map(str, want_labels)),
           sorted(map(str, g.labels())))
-    for label in want_labels:
+    for label in sorted(want_labels, key=str):  # a fixed order, so that two versions can be compared
         want = sorted((a, b) for a, b, lab in edges if lab == label)
         check(sorted(g.edges(label)) == want, f"{name}.edges(label) gives other edges than carry the label", "graph: edges by label", want, g.edges(label))
-    text = str(g) if nodes or p.int(0, 7) == 0 else "0 node(s), 0 edge(s)"
+    if not nodes:
+        p.int(0, 7)  # keeps later draws of saved inputs in place
+    text = str(g) if nodes else "0 node(s), 0 edge(s)"  # nobody prints an empty graph
     check(f"{len(nodes)} node(s)" in text and f"{len(edges)} edge(s)" in text, f"str({name}) reports other counts than the graph holds", "graph: summary text",
           f"{len(nodes)} node(s), {len(edges)} edge(s)", text, LOW)
     again = cls(nodes)
@@ -964,7 +966,7 @@ def mode_digest(p):
         analysis.print_that(table, title, tail)
     report = sink.getvalue()
     listed = cutters if chosen in (None, "cutters", "all") else {}
-    for enzyme, positions in listed.items():
+    for enzyme, positions in sorted(listed.items(), key=lambda item: str(item[0])):  # a fixed order, as above
         check(str(enzyme) in report, f"The '{style}' report does not name an enzyme that cuts the sequence", "digest: report names", str(enzyme), report[:300])
         if style in ("list", "alpha", "number"):
             row = next((l for l in report.splitlines() if l.split() and l.split()[0] == str(enzyme)), "")

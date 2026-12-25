@@ -1,0 +1,72 @@
+# Reviewing new issues
+
+An open issue should describe a bug that a user can meet with ordinary input, and no other open issue should describe
+the same bug. Fuzzing also produces findings that are not bugs, real bugs that nobody will meet, and one bug in several
+forms. A scheduled Claude session reviews every new issue once a day, closes those three kinds, and changes bio-fuzz so
+that the same kind is not filed again. This page is its playbook.
+
+## Which issues to review
+
+Review every open issue with the label `triage: needs-triage`, in every project. An issue without that label has been
+reviewed. When a day brings more issues than one session can check with care, take the highest priority first and
+leave the label on the others.
+
+## Verdicts
+
+| Verdict | Meaning | What to do |
+| --- | --- | --- |
+| Valid | Ordinary input gives a wrong result, a crash, a hang or a misleading failure | Replace `triage: needs-triage` with `triage: confirmed` and leave the issue open |
+| Valid but minor | The code is wrong, but only rare, tiny, empty or contrived input shows it | Fix the harness, then close the issue as *not planned* |
+| Not valid | The project is right, or bio-fuzz made a mistake | Fix the harness, then close the issue as *not planned* |
+| Duplicate | One upstream fix would solve this issue and another open issue | Fix the cause of the second issue, then close the newer one as *not planned* with the comment "Duplicate of #N" |
+
+bio-fuzz never opens or reopens an issue for a bug whose issue was closed as *not planned*. So closing keeps this bug
+away, and the harness fix keeps its relatives away. Close as *not planned* only, never as *completed*: a completed
+issue opens again at the next hit.
+
+## How to decide
+
+1. Replay the saved input alone on the development branch: `biofuzz reproduce projects/<project> <target> <input file>`.
+   An input that passes proves nothing by itself, because a harness change can give the saved bytes another meaning.
+   Run the script in the issue too.
+2. Read the upstream function and its documentation. Is the input allowed? Is the result documented?
+3. Try the same call with **ordinary input**: the project's own test files and examples, typical sizes, default
+   settings, real sequences or structures. For a file parser, cut a real file short or remove a field.
+   Count how often it fails (for example "6 of 50 runs"), not only whether it can fail.
+4. For a wrong number, compute the reference in a second way: another library, float64, or by hand.
+5. Decide. When you are not sure, leave the issue open with `triage: needs-triage` and say what is missing.
+
+Do not call an issue invalid because the error is easy to avoid, or because upstream has not answered. A hang or a
+silent wrong result on a file that was cut short is valid. An unclear error message for a file that no program writes
+is not.
+
+## Fix the harness
+
+* Change the harness, not the list of issues: narrow the input, correct the reference, or set the tolerance from
+  the arithmetic. [Findings that are not worth an issue](adding-a-project.md#findings-that-are-not-worth-an-issue)
+  lists the causes seen so far. Add a line there for a new cause.
+* Use `known_issues` in `project.yaml` only when the harness cannot tell the cases apart, and give the reason.
+* Then replay the saved inputs of the **other** open issues of that target. A valid issue whose input the harness now
+  skips would close as fixed. Check that a short local run still finds that bug, so that the next run saves a new input.
+* Keep saved inputs decoding the same way: add new draws at the end, and skip unwanted input after it is decoded.
+* Run `python -m pytest tests`, and commit directly to `main`.
+
+## Find duplicates
+
+`biofuzz close-duplicates` closes the issues that share a bug key ([One issue per bug](how-it-works.md#one-issue-per-bug)).
+It cannot see one bug behind different errors or wrong results. So for each new issue, also:
+
+1. Read the open issues of the same upstream function, class or file format, and the ones that its
+   "Possible duplicate of" note names.
+2. Name the upstream lines that need to change for each. The same lines mean one bug. The same function or the same
+   message does not: two bugs can share both.
+3. When "Introduced by" names two different commits, keep both issues.
+
+Then prevent the next one. Where the harness checks one result in several ways, let the first failed check end the
+input, or give the related checks one `check` name. Where a broken value fails later in many places, check it once
+at its source. Where the bug key separates two forms of one error, change `biofuzz/bugs.py` and add a test.
+
+## Issues that closed as fixed
+
+Look at the issues that closed as *completed* in the last days. When upstream did not change the function, run the
+script in the issue. Reopen the issue if the script still fails.

@@ -3,7 +3,8 @@
 
 ``searchio`` only reads BLAST XML. ``Bio.Blast`` also writes it, in both NCBI layouts (``XML`` and
 ``XML2``), and its records are lists of hits that hold alignments. Each input is a BLAST XML file
-that starts from one of Biopython's test files. For a file that is accepted:
+that starts from one of Biopython's test files. For a complete file that BLAST could have written
+(``filefuzz.complete_blast``):
 
 1. Written as XML or XML2 and read back, it has the same queries, the same hits in the same order,
    and the same number of alignments, scores and coordinates for each hit.
@@ -58,6 +59,10 @@ def test_one_input(data: bytes) -> None:
     harness.code("records = Blast.parse('input.xml')", "stream = io.BytesIO()", f"Blast.write(records, stream, fmt={fmt!r})", "stream.seek(0)",
                  "for record in Blast.parse(stream):", "    print(record.query.id, [(hit.target.id, len(hit)) for hit in record])",
                  imports=["import io", "from Bio import Blast"])
+    if not filefuzz.complete_blast(body):  # not a file that BLAST writes: refusing it is right, whatever the error
+        with harness.rejects():
+            load(body)
+        return
     with harness.rejects() as r:
         records, found = load(body)
         before = summary(found)
@@ -120,7 +125,7 @@ def accepts(fmt, body):
 
 
 def seeds():
-    return filefuzz.seeds(FORMATS, accepts, filefuzz.test_files("Blast", suffixes=(".xml",)), per_format=40)
+    return filefuzz.seeds(FORMATS, accepts, filefuzz.small_blast_files(), per_format=80)
 
 
 def tokens():

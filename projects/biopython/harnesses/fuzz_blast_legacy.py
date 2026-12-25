@@ -3,7 +3,8 @@
 
 Biopython has two readers for the same BLAST XML files. ``NCBIXML`` is the older one and many
 scripts still use it. Each input is a BLAST XML file that starts from one of Biopython's test
-files. For a file that ``NCBIXML`` accepts:
+files. For a complete file that BLAST could have written (``filefuzz.complete_blast``) and
+that ``NCBIXML`` accepts:
 
 1. ``NCBIXML.read`` returns the only record of a file with one record, and refuses a file with no
    record or with several.
@@ -96,6 +97,10 @@ def test_one_input(data: bytes) -> None:
                  "for record in Blast.parse('input.xml'):",
                  "    print(record.query.id, [(hit.target.id, [(a.score, a.annotations['evalue']) for a in hit]) for hit in record])",
                  imports=["from Bio import Blast", "from Bio.Blast import NCBIXML"])
+    if not filefuzz.complete_blast(body):  # not a file that BLAST writes: refusing it is right, whatever the error
+        with harness.rejects():
+            old_records(body)
+        return
     with harness.rejects() as r:
         records = old_records(body)
         before = old_summary(records)
@@ -170,43 +175,8 @@ def accepts(fmt, body):
     return bool(old_records(body, limit=1))
 
 
-def keep_first(body: bytes, tag: bytes, count: int) -> bytes:
-    """``body`` without the ``<tag>`` blocks after the first ``count`` ones of each parent block."""
-    pattern = re.compile(rb"<" + tag + rb">.*?</" + tag + rb">\s*", re.S)
-    out, last, kept, parent_end = [], 0, 0, -1
-    for m in pattern.finditer(body):
-        between = body[last: m.start()]
-        if between.strip():  # text between two blocks: a new parent starts
-            kept = 0
-        out.append(between)
-        if kept < count:
-            out.append(m.group(0))
-        kept += 1
-        last = m.end()
-    out.append(body[last:])
-    return b"".join(out)
-
-
-def small_files():
-    """Biopython's BLAST XML test files, cut to a few hits and alignments so that each one stays a whole file."""
-    root = harness.upstream("Tests", "Blast")
-    if root is None:
-        return []
-    out = []
-    for path in sorted(root.glob("*.xml"), key=lambda q: (q.stat().st_size, q.name)):
-        body = path.read_bytes()
-        if len(body) > 4_000_000:
-            continue
-        for tag, count in ((b"Hsp", 2), (b"Hit", 3), (b"Iteration", 2), (b"BlastOutput2", 2), (b"Hit", 1), (b"Hsp", 1), (b"Iteration", 1)):
-            if len(body) > 6000:
-                body = keep_first(body, tag, count)
-        if len(body) <= 16000:  # max_len of the target in project.yaml, less the two option bytes
-            out.append((path.name, body))
-    return out
-
-
 def seeds():
-    return filefuzz.seeds(FORMATS, accepts, small_files(), per_format=80)
+    return filefuzz.seeds(FORMATS, accepts, filefuzz.small_blast_files(), per_format=80)
 
 
 def tokens():

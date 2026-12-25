@@ -18,6 +18,7 @@ Every record is also printed and walked, for hangs and crashes of the interprete
 import importlib
 import io
 import os
+import re
 import tempfile
 import urllib.request
 
@@ -209,7 +210,7 @@ def use(name, rec, opt, body):
             with harness.rejects() as rb:
                 back = list(phenotype.parse(io.StringIO(handle.getvalue()), "pm-json"))
             complete = len({len(v) for v in wells.values()}) == 1 and all(t == t and v == v and abs(v) < 1e300 for sig in wells.values() for t, v in sig)
-            if rb.ok and len(back) == 1 and complete and all(isinstance(k, str) and k.isalnum() for k in wells):
+            if rb.ok and len(back) == 1 and complete and all(isinstance(k, str) and re.fullmatch(r"[A-Z]+\d+", k) for k in wells):
                 have = {x.id: sorted(x._signals.items()) for x in back[0]}
                 harness.check(have == wells, "A phenotype-microarray plate changes when written as JSON and read back",
                               check="phenotype JSON keeps signals", expected=sorted(wells.items())[:4], got=sorted(have.items())[:4],
@@ -219,7 +220,8 @@ def use(name, rec, opt, body):
         with harness.rejects() as r:
             mod, _ = reader("genepop")
             whole = mod(io.StringIO(filefuzz.text(body)))
-        if r.ok:
+        # The format wants a name for every individual; the readers are free to differ on a line without one.
+        if r.ok and all(name.strip() for pop in whole.populations for name, _ in pop):
             harness.check([len(p) for p in whole.populations] == [len(p) for p in rec["populations"]],
                           "The two GenePop readers find different numbers of individuals in the same file",
                           check="GenePop readers agree on individuals", expected=[len(p) for p in whole.populations],
@@ -313,6 +315,8 @@ def test_one_input(data: bytes) -> None:
     if got is None:
         return
     name, opt, body = got
+    if not filefuzz.plausible(name, body):
+        return
     _, module, func, _how = READERS[NAMES.index(name)]
     harness.feature("reader", name)
     harness.note("reader", f"{module}.{func}")
