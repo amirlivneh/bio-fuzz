@@ -1277,8 +1277,86 @@ def function_tokens(p):
                   why="A site annotation such as an active site is part of the function prompt of ESM3. When it is dropped, the model generates "
                       "without it and no error tells the user.")
 
+def bond_table(p):
+    """``load_stereo_chemical_props`` and ``make_atom14_dists_bounds`` on a bond table that the harness writes."""
+    import shutil
+
+    from esm.utils import residue_constants as rc
+
+    why = ("The table gives the ideal bond lengths and angles of every amino acid. The bounds that follow from it decide which predicted bonds "
+           "count as violations, so a wrong bound hides a broken structure or flags a good one.")
+    bonds, angles = {}, {}
+    for letter in rc.restypes:
+        name = rc.restype_1to3[letter]
+        atoms = [a for a in rc.restype_name_to_atom14_names[name] if a]
+        bonds[name] = [(atoms[i], atoms[i + 1], round(1.2 + 0.01 * p.int(0, 40), 3), round(0.005 * p.int(1, 8), 3)) for i in range(len(atoms) - 1)]
+        angles[name] = [(atoms[i], atoms[i + 1], atoms[i + 2], float(p.int(95, 130)), 0.5 * p.int(1, 6)) for i in range(len(atoms) - 2) if i == 0 or p.int(0, 2) != 0]  # every residue has an angle, as in the real table
+    lines = ["Bond Residue Mean StdDev"] + [f"{a}-{b} {name} {length} {dev}" for name, rows in bonds.items() for a, b, length, dev in rows] + ["-", "", "Angle Residue Mean StdDev"]
+    lines += [f"{a}-{b}-{c} {name} {deg} {dev}" for name, rows in angles.items() for a, b, c, deg, dev in rows] + ["-"]
+    tolerance, factor = p.pick([1.5, 1.0, 0.0]), p.pick([15.0, 12.0, 1.0])
+    harness.note("table", f"{sum(map(len, bonds.values()))} bonds and {sum(map(len, angles.values()))} angles; overlap_tolerance={tolerance}, bond_length_tolerance_factor={factor}")
+    harness.code("# The package reads `evolutionaryscale/structure/stereo_chemical_props.txt` from the current folder; write the table there first.",
+                 "bonds, virtual_bonds, angles = residue_constants.load_stereo_chemical_props()",
+                 f"bounds = residue_constants.make_atom14_dists_bounds({tolerance}, {factor})", imports=["from esm.utils import residue_constants"])
+    work = tempfile.mkdtemp(prefix="biofuzz-bonds-")
+    before = os.getcwd()
+    try:
+        os.makedirs(os.path.join(work, "evolutionaryscale", "structure"))
+        with open(os.path.join(work, "evolutionaryscale", "structure", "stereo_chemical_props.txt"), "w") as handle:
+            handle.write("\n".join(lines) + "\n")
+        os.chdir(work)
+        rc.load_stereo_chemical_props.cache_clear()
+        got_bonds, got_virtual, got_angles = rc.load_stereo_chemical_props()
+        bounds = rc.make_atom14_dists_bounds(overlap_tolerance=tolerance, bond_length_tolerance_factor=factor)
+    finally:
+        os.chdir(before)
+        rc.load_stereo_chemical_props.cache_clear()
+        shutil.rmtree(work, ignore_errors=True)
+    read = {name: [tuple(b) for b in got_bonds[name]] for name in bonds}
+    harness.check(read == bonds and got_bonds["UNK"] == [] and got_angles["UNK"] == [], "load_stereo_chemical_props reads other bonds than the table holds", check="bond table: bonds",
+                  expected=bonds["ALA"], got=read["ALA"], why=why)
+    for name in bonds:
+        length = {frozenset((a, b)): (value, dev) for a, b, value, dev in bonds[name]}
+        want = []
+        for a, b, c, deg, dev in angles[name]:
+            (l1, d1), (l2, d2) = length[frozenset((a, b))], length[frozenset((b, c))]
+
+            def side(x, y, g):
+                return float(np.sqrt(x * x + y * y - 2 * x * y * np.cos(g)))
+
+            gamma, h = np.deg2rad(deg), 1e-6
+            slopes = [(side(l1 + h, l2, gamma) - side(l1 - h, l2, gamma)) / (2 * h), (side(l1, l2 + h, gamma) - side(l1, l2 - h, gamma)) / (2 * h),
+                      (side(l1, l2, gamma + h) - side(l1, l2, gamma - h)) / (2 * h)]
+            want.append((a, c, side(l1, l2, gamma), float(np.sqrt((slopes[0] * d1) ** 2 + (slopes[1] * d2) ** 2 + (slopes[2] * np.deg2rad(dev)) ** 2))))
+        have = [tuple(b) for b in got_virtual[name]]
+        same = len(have) == len(want) and all(x[:2] == y[:2] and esmgen.close(x[2], y[2], rtol=1e-6, atol=1e-6) and esmgen.close(x[3], y[3], rtol=1e-4, atol=1e-6) for x, y in zip(have, want))
+        harness.check(same, "The distance across a bond angle differs from the law of cosines, or its spread from the propagation of the three spreads", check="bond table: angles",
+                      expected=want[:3], got=have[:3], why=why)
+    lower, upper, spread = bounds["lower_bound"], bounds["upper_bound"], bounds["stddev"]
+    harness.check(all(np.array_equal(m, m.transpose(0, 2, 1)) for m in (lower, upper, spread)), "The bounds between two atoms depend on the order of the atoms", check="bond table: symmetric",
+                  expected="symmetric tables", got="not symmetric", why=why)
+    index = p.int(0, len(rc.restypes) - 1)
+    name = rc.restype_1to3[rc.restypes[index]]
+    slots = rc.restype_name_to_atom14_names[name]
+    tied = {frozenset((a, b)): (value, dev) for a, b, value, dev in bonds[name]}
+    for x, y, value, dev in (tuple(b) for b in got_virtual[name]):
+        tied[frozenset((x, y))] = (value, dev)  # an angle replaces a bond between the same two atoms
+    for i, first in enumerate(slots):
+        for j, second in enumerate(slots):
+            if i == j or not first or not second:
+                want = (0.0, 0.0, 0.0)
+            elif frozenset((first, second)) in tied:
+                value, dev = tied[frozenset((first, second))]
+                want = (value - factor * dev, value + factor * dev, dev)
+            else:
+                want = (rc.van_der_waals_radius[first[0]] + rc.van_der_waals_radius[second[0]] - tolerance, 1e10, 0.0)
+            have = (float(lower[index, i, j]), float(upper[index, i, j]), float(spread[index, i, j]))
+            harness.check(esmgen.close(np.array(have), np.array(want), rtol=1e-5, atol=1e-5), "make_atom14_dists_bounds gives a pair of atoms other bounds than its bond, its angle or its radii define",
+                          check="bond table: bounds", expected=want, got=have, why=why)
+
+
 FUNCTIONS = [slicing, stacking, packing, gathering, neighbours, radial, ranges, joining, adapter, sequential, eight_bit, hf_layout, codebook, interpro,
-             function_tokens]
+             function_tokens, bond_table]
 
 
 def test_one_input(data: bytes) -> None:

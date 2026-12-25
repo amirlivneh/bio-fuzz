@@ -320,7 +320,66 @@ def confidence(p, a, b, mask, style):
                           "number between 0 and 1.")
 
 
-FUNCTIONS = [lddt, lddt_ca, rmsd, gdt_ts, alignment, contacts, confidence]
+def _frames(p, batch, n, spread):
+    """Rigid frames as 4x4 matrices: quarter turns (exact in floating point) and drawn positions."""
+    turns = [np.eye(3), np.array([[0.0, -1, 0], [1, 0, 0], [0, 0, 1]]), np.array([[1.0, 0, 0], [0, 0, -1], [0, 1, 0]]), np.array([[0.0, 0, 1], [1, 0, 0], [0, 1, 0]]),
+             np.array([[-1.0, 0, 0], [0, -1, 0], [0, 0, 1]])]
+    out = np.zeros((batch, n, 4, 4))
+    for b in range(batch):
+        for i in range(n):
+            out[b, i, :3, :3] = turns[p.int(0, len(turns) - 1)] @ turns[p.int(0, len(turns) - 1)]
+            out[b, i, :3, 3] = [p.int(-spread, spread) + 0.013 * p.int(1, 60) for _ in range(3)]
+            out[b, i, 3, 3] = 1.0
+    return out
+
+
+def pae_loss(p, a, b, mask, style):
+    """``tm_loss``: the cross entropy between the logits and the bin of the true aligned error of each residue pair."""
+    from esm.utils.structure.predicted_aligned_error import tm_loss
+
+    batch, n = a.shape[0], min(a.shape[1], 6)
+    bins = p.pick([64, 16, 8, 4])
+    max_bin = p.pick([31.0, 8.0, 100.0])
+    spread = p.pick([3, 12, 40])
+    pred, targ = _frames(p, batch, n, spread), _frames(p, batch, n, spread)
+    if p.int(0, 5) == 0:
+        pred = targ.copy()
+    logits = np.asarray(p.floats(batch * n * n * bins, -6.0, 6.0), dtype=np.float32).astype(np.float64).reshape(batch, n, n, bins)
+    aa_mask = mask[:, :n].astype(bool)
+    use_mask = p.int(0, 3) == 0
+    tm_mask = np.array([p.bool() for _ in range(batch)]) if use_mask else None
+    harness.note("settings", dict(batch=batch, residues=n, bins=bins, max_bin=max_bin, tm_mask=None if tm_mask is None else tm_mask.tolist()))
+    harness.code(f"logits = torch.tensor({np.round(logits, 3).tolist()!r})", f"pred = torch.tensor({pred.tolist()!r})", f"targ = torch.tensor({targ.tolist()!r})  # all three as 32-bit values",
+                 f"aa_mask = torch.tensor({aa_mask.tolist()!r})",
+                 f"print(tm_loss(logits, pred, targ, aa_mask, tm_mask={None if tm_mask is None else 'torch.tensor(' + repr(tm_mask.tolist()) + ')'}, max_bin={max_bin!r}))",
+                 imports=IMPORTS + ["from esm.utils.structure.predicted_aligned_error import tm_loss"])
+    with harness.rejects(strict=True) as r:
+        got = float(tm_loss(torch.tensor(logits).float(), torch.tensor(pred).float(), torch.tensor(targ).float(), torch.tensor(aa_mask),
+                            tm_mask=None if tm_mask is None else torch.tensor(tm_mask), max_bin=max_bin))
+    if not r.ok:
+        return
+
+    def seen_from_each_frame(frames):  # the position of residue j in the frame of residue i
+        rot, trans = frames[..., :3, :3], frames[..., :3, 3]
+        return np.einsum("bikl,bijk->bijl", rot, trans[:, None, :, :] - trans[:, :, None, :])
+
+    sq = ((seen_from_each_frame(pred) - seen_from_each_frame(targ)) ** 2).sum(-1)
+    edges = np.linspace(0, max_bin, bins - 1) ** 2
+    if ((np.abs(sq[..., None] - edges) < 1e-4 * (1 + edges)) & (sq[..., None] > 0)).any():
+        return  # an error on the edge of a bin can fall on either side
+    true_bin = (sq[..., None] > edges).sum(-1)
+    shifted = logits - logits.max(-1, keepdims=True)
+    log_probs = shifted - np.log(np.exp(shifted).sum(-1, keepdims=True))
+    errors = -np.take_along_axis(log_probs, true_bin[..., None], axis=-1)[..., 0]
+    square = aa_mask[:, :, None] & aa_mask[:, None, :]
+    per_item = (errors * square).sum((-1, -2)) / (1e-10 + square.sum((-1, -2)))
+    want = float(per_item.mean()) if tm_mask is None else float((per_item * tm_mask).sum() / (1e-10 + tm_mask.sum()))
+    harness.check(esmgen.close(want, got, rtol=1e-5, atol=1e-6), "tm_loss differs from the cross entropy at the bin of the true aligned error",
+                  check="tm_loss vs definition", expected=want, got=got,
+                  why="This loss trains the head that predicts pTM and the aligned error. A wrong bin teaches the model a wrong confidence.")
+
+
+FUNCTIONS = [lddt, lddt_ca, rmsd, gdt_ts, alignment, contacts, confidence, pae_loss]
 
 
 def test_one_input(data: bytes) -> None:
