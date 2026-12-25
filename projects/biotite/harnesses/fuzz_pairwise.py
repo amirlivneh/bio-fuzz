@@ -60,10 +60,11 @@ def rescore(trace, a, b, table, opening, extend, free_ends=False):
 def gotoh(a, b, table, opening, extend, mode, switch):
     """Best score of the plain three-table dynamic program.
 
-    ``mode``: "global", "free" (end gaps cost nothing), "local", or "extension" (starts at the first
-    positions and may stop anywhere). With ``switch`` a gap in one sequence may directly follow a gap in
-    the other one. Biotite's affine alignments leave that out, as many programs do, so both scores
-    are accepted there.
+    ``mode``: "global", "free" (end gaps cost nothing), "cut" (starts and stops at any end of a
+    sequence, so a gap may directly precede the part that is left out), "local", or "extension"
+    (starts at the first positions and may stop anywhere). With ``switch`` a gap in one sequence may
+    directly follow a gap in the other one. Biotite's affine alignments leave that out, as many
+    programs do, so both scores are accepted there.
     """
     low = -10 ** 9
     n, m = len(a), len(b)
@@ -75,7 +76,7 @@ def gotoh(a, b, table, opening, extend, mode, switch):
     best = 0
     for i in range(n + 1):
         for j in range(m + 1):
-            if mode == "local":
+            if mode == "local" or mode == "cut" and not (i and j):
                 M[i][j] = 0
             if i and j:
                 M[i][j] = max(M[i - 1][j - 1], X[i - 1][j - 1], Y[i - 1][j - 1]) + table[a[i - 1]][b[j - 1]]
@@ -99,6 +100,8 @@ def gotoh(a, b, table, opening, extend, mode, switch):
         for i in range(n):
             ends += [M[i][m], X[i][m], Y[i][m] if switch else low]
         return max(ends)
+    if mode == "cut":
+        return max(max(t[i][j] for t in (M, X, Y)) for i in range(1, n + 1) for j in range(1, m + 1) if i == n or j == m)
     return best
 
 
@@ -226,7 +229,10 @@ def banded(p, s1, s2, c1, c2, matrix, table, gap, opening, extend):
         found = align.align_banded(s1, s2, band, matrix, gap_penalty=gap, local=local, max_number=50)
     if not r.ok:
         return
-    want = reference(c1, c2, table, opening, extend, local, False, isinstance(gap, int))
+    linear = isinstance(gap, int)
+    want = reference(c1, c2, table, opening, extend, local, False, linear)
+    if not local:
+        want.append(gotoh(c1, c2, table, opening, extend, "cut", opening == extend and linear))
     if full and want[-1] > 0:  # a band always aligns something: it leaves out the empty alignment, which scores 0
         harness.check(best in want, "align_banded with a band over the whole table does not find the best score", check=f"full band equals no band (local={local})",
                       expected=want[-1], got=best, why=WHY)
