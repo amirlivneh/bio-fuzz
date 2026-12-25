@@ -588,14 +588,15 @@ def mode_prompts(p, seed, work):
         out_t = torch.as_tensor(out)
         covered = torch.isfinite(out_t) if prev is None else out_t != -7.0
         single = center_only and npts - start == 1
-        check(bool(torch.allclose(out_t[covered], x[covered], atol=1e-4)), "With a network that returns its input, the stitched windows differ from the image",
-              "prompts: window values" if single else "prompts: overlapping window values", x, out_t,
-              why="Predictions of neighbouring windows are stitched at the wrong place, or summed where windows overlap.")
         if prev is None:
             check(not bool(torch.isinf(out_t).any()), "The stitched output holds infinite values", "prompts: window finite", "finite or uncovered", out_t)
         for pt in pts[0, start:].long().tolist():
             check(bool(covered[0, 0, pt[0], pt[1], pt[2]]), "No window covers the clicked point", "prompts: point covered", pt, covered[0, 0].int().tolist(),
                   why="The click of the user has no effect on the segmentation.")
+        # Last, because overlapping windows are a known finding that would hide the two checks above.
+        check(bool(torch.allclose(out_t[covered], x[covered], atol=1e-4)), "With a network that returns its input, the stitched windows differ from the image",
+              "prompts: window values" if single else "prompts: overlapping window values", x, out_t,
+              why="Predictions of neighbouring windows are stitched at the wrong place, or summed where windows overlap.")
 
 
 def mode_slides(p, seed, work):
