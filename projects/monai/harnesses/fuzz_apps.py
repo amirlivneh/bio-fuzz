@@ -20,6 +20,9 @@ Every download reads a ``file://`` address inside the work folder. No request le
 8. ``nnunet``: ``analyze_data``, ``create_new_data_copy`` and ``create_new_dataset_json`` on small
    NIfTI files: one output file per image channel with the same voxels and affine, labels kept, one
    new name per case, and a data set description that matches the arguments.
+9. ``nnunet_runner``: ``nnUNetV2Runner`` with stand-ins for the nnunetv2 package (nothing is trained):
+   the folders and settings it prepares, the training command for each form of ``gpu_id``, and the
+   commands that ``train_parallel_cmd`` spreads over the devices.
 """
 
 import hashlib
@@ -27,8 +30,10 @@ import json
 import logging
 import os
 import shutil
+import sys
 import tarfile
 import tempfile
+import types
 import warnings
 import zipfile
 
@@ -44,6 +49,7 @@ with harness.instrumented_imports("monai"):
     import monai.apps.utils as apps_utils
     from monai.apps.deepgrow.dataset import create_dataset
     from monai.apps.nnunet.utils import analyze_data, create_new_data_copy, create_new_dataset_json
+    from monai.apps.nnunet import nnUNetV2Runner
     from monai.apps.utils import create_temp_dir, get_filename_from_url
     from monai.data import MetaTensor
     from monai.data.itk_torch_bridge import (
@@ -687,8 +693,133 @@ def mode_nnunet(p, seed, work):
     check(described == want, "create_new_dataset_json writes another description than its arguments give", "nnunet: dataset.json", want, described)
 
 
+def mode_nnunet_runner(p, seed, work):
+    """``nnUNetV2Runner`` prepares folders and builds the commands that train nnU-Net. Nothing is run here."""
+    why = "The runner starts long trainings with these commands. A wrong device or fold wastes days of computing, or trains the wrong model."
+    unpacked = []
+    stand_ins = {
+        "nnunetv2": dict(__version__="2.5"),
+        "nnunetv2.configuration": dict(default_num_processes=3),
+        "nnunetv2.utilities": {},
+        "nnunetv2.utilities.dataset_name_id_conversion": dict(maybe_convert_to_dataset_name=lambda number: f"Dataset{number:03d}_Demo"),
+        "nnunetv2.training": {},
+        "nnunetv2.training.dataloading": {},
+        "nnunetv2.training.dataloading.utils": dict(unpack_dataset=lambda **kw: unpacked.append(kw)),
+    }
+    kept_modules = {name: sys.modules.get(name) for name in stand_ins}
+    kept_env = dict(os.environ)
+    for name, attrs in stand_ins.items():
+        module = types.ModuleType(name)
+        module.__file__, module.__path__ = "stand-in", []
+        module.__dict__.update(attrs)
+        sys.modules[name] = module
+    try:
+        number = p.int(1, 999)
+        named = p.int(0, 4) == 0
+        dataset = f"Dataset{number:03d}" if named else p.pick([number, str(number)])
+        work_dir = os.path.join(work, "run")
+        config = {"modality": "CT", "datalist": "datalist.json", "dataroot": "data", "dataset_name_or_id": dataset}
+        own_folders = p.bool()
+        if own_folders:
+            config.update(nnunet_raw=os.path.join(work, "raw"), nnunet_preprocessed=os.path.join(work, "pre"), nnunet_results=os.path.join(work, "out"))
+        folders = [config.get(key, os.path.join(".", work_dir, default)) for key, default in
+                   (("nnunet_raw", "nnUNet_raw_data_base"), ("nnunet_preprocessed", "nnUNet_preprocessed"), ("nnunet_results", "nnUNet_trained_models"))]
+        trainer = p.pick(["nnUNetTrainer", "nnUNetTrainer_5epochs"])
+        npz = p.bool()
+        as_file = p.pick([None, "json", "yaml"])
+        given = dict(config)
+        if as_file:
+            given = os.path.join(work, f"input.{as_file}")
+            with open(given, "w") as f:
+                json.dump(config, f) if as_file == "json" else f.write("".join(f"{k}: {json.dumps(v)}\n" for k, v in config.items()))
+        harness.note("settings", dict(config={k: v for k, v in config.items() if "nnunet" not in k}, own_folders=own_folders, config_as=as_file or "dict",
+                                      trainer_class_name=trainer, export_validation_probabilities=npz))
+        harness.code(f"runner = nnUNetV2Runner(input_config={ {k: v for k, v in config.items() if 'nnunet' not in k}!r}, trainer_class_name={trainer!r}, work_dir='run', "
+                     f"export_validation_probabilities={npz})", imports=["from monai.apps.nnunet import nnUNetV2Runner"])
+        runner = nnUNetV2Runner(given, trainer_class_name=trainer, work_dir=work_dir, export_validation_probabilities=npz)
+        name = None if named else f"Dataset{number:03d}_Demo"
+        check(all(os.path.isdir(folder) for folder in folders) and [os.environ.get(k) for k in ("nnUNet_raw", "nnUNet_preprocessed", "nnUNet_results")] == folders,
+              "nnUNetV2Runner does not make its three folders or does not name them in the environment", "nnunet runner: folders", folders,
+              [os.environ.get(k) for k in ("nnUNet_raw", "nnUNet_preprocessed", "nnUNet_results")], why)
+        check((runner.dataset_name_or_id, runner.dataset_name, runner.default_num_processes) == (str(dataset), name, 3),
+              "nnUNetV2Runner holds another data set or process count than it was given", "nnunet runner: data set",
+              (str(dataset), name, 3), (runner.dataset_name_or_id, runner.dataset_name, runner.default_num_processes), why)
+
+        def command(config_name, fold, device, options):
+            many = isinstance(device, (tuple, list)) and len(device) > 1
+            text = ",".join(str(x) for x in device) if many else str(device[0] if isinstance(device, (tuple, list)) else device)
+            want = ["nnUNetv2_train", str(dataset), config_name, str(fold), "-tr", trainer, "-num_gpus", str(len(device) if many else 1)] + (["--npz"] if npz else [])
+            for key, value in options.items():
+                dash = "-" if key in ("p", "pretrained_weights") else "--"
+                want += ([f"{dash}{key}"] if value is True else []) if isinstance(value, bool) else [f"{dash}{key}", str(value)]
+            return want, kept_env.get("CUDA_VISIBLE_DEVICES") if "CUDA_VISIBLE_DEVICES" in kept_env and text == "0" else text
+
+        options = {}
+        if p.bool():
+            options["c"] = p.bool()
+        if p.bool():
+            options["p"] = p.pick(["nnUNetPlans", "nnUNetResEncUNetMPlans"])
+        if p.bool():
+            options["val"] = p.bool()
+        device = p.pick([0, 1, "0", "2", (0,), (1, 2), [0, 3], ()])
+        fold = p.int(0, 4)
+        config_name = p.pick(["2d", "3d_fullres", "3d_lowres", "3d_cascade_fullres"])
+        harness.code(f"cmd, env = runner.train_single_model_command({config_name!r}, {fold}, {device!r}, {options!r})")
+        with harness.rejects(ValueError, strict=True) as r:
+            cmd, env = runner.train_single_model_command(config_name, fold, device, dict(options))
+        check(r.ok == (device != ()), "train_single_model_command does not refuse exactly the empty device list", "nnunet runner: empty devices", device != (), r.ok, why)
+        if r.ok:
+            want, want_device = command(config_name, fold, device, options)
+            check(cmd == want and env.get("CUDA_VISIBLE_DEVICES") == want_device, "train_single_model_command builds another command or selects another device than documented",
+                  "nnunet runner: single command", (want, want_device), (cmd, env.get("CUDA_VISIBLE_DEVICES")), why)
+        # Training in parallel: five folds per configuration, dealt to the devices in turn, in two stages.
+        if name is not None and p.bool():
+            packed = os.path.join(folders[1], name, "nnUNetPlans_3d_fullres")
+            os.makedirs(packed)
+            open(os.path.join(packed, "case_0.npz"), "w").close()
+        devices = p.pick([(0,), (0, 1), [2, 5, 7], 0, 1])
+        chosen = tuple(c for c in ("3d_fullres", "2d", "3d_lowres", "3d_cascade_fullres") if p.bool()) or ("2d",)
+        harness.code(f"stages = runner.train_parallel_cmd(configs={chosen!r}, gpu_id_for_all={devices!r}, **{options!r})")
+        try:
+            stages = runner.train_parallel_cmd(configs=chosen, gpu_id_for_all=devices, **options)
+        except ValueError:
+            check(name is None, "train_parallel_cmd refuses a data set that the runner knows", "nnunet runner: parallel refusal", "commands", "ValueError", why)
+            return
+        except TypeError as exc:
+            if not isinstance(devices, int):
+                raise
+            harness.check(False, "train_parallel_cmd fails for one device given as an integer, which it documents", check="nnunet runner: one device as a number",
+                          expected="the commands for that device", got=f"{type(exc).__name__}: {exc}", why=why, priority=harness.MID)
+            return
+        check(name is not None, "train_parallel_cmd builds commands although the data set has no name yet", "nnunet runner: parallel needs a name", "ValueError", "commands", why)
+        device_list = list(devices) if isinstance(devices, (tuple, list)) else [devices]
+        want_stages = []
+        for stage in (["3d_fullres", "2d", "3d_lowres"], ["3d_cascade_fullres"]):
+            dealt, index = {d: [] for d in device_list}, 0
+            for config_name in stage:
+                if config_name in chosen:
+                    for fold in range(5):
+                        d = device_list[index % len(device_list)]
+                        dealt[d].append(command(config_name, fold, d, options))
+                        index += 1
+            want_stages.append(dealt)
+        got_stages = [{d: [(c, e.get("CUDA_VISIBLE_DEVICES")) for c, e in jobs] for d, jobs in stage.items()} for stage in stages]
+        check(got_stages == want_stages, "train_parallel_cmd does not deal five folds of each chosen configuration to the devices in turn",
+              "nnunet runner: parallel commands", [{d: len(v) for d, v in s.items()} for s in want_stages], [{d: len(v) for d, v in s.items()} for s in got_stages], why)
+        want_unpacked = [root for root, _, files in os.walk(os.path.join(folders[1], name)) if any(x.endswith(".npz") for x in files)]
+        check([u["folder"] for u in unpacked] == want_unpacked and all(u["num_processes"] == 3 for u in unpacked),
+              "train_parallel_cmd does not unpack exactly the preprocessed folders that hold packed cases", "nnunet runner: unpacking", want_unpacked,
+              [u.get("folder") for u in unpacked], why)
+    finally:
+        for name_, old in kept_modules.items():
+            sys.modules.pop(name_, None) if old is None else sys.modules.__setitem__(name_, old)
+        os.environ.clear()
+        os.environ.update(kept_env)
+
+
 MODES.append("tcia")
 MODES.append("nnunet")
+MODES.append("nnunet_runner")
 RUN = {name: globals()["mode_" + name] for name in MODES}
 
 
@@ -708,9 +839,9 @@ def test_one_input(data: bytes) -> None:
 def seeds():
     out = []
     for i in range(len(MODES)):
-        out.append(bytes([i]) + bytes(64))
+        out.append(bytes(64) + bytes([i]))  # values are read from the end, so the last byte picks the mode
         for k in range(14):
-            out.append(bytes([i]) + bytes([(5 * i + 19 * j + 41 * k + j * k) % 256 for j in range(200)]))
+            out.append(bytes([(5 * i + 19 * j + 41 * k + j * k) % 256 for j in range(200)]) + bytes([i]))
     return out
 
 
