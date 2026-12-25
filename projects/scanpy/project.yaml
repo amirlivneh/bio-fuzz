@@ -15,6 +15,8 @@ install:
   - pip install scikit-learn statsmodels networkx
   # NetworKit: the third implementation that sc.tl.leiden can use (tools target).
   - pip install networkit
+  # jax: matrices of another array library in the preprocessing target (the library of Scanpy's array API support).
+  - pip install jax
   # The plots target draws with HoloViews (part of scanpy2) on the Bokeh and Matplotlib backends.
   - pip install bokeh matplotlib
 # Parameters that older versions know under another name, for `biofuzz bisect`.

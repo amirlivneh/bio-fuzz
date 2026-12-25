@@ -19,6 +19,9 @@ preset (``scanpy-v1`` or ``scanpy-v2-preview``), and one function with fuzzed se
 
 Every function is also run on the other storage (dense vs sparse) of the same matrix, and with
 ``copy=True`` vs in place: the answers must agree.
+
+The last function runs one of twelve steps on a NumPy matrix and on a JAX matrix (the array library
+of Scanpy's array API support): the step must run on both and give the same values.
 """
 
 import contextlib
@@ -320,7 +323,69 @@ def regress(p, adata, X):
                   why="Unwanted sources of variation (cell cycle, total counts) would still drive the clusters.")
 
 
-FUNCTIONS = [normalize_total, log1p_sqrt, scale, filters, qc, sampling, regress]
+def other_library(p, adata, X):
+    """The same step on a NumPy matrix and on a JAX matrix (the array library of Scanpy's and anndata's array API tests)."""
+    import jax.numpy as jnp
+
+    n, m = adata.n_obs, adata.n_vars
+    base = X.astype(np.float32)
+    target = p.pick([None, 1.0, 10.0, 1e4])
+    max_value = p.pick([None, 1.0, 3.0])
+    zero_center = p.bool()
+    log_base = p.pick([None, 2, 10])
+    k = p.int(0, 3)
+    mask = np.array([p.bool() for _ in range(n)], dtype=bool)
+    size = p.int(1, max(1, n))
+    steps = {
+        "normalize_total": (f"sc.pp.normalize_total(adata, target_sum={target})", lambda a: sc.pp.normalize_total(a, target_sum=target), lambda a: a.X),
+        "normalize_total, highly expressed genes left out": ("sc.pp.normalize_total(adata, exclude_highly_expressed=True, max_fraction=0.3)",
+                                                             lambda a: sc.pp.normalize_total(a, exclude_highly_expressed=True, max_fraction=0.3), lambda a: a.X),
+        "log1p": (f"sc.pp.log1p(adata, base={log_base})", lambda a: sc.pp.log1p(a, base=log_base), lambda a: a.X),
+        "sqrt": ("adata = sc.pp.sqrt(adata, copy=True)", lambda a: sc.pp.sqrt(a, copy=True), None),
+        "scale": (f"sc.pp.scale(adata, zero_center={zero_center}, max_value={max_value})", lambda a: sc.pp.scale(a, zero_center=zero_center, max_value=max_value), lambda a: a.X),
+        "scale with mask_obs": (f"sc.pp.scale(adata, zero_center={zero_center}, mask_obs=np.array({mask.tolist()!r}))", lambda a: sc.pp.scale(a, zero_center=zero_center, mask_obs=mask),
+                                lambda a: a.X),
+        "filter_genes": (f"sc.pp.filter_genes(adata, min_cells={k})", lambda a: sc.pp.filter_genes(a, min_cells=k), lambda a: a.X),
+        "filter_cells": (f"sc.pp.filter_cells(adata, min_genes={k})", lambda a: sc.pp.filter_cells(a, min_genes=k), lambda a: a.X),
+        "calculate_qc_metrics": ("sc.pp.calculate_qc_metrics(adata, percent_top=None, inplace=True)", lambda a: sc.pp.calculate_qc_metrics(a, percent_top=None, inplace=True),
+                                 lambda a: a.obs[["total_counts", "n_genes_by_counts"]].to_numpy(dtype=float)),
+        "sample": (f"sc.pp.sample(adata, n={size}, rng=0)", lambda a: sc.pp.sample(a, n=size, rng=0), lambda a: a.X),
+        "normalize_pearson_residuals": ("sc.experimental.pp.normalize_pearson_residuals(adata)", lambda a: sc.experimental.pp.normalize_pearson_residuals(a), lambda a: a.X),
+        "neighbors": (f"sc.pp.neighbors(adata, n_neighbors={min(3, n)}, use_rep='X')", lambda a: sc.pp.neighbors(a, n_neighbors=min(3, n), use_rep="X"),
+                      lambda a: scgen.dense(a.obsp["distances"])),
+    }
+    name = p.pick(list(steps))
+    harness.feature("other library", name)
+    text, call, read = steps[name]
+    why = "Scanpy accepts matrices of other array libraries. The same step must give the same values there, or a GPU pipeline differs from its CPU twin."
+
+    def run(matrix):
+        a = ad.AnnData(matrix, obs=adata.obs.copy(), var=adata.var.copy())
+        out = call(a)
+        a = out if isinstance(out, ad.AnnData) else a
+        return np.asarray(scgen.dense(a.X) if read is None and not hasattr(a.X, "__jax_array__") and sp.issparse(a.X) else a.X if read is None else read(a)).astype(float)
+
+    harness.code("import jax.numpy as jnp", "adata = ad.AnnData(jnp.asarray(np.asarray(adata.X.toarray() if sp.issparse(adata.X) else adata.X, dtype='float32')), obs=adata.obs, var=adata.var)", text)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            want = run(base.copy())
+        except Exception:  # noqa: BLE001 - a step that NumPy data also fails is not this function's subject
+            return
+        if name.startswith("normalize_total") and (want.size == 0 or np.isnan(want).any()):
+            return  # no cell has counts: NumPy returns NaN and JAX refuses the median of nothing
+        try:
+            got = run(jnp.asarray(base))
+        except Exception as e:  # noqa: BLE001 - any error is the finding: the NumPy matrix passed the same step
+            harness.check(False, f"{name} works on a NumPy matrix and fails on a JAX matrix: {type(e).__name__}", check=f"other library: {name} runs", expected="the result of the NumPy matrix",
+                          got=f"{type(e).__name__}: {str(e)[:300]}", why=why)
+            return
+    same = want.shape == got.shape and bool(np.allclose(want, got, rtol=2e-3, atol=2e-4, equal_nan=True))
+    harness.check(same, f"{name} gives other values on a JAX matrix than on a NumPy matrix", check=f"other library: {name} agrees", expected=want.tolist() if want.size <= 120 else f"shape {want.shape}",
+                  got=got.tolist() if got.size <= 120 else f"shape {got.shape}", why=why)
+
+
+FUNCTIONS = [normalize_total, log1p_sqrt, scale, filters, qc, sampling, regress, other_library]
 
 
 def test_one_input(data: bytes) -> None:
