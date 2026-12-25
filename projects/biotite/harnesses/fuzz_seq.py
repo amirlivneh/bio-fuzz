@@ -9,6 +9,8 @@ alphabet), a genetic code and the options of the call. Checks:
 2. Complement, reverse and molecular weight equal Biopython's.
 3. Encoding, slicing, assignment, concatenation, searching and counting equal the same operation on the text.
 4. ``AlphabetMapper``, ``common_alphabet`` and positional sequences keep every symbol.
+5. A ``CodonTable`` object agrees with the NCBI table in lookups, in print and after changes; E-values
+   from ``EValueEstimator`` follow the Karlin-Altschul formula and fall with the score.
 """
 
 import btgen
@@ -31,7 +33,7 @@ AA3 = {"A": "ALA", "R": "ARG", "N": "ASN", "D": "ASP", "C": "CYS", "Q": "GLN", "
 
 def test_one_input(data: bytes) -> None:
     p = harness.Params(data)
-    [translate, nucleotides, protein, text_like, alphabets, search][p.int(0, 5)](p)
+    [translate, nucleotides, protein, text_like, alphabets, search, tables][p.int(0, 6)](p)
 
 
 def translate(p):
@@ -232,6 +234,90 @@ def search(p):
     where = [j for j, x in enumerate(text) if x == c]
     got = (np.asarray(seq.find_symbol(s, c)).tolist(), int(seq.find_symbol_first(s, c)), int(seq.find_symbol_last(s, c)))
     harness.check(got == (where, text.find(c), text.rfind(c)), "find_symbol gives the wrong positions", check="find_symbol", expected=(where, text.find(c), text.rfind(c)), got=got, why=WHY)
+
+
+ESTIMATORS: dict = {}
+
+
+def tables(p):
+    """Codon tables as objects, and E-values from sampled alignment scores."""
+    import biotite.sequence.align as align
+
+    if p.bool():
+        code = p.pick(CODES)
+        table = seq.CodonTable.load(code)
+        reference = BioCodons.unambiguous_dna_by_id[code]
+        plain = dict({stop: "*" for stop in reference.stop_codons}, **reference.forward_table)  # a codon with two meanings counts as its amino acid, as in Biotite
+        harness.note("codon table", code)
+        harness.code(f"table = seq.CodonTable.load({code})", "print(table)", imports=IMPORTS)
+        why = "A codon table decides every translated protein. One wrong entry changes each protein that uses the codon."
+        codon = "".join(p.pick("ACGT") for _ in range(3))
+        harness.check(table[codon] == plain[codon], "A codon table gives another amino acid for a codon than the NCBI table", check="codon lookup", expected=plain[codon], got=table[codon], why=why)
+        amino = p.pick("ACDEFGHIKLMNPQRSTVWY*")
+        want = sorted(c for c, a in plain.items() if a == amino)
+        harness.check(sorted(table[amino]) == want, "A codon table lists other codons for an amino acid than the NCBI table", check="codons of an amino acid", expected=want,
+                      got=sorted(table[amino]), why=why)
+        codes = table[seq.NucleotideSequence(codon).code]
+        harness.check(seq.ProteinSequence.alphabet_ambiguous.decode(codes) == plain[codon], "A codon given as symbol codes gives another amino acid than the codon as text", check="codon lookup by code",
+                      expected=plain[codon], got=seq.ProteinSequence.alphabet_ambiguous.decode(codes), why=why)
+        import re
+
+        found = re.findall(r"([ACGT]{3}) (\S)( i)?", str(table))
+        cells = {c: a for c, a, _ in found}
+        harness.check(len(found) == 64 and cells == plain, "The printed codon table differs from the table itself", check="printed codon table", expected=64, got=len(found), why=why)
+        marked = sorted(c for c, _, start in found if start)
+        harness.check(marked == sorted(table.start_codons()), "The printed codon table marks other start codons than the table has", check="printed start codons",
+                      expected=sorted(table.start_codons()), got=marked, why=why)
+        new_amino = p.pick("ACDEFGHIKLMNPQRSTVWY")
+        changed = table.with_codon_mappings({codon: new_amino})
+        harness.check(changed[codon] == new_amino and table[codon] == plain[codon], "with_codon_mappings does not set the codon, or changes the table that it copies",
+                      check="changed codon mapping", expected=(new_amino, plain[codon]), got=(changed[codon], table[codon]), why=why)
+        harness.check((changed == table) == (new_amino == plain[codon]) and (changed != table) == (new_amino != plain[codon]), "Two codon tables compare equal although one codon differs",
+                      check="codon tables compare", why=why)
+        other = [c for c in plain if c != codon][p.int(0, 62)]
+        harness.check(changed[other] == plain[other], "with_codon_mappings changes a codon that was not given", check="other codons unchanged", expected=plain[other], got=changed[other], why=why)
+        starts = sorted({"".join(p.pick("ACGT") for _ in range(3)) for _ in range(p.int(1, 3))})
+        restarted = table.with_start_codons(starts)
+        harness.check(sorted(restarted.start_codons()) == starts and all(restarted.is_start_codon(seq.NucleotideSequence(c).code) for c in starts),
+                      "with_start_codons does not set the start codons", check="changed start codons", expected=starts, got=sorted(restarted.start_codons()), why=why)
+        names = seq.CodonTable.table_names()
+        name = names[p.int(0, len(names) - 1)]
+        by_name = seq.CodonTable.load(name)
+        harness.check(any(by_name == seq.CodonTable.load(c) for c in range(1, 34) if _loads(c)), "A codon table loaded by name equals no table loaded by number", check="tables by name",
+                      got=name, why=why)
+        return
+    protein = p.bool()
+    penalty = p.pick([-8, -12, (-10, -1), (-12, -2)])
+    key = (protein, penalty)
+    if key not in ESTIMATORS:
+        alphabet = seq.ProteinSequence.alphabet_ambiguous if protein else seq.NucleotideSequence.alphabet_unambiguous
+        matrix = align.SubstitutionMatrix.std_protein_matrix() if protein else align.SubstitutionMatrix.std_nucleotide_matrix()
+        background = np.ones(len(alphabet)) if not protein else np.array([1.0 if i < 20 else 0.0 for i in range(len(alphabet))])
+        ESTIMATORS[key] = align.EValueEstimator.from_samples(alphabet, matrix, penalty, background, sample_length=120, sample_size=120, rng=np.random.default_rng(0))
+    estimator = ESTIMATORS[key]
+    score, more = p.int(1, 200), p.int(1, 50)
+    length1, length2 = p.int(10, 1000), p.int(10, 10**6)
+    harness.note("e-value", dict(protein=protein, gap_penalty=penalty, score=score, lengths=(length1, length2)))
+    harness.code("import biotite.sequence.align as align", "estimator = align.EValueEstimator.from_samples(alphabet, matrix, gap_penalty, background, 120, 120, np.random.default_rng(0))",
+                 f"print(estimator.log_evalue({score}, {length1}, {length2}))", imports=IMPORTS)
+    why = "The E-value decides which database hits are reported. A value that grows with the score would rank noise above real hits."
+    harness.check(estimator.lam > 0 and estimator.k > 0, "The estimated E-value parameters are not positive", check="e-value parameters", expected="> 0", got=(estimator.lam, estimator.k), why=why)
+    one = estimator.log_evalue(score, length1, length2)
+    want = (np.log(estimator.k * length1 * length2) - estimator.lam * score) / np.log(10)
+    harness.check(np.isclose(one, want, rtol=1e-6, atol=1e-6), "log_evalue differs from the Karlin-Altschul formula with its own parameters", check="e-value formula", expected=want, got=one, why=why)
+    harness.check(estimator.log_evalue(score + more, length1, length2) < one, "A higher alignment score gives a higher E-value", check="e-value falls with the score", why=why)
+    harness.check(estimator.log_evalue(score, length1, length2 * 2) > one, "A larger database gives a lower E-value", check="e-value grows with the database", why=why)
+    many = estimator.log_evalue(np.array([score, score + more]), length1, np.array([length2, length2]))
+    harness.check(np.allclose(many, [one, estimator.log_evalue(score + more, length1, length2)]), "log_evalue of an array differs from its values one by one", check="e-value of arrays",
+                  expected=one, got=many.tolist(), why=why)
+
+
+def _loads(code):
+    try:
+        seq.CodonTable.load(code)
+    except ValueError:
+        return False
+    return True
 
 
 if __name__ == "__main__":

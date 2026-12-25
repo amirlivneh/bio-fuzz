@@ -10,6 +10,8 @@ options of one function. Checks:
 3. Rotations and translations keep all distances, compose and invert like matrices.
 4. Unit cells, fractions, ``move_inside_box``, ``repeat_box`` and ``remove_pbc`` are consistent with the box vectors.
 5. RMSD, RMSF, RMSPD, lDDT, radius of gyration and density equal their published formulas.
+6. Side chain angles of amino acids and backbone angles of nucleotides equal the dihedral angle
+   of the atoms that define them.
 """
 
 import btgen
@@ -44,7 +46,7 @@ def draw_box(p, orthogonal=None):
 
 def test_one_input(data: bytes) -> None:
     p = harness.Params(data)
-    [measures, measures, superposition, transforms, boxes, boxes, comparison, shape][p.int(0, 7)](p)
+    [measures, measures, superposition, transforms, boxes, boxes, comparison, shape, torsions][p.int(0, 8)](p)
 
 
 def container(p, xyz):
@@ -372,6 +374,88 @@ def shape(p):
             harness.check(hist.sum() == pick.sum(), "density of a flat structure has no bins", check="density: flat structure", expected=int(pick.sum()), got=float(hist.sum()),
                           why="All atoms share one coordinate (a planar molecule), so the default grid has one edge and no bin along that axis.", priority=harness.LOW)
         harness.check(hist.sum() == pick.sum(), "density does not count every selected atom once", check="density: count", expected=int(pick.sum()), got=float(hist.sum()), why=WHY)
+
+
+# The atoms that define each side chain angle, from the IUPAC rules. Leucine uses CD1 by convention.
+CHI = {"SER": [("N", "CA", "CB", "OG")], "CYS": [("N", "CA", "CB", "SG")], "ASP": [("N", "CA", "CB", "CG"), ("CA", "CB", "CG", "OD1")],
+       "PHE": [("N", "CA", "CB", "CG"), ("CA", "CB", "CG", "CD1")], "TRP": [("N", "CA", "CB", "CG"), ("CA", "CB", "CG", "CD1")], "HIS": [("N", "CA", "CB", "CG"), ("CA", "CB", "CG", "ND1")],
+       "PRO": [("N", "CA", "CB", "CG"), ("CA", "CB", "CG", "CD")], "LYS": [("N", "CA", "CB", "CG"), ("CA", "CB", "CG", "CD"), ("CB", "CG", "CD", "CE"), ("CG", "CD", "CE", "NZ")],
+       "ALA": [], "GLY": [], "MSE": None}
+BACKBONE = [(("O3'", -1), ("P", 0), ("O5'", 0), ("C5'", 0)), (("P", 0), ("O5'", 0), ("C5'", 0), ("C4'", 0)), (("O5'", 0), ("C5'", 0), ("C4'", 0), ("C3'", 0)),
+            (("C5'", 0), ("C4'", 0), ("C3'", 0), ("O3'", 0)), (("C4'", 0), ("C3'", 0), ("O3'", 0), ("P", 1)), (("C3'", 0), ("O3'", 0), ("P", 1), ("O5'", 1))]
+
+
+def torsions(p):
+    """Side chain angles of amino acids and backbone angles of nucleotides against the plain dihedral formula."""
+    nucleic = p.bool()
+    pool = tuple(btgen.NUCLEOTIDES) if nucleic else tuple(btgen.AMINO)
+    atoms, source = btgen.residues(p, pool, 1, 5, hydrogens=p.bool())
+    atoms.chain_id[:] = "A"
+    shake = np.asarray(p.floats(atoms.array_length() * 3, -0.4, 0.4), dtype=np.float32).reshape(-1, 3)
+    atoms.coord = atoms.coord + shake
+    drop = p.pick([None, None, "CB", "CG", "O3'", "P"])
+    if drop:
+        atoms = atoms[atoms.atom_name != drop]
+    stacked = p.bool()
+    given = struc.stack([atoms, atoms]) if stacked else atoms
+    harness.feature("torsions", "nucleic" if nucleic else "protein", stacked, drop)
+    harness.code(*source, "atoms.chain_id[:] = 'A'", f"atoms.coord += np.array({np.round(shake, 3).tolist()!r}, dtype=np.float32)",
+                 f"atoms = atoms[atoms.atom_name != {drop!r}]" if drop else "", "given = struc.stack([atoms, atoms])" if stacked else "given = atoms",
+                 "print(struc.nucleotide_dihedral_backbone(given))" if nucleic else "print(struc.dihedral_side_chain(given))", imports=btgen.IMPORTS)
+    starts = struc.get_residue_starts(atoms, add_exclusive_stop=True)
+    names = [atoms.res_name[i] for i in starts[:-1]]
+
+    def place(residue, name):
+        if residue < 0 or residue >= len(names):
+            return None
+        part = np.arange(starts[residue], starts[residue + 1])
+        hit = part[atoms.atom_name[part] == name]
+        return atoms.coord[hit[0]].astype(float) if len(hit) == 1 else None
+
+    def angle(points):
+        if any(q is None for q in points):
+            return np.nan
+        return float(struc.dihedral(*points))
+
+    def same(got, want):
+        got, want = np.asarray(got, dtype=float), np.asarray(want, dtype=float)
+        if got.shape != want.shape or not np.array_equal(np.isnan(got), np.isnan(want)):
+            return False
+        delta = np.abs(got - want)[~np.isnan(want)]
+        return bool(np.all(np.minimum(delta, 2 * np.pi - delta) < 1e-3))
+
+    why = "Torsion angles describe the shape of a side chain or of a nucleic acid backbone. An angle from the wrong atoms gives a wrong rotamer or sugar conformation."
+    with harness.rejects(strict=True) as r:
+        if nucleic:
+            got = np.stack(struc.nucleotide_dihedral_backbone(given), axis=-1)
+        else:
+            got = struc.dihedral_side_chain(given)
+    if not r.ok:
+        return
+    if stacked:
+        check_same = np.allclose(got[0], got[1], equal_nan=True)
+        harness.check(check_same, "Two equal models have different torsion angles", check="torsions: models agree", why=why)
+        got = got[0]
+    if nucleic:
+        want = np.array([[angle([place(i + shift, name) for name, shift in atoms_]) for atoms_ in BACKBONE] for i in range(len(names))])
+        got = np.asarray(got, dtype=float)
+        harness.check(same(got[:, 1:4], want[:, 1:4]), "nucleotide_dihedral_backbone differs from the dihedral angle of the atoms that define each backbone angle",
+                      check="torsions: nucleotide backbone", expected=np.round(want[:, 1:4], 3).tolist(), got=np.round(got[:, 1:4], 3).tolist(), why=why)
+        # The angles that span two residues exist only where Biotite sees a continuous chain: where it gives a value, the value must be right.
+        between = np.where(np.isnan(got), np.nan, want)
+        harness.check(same(got[:, [0, 4, 5]], between[:, [0, 4, 5]]), "A backbone angle between two nucleotides differs from the dihedral angle of its atoms",
+                      check="torsions: between nucleotides", expected=np.round(want[:, [0, 4, 5]], 3).tolist(), got=np.round(got[:, [0, 4, 5]], 3).tolist(), why=why)
+        return
+    if any(CHI.get(name) is None for name in names):
+        harness.check(np.asarray(got).shape == (len(names), 4), "dihedral_side_chain does not return four angles for each residue", check="torsions: shape", expected=(len(names), 4),
+                      got=np.asarray(got).shape, why=why)
+        return
+    want = np.full((len(names), 4), np.nan)
+    for i, name in enumerate(names):
+        for k, quad in enumerate(CHI[name]):
+            want[i, k] = angle([place(i, atom) for atom in quad])
+    harness.check(same(got, want), "dihedral_side_chain differs from the dihedral angle of the atoms that define each side chain angle", check="torsions: side chains",
+                  expected=np.round(want, 3).tolist(), got=np.round(np.asarray(got, dtype=float), 3).tolist(), why=why)
 
 
 if __name__ == "__main__":
