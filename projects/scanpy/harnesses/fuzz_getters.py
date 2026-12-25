@@ -20,6 +20,8 @@ and arrays in ``obsm`` and ``varm`` (dense, sparse and data frames), the setting
    ``gene_symbols``): exactly the rows of ``uns`` that pass the cutoffs.
 """
 
+import sys
+import types
 import warnings
 
 import numpy as np
@@ -427,7 +429,165 @@ def rank_df(p, adata):
                       check="rank_genes_groups_df symbols", expected=[lookup[g] for g in df["names"]][:20], got=list(df["sym"])[:20])
 
 
-FUNCTIONS = [obs_df, var_df, get_pca, routing, aggregate, rank_df]
+GENE_TABLE = pd.DataFrame({
+    "ensembl_gene_id": [f"ENSG{i:04d}" for i in range(8)],
+    "external_gene_name": ["MT-CO1", "MT-ND1", "ACTB", "GAPDH", "TP53", "MT-CYB", "ACTB", "XIST"],
+    "chromosome_name": ["MT", "MT", "7", "12", "17", "MT", "HSCHR7_ALT", "X"],
+    "start_position": [10, 50, 100, 200, 300, 400, 500, 600],
+    "end_position": [40, 90, 180, 290, 390, 480, 590, 690],
+})
+
+
+class _Online:
+    """Stand-ins for the pybiomart and gprofiler packages: they answer from a local table and record each call."""
+
+    def __init__(self):
+        self.calls = []
+        online = self
+
+        class Dataset:
+            def __init__(self, name):
+                self.name = name
+
+            def query(self, attributes=None, filters=None, use_attr_names=False):
+                online.calls.append(("query", self.name, list(attributes), filters, use_attr_names))
+                rows = GENE_TABLE
+                for key, value in (filters or {}).items():
+                    rows = rows[rows[key].isin(value if isinstance(value, list) else [value])]
+                return rows[list(attributes)].reset_index(drop=True)
+
+        class Datasets(dict):
+            def __missing__(self, name):
+                return Dataset(name)
+
+        class Server:
+            def __init__(self, host, use_cache=True):
+                online.calls.append(("server", host, use_cache))
+                self.marts = {"ENSEMBL_MART_ENSEMBL": types.SimpleNamespace(datasets=Datasets())}
+
+        class GProfiler:
+            def __init__(self, user_agent=None, return_dataframe=False):
+                online.calls.append(("gprofiler", user_agent, return_dataframe))
+
+            def profile(self, query, organism="hsapiens", **kwargs):
+                online.calls.append(("profile", query, organism, kwargs))
+                return pd.DataFrame({"query": ["all"], "size": [len(query)]})
+
+        self.modules = {"pybiomart": types.SimpleNamespace(Server=Server), "gprofiler": types.SimpleNamespace(GProfiler=GProfiler)}
+
+    def __enter__(self):
+        self.saved = {name: sys.modules.get(name) for name in self.modules}
+        sys.modules.update(self.modules)
+        return self
+
+    def __exit__(self, *exc):
+        for name, module in self.saved.items():
+            if module is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = module
+
+
+def online_queries(p, adata):
+    """``sc.queries`` against local stand-ins for BioMart and g:Profiler: no request leaves the machine."""
+    why = "These queries name the genes that later steps filter or test. A query that asks the service for another organism, attribute or gene list returns the wrong genes without an error."
+    org = p.pick(["hsapiens", "mmusculus", "drerio"])
+    host = p.pick(["www.ensembl.org", "grch37.ensembl.org"])
+    cache = p.bool()
+    kind = p.pick(["annotations", "mitochondrial", "coordinates", "simple", "enrich list", "enrich mapping", "enrich adata", "enrich refused"])
+    harness.feature("online query", kind)
+    harness.note("online query", dict(kind=kind, org=org, host=host, use_cache=cache))
+    with _Online() as online, warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        if kind == "annotations":
+            attrs = [a for a in GENE_TABLE.columns if p.bool()] or ["ensembl_gene_id"]
+            harness.code(f"df = sc.queries.biomart_annotations({org!r}, {attrs!r}, host={host!r}, use_cache={cache})")
+            df = sc.queries.biomart_annotations(org, attrs, host=host, use_cache=cache)
+            want = GENE_TABLE[attrs]
+            harness.check(list(df.columns) == attrs and df.equals(want), "biomart_annotations returns other columns or rows than the service sent", check="queries: annotations table",
+                          expected=attrs, got=list(df.columns), why=why)
+        elif kind == "mitochondrial":
+            attr = p.pick(["external_gene_name", "ensembl_gene_id"])
+            chromosome = p.pick(["MT", "X", "M"])
+            harness.code(f"df = sc.queries.mitochondrial_genes({org!r}, attrname={attr!r}, host={host!r}, use_cache={cache}, chromosome={chromosome!r})")
+            df = sc.queries.mitochondrial_genes(org, attrname=attr, host=host, use_cache=cache, chromosome=chromosome)
+            want = list(GENE_TABLE.loc[GENE_TABLE["chromosome_name"] == chromosome, attr])
+            harness.check(list(df.columns) == [attr] and list(df[attr]) == want, "mitochondrial_genes does not return the genes of the chromosome asked for", check="queries: mitochondrial genes",
+                          expected=want, got=df.to_dict("list"), why=why)
+        elif kind == "coordinates":
+            gene = p.pick(["ACTB", "TP53", "NONE"])
+            exclude = p.pick([(), ("HSCHR7_ALT",), ("7", "17")])
+            harness.code(f"df = sc.queries.gene_coordinates({org!r}, {gene!r}, chr_exclude={exclude!r}, host={host!r}, use_cache={cache})")
+            df = sc.queries.gene_coordinates(org, gene, chr_exclude=exclude, host=host, use_cache=cache)
+            rows = GENE_TABLE[(GENE_TABLE["external_gene_name"] == gene) & ~GENE_TABLE["chromosome_name"].isin(exclude)]
+            harness.check(list(df["start_position"]) == list(rows["start_position"]) and list(df["chromosome_name"]) == list(rows["chromosome_name"]),
+                          "gene_coordinates returns the position of another gene, or of an excluded chromosome", check="queries: gene coordinates", expected=rows.to_dict("list"),
+                          got=df.to_dict("list"), why=why)
+        elif kind == "simple":
+            attrs = p.pick(["ensembl_gene_id", ("ensembl_gene_id", "chromosome_name"), 7])
+            harness.code(f"df = sc.queries._queries.simple_query({org!r}, {attrs!r}, host={host!r}, use_cache={cache})")
+            with harness.rejects(TypeError, strict=True) as r:
+                df = sc.queries._queries.simple_query(org, attrs, host=host, use_cache=cache)
+            harness.check(r.ok == (attrs != 7), "simple_query accepts attributes that are neither a name nor a list of names, or refuses a valid one", check="queries: attribute type",
+                          expected=attrs != 7, got=r.ok, why=why)
+            if r.ok:
+                listed = [attrs] if isinstance(attrs, str) else list(attrs)
+                harness.check(list(df.columns) == listed, "simple_query returns other columns than the attributes asked for", check="queries: simple query columns", expected=listed,
+                              got=list(df.columns), why=why)
+        elif kind.startswith("enrich"):
+            genes = [str(g) for g in adata.var_names[: p.int(1, adata.n_vars)]]
+            extra = {"all_results": True} if p.bool() else {}
+            if kind == "enrich refused":
+                harness.code(f"sc.queries.enrich({genes!r}, org={org!r}, gprofiler_kwargs={{'organism': 'hsapiens'}})")
+                with harness.rejects(ValueError, strict=True) as r:
+                    sc.queries.enrich(genes, org=org, gprofiler_kwargs={"organism": "hsapiens"})
+                harness.check(not r.ok and not any(call[0] == "profile" for call in online.calls), "enrich accepts an organism inside gprofiler_kwargs, which would override org",
+                              check="queries: organism only through org", expected="ValueError", got=online.calls, why=why)
+                return
+            if kind == "enrich adata":
+                if adata.obs["group"].nunique() < 2:
+                    return
+                adata.X = np.log1p(scgen.dense(adata.X))
+                with harness.rejects():
+                    sc.tl.rank_genes_groups(adata, "group" if v1() else "obs.group", method="t-test")
+                if "rank_genes_groups" not in adata.uns:
+                    return
+                group = str(adata.uns["rank_genes_groups"]["names"].dtype.names[0])
+                cutoff = p.pick([1.1, 0.5, 0.05])
+                symbols = "sym" if p.bool() and adata.var["sym"].is_unique else None
+                harness.code(f"sc.tl.rank_genes_groups(adata, 'group', method='t-test')", f"sc.queries.enrich(adata, {group!r}, org={org!r}, pval_cutoff={cutoff}, gene_symbols={symbols!r})")
+                with harness.rejects(strict=True) as r:
+                    sc.queries.enrich(adata, group, org=org, pval_cutoff=cutoff, gene_symbols=symbols, gprofiler_kwargs=extra)
+                if not r.ok:
+                    return
+                table = sc.get.rank_genes_groups_df(adata, group=group, pval_cutoff=cutoff)
+                container = list(table["names"].dropna())
+                if symbols:
+                    container = list(adata.var["sym"][container])
+            elif kind == "enrich mapping":
+                container = {"first": genes, "second": genes[:1]}
+                harness.code(f"sc.queries.enrich({container!r}, org={org!r}, gprofiler_kwargs={extra!r})")
+                sc.queries.enrich(container, org=org, gprofiler_kwargs=extra)
+            else:
+                container = genes
+                harness.code(f"sc.queries.enrich({container!r}, org={org!r}, gprofiler_kwargs={extra!r})")
+                sc.queries.enrich(container, org=org, gprofiler_kwargs=extra)
+            sent = [call for call in online.calls if call[0] == "profile"]
+            harness.check(len(sent) == 1 and sent[0][1] == container and sent[0][2] == org and sent[0][3] == extra,
+                          "enrich sends another gene list, organism or option to g:Profiler than it was given", check=f"queries: {kind} request", expected=(container, org, extra),
+                          got=sent, why=why)
+            harness.check(("gprofiler", "scanpy", True) in online.calls, "enrich does not ask g:Profiler for a table", check="queries: enrich asks for a table", expected=("scanpy", True),
+                          got=online.calls[:1], why=why)
+            return
+        servers = [call for call in online.calls if call[0] == "server"]
+        queries = [call for call in online.calls if call[0] == "query"]
+        if queries:
+            harness.check(servers == [("server", host, cache)] and all(call[1] == f"{org}_gene_ensembl" and call[4] is True for call in queries),
+                          "A BioMart query goes to another host, cache setting or organism than it was given", check="queries: host, cache and organism", expected=(host, cache, org),
+                          got=(servers, [call[1] for call in queries]), why=why)
+
+
+FUNCTIONS = [obs_df, var_df, get_pca, routing, aggregate, rank_df, online_queries]
 
 
 def test_one_input(data: bytes) -> None:

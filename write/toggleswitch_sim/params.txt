@@ -1,0 +1,8 @@
+model = toggleswitch
+tmax = 4
+branching = False
+nrRealizations = 2
+noiseObs = 0.01
+noiseDyn = 0.001
+step = 5
+params_file = True
