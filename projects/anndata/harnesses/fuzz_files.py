@@ -6,6 +6,7 @@
    ``write_zarr(..., use=...)`` (a column, a layer, an ``obsm`` array, an ``uns`` item, a whole
    mapping, a list of them). The file must then hold the old object with exactly those parts
    replaced. A partial write into a file of another object is refused.
+   Partial writes also reach an object, a table and a dictionary that sit inside ``uns``.
 2. Read options: ``read_h5ad(as_sparse=..., as_sparse_fmt=..., chunk_size=...)`` of dense
    matrices and ``write_h5ad(as_dense=...)`` of sparse ones keep every value.
 3. Old files: files laid out by hand as anndata versions before 0.7 wrote them (annotations as
@@ -548,14 +549,77 @@ def damaged(p, adata):
             handle.close()
 
 
-MODES = [partial, partial, options, legacy, other_readers, dispatched, damaged, damaged]
+def nested(p, adata):
+    """Partial writes into an object, a table and a dictionary that sit inside ``uns``."""
+    del adata  # this mode builds its own small object
+    n, k = p.int(1, 4), p.int(1, 3)
+    state = {"outer": [p.int(-9, 9) for _ in range(n)], "inner": [p.int(-9, 9) for _ in range(k)], "table": [p.int(-9, 9) for _ in range(2)], "deep": p.int(-9, 9),
+             "layer": None, "x": float(p.int(0, 5))}
+
+    def build(st):
+        inner = ad.AnnData(np.full((k, 2), st["x"]), obs=pd.DataFrame({"h": st["inner"]}, index=[f"i{j}" for j in range(k)]))
+        if st["layer"] is not None:
+            inner.layers["new"] = np.full((k, 2), float(st["layer"]))
+        outer = ad.AnnData(np.ones((n, 2)), obs=pd.DataFrame({"g": st["outer"]}, index=[f"c{j}" for j in range(n)]))
+        outer.uns["inner"] = inner
+        outer.uns["table"] = pd.DataFrame({"t": st["table"]})
+        outer.uns["deep"] = {"level": {"k": st["deep"]}}
+        return outer
+
+    def facts(obj):
+        inner = obj.uns["inner"]
+        return dict(outer=[int(v) for v in obj.obs["g"]], inner=[int(v) for v in inner.obs["h"]], table=[int(v) for v in obj.uns["table"]["t"]], deep=int(obj.uns["deep"]["level"]["k"]),
+                    layer=None if "new" not in inner.layers else float(np.asarray(inner.layers["new"])[0, 0]), x=float(np.asarray(inner.X)[0, 0]))
+
+    fmt = harness.setting("format", p.pick(["h5ad", "zarr"]), "h5ad")
+    path = fresh(f"nested.{fmt}")
+    read = ad.read_h5ad if fmt == "h5ad" else ad.read_zarr
+    harness.code("# outer.uns holds 'inner' (an AnnData), 'table' (a DataFrame) and 'deep' (a dictionary in a dictionary)", f"outer.write_{fmt}('nested.{fmt}')")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        getattr(build(state), f"write_{fmt}")(path)
+        on_disk = dict(state)
+        for _ in range(p.int(1, 4)):
+            new = dict(state)
+            new.update(outer=[p.int(-9, 9) for _ in range(n)], inner=[p.int(-9, 9) for _ in range(k)], table=[p.int(-9, 9) for _ in range(2)], deep=p.int(-9, 9), layer=p.int(1, 9),
+                       x=float(p.int(6, 9)))
+            obj = build(new)
+            part = p.pick(["inner column", "inner layer", "inner X", "whole inner", "deep item", "table column", "whole table", "outer column", "missing object", "not an object",
+                           "missing dictionary", "bare", "matrix column", "other names"])
+            harness.feature("nested write", part)
+            use = {"inner column": A.uns["inner"].AD.obs["h"], "inner layer": A.uns["inner"].AD.layers["new"], "inner X": A.uns["inner"].AD.X, "whole inner": A.uns["inner"].AD,
+                   "deep item": A.uns["deep"]["level"]["k"], "table column": A.uns["table"].DF["t"], "whole table": A.uns["table"].DF, "outer column": A.obs["g"],
+                   "missing object": A.uns["nothing"].AD.obs["h"], "not an object": A.uns["deep"].AD.obs["h"], "missing dictionary": A.uns["nothing"]["k"], "bare": A, "matrix column": A.X[:, "0"],
+                   "other names": A.uns["inner"].AD.obs["h"]}[part]
+            if part == "other names":
+                obj.uns["inner"].obs_names = [f"z{j}" for j in range(k)]
+            harness.note("write", part)
+            harness.code(f"outer.write_{fmt}('nested.{fmt}', use={use!r})  # {part}")
+            with harness.rejects(ValueError, TypeError, KeyError) as r:
+                getattr(obj, f"write_{fmt}")(path, use=use)
+            refused = part in ("missing object", "not an object", "missing dictionary", "bare", "matrix column", "other names")
+            harness.check(r.ok != refused, "A partial write into a nested part is refused although it is valid, or accepted although it cannot be stored",
+                          check=f"nested partial write: {part}", expected="refused" if refused else "written", got="written" if r.ok else repr(r.error)[:200], why=WHY)
+            if r.ok and not refused:
+                moved = {"inner column": ["inner"], "inner layer": ["layer"], "inner X": ["x"], "whole inner": ["inner", "layer", "x"], "deep item": ["deep"], "table column": ["table"],
+                         "whole table": ["table"], "outer column": ["outer"]}[part]
+                for key in moved:
+                    on_disk[key] = new[key]
+            back = facts(read(path))
+            harness.check(back == on_disk, "A partial write into a nested part changes other parts of the file, or does not store its own part", check="nested partial write keeps the rest",
+                          expected=on_disk, got=back, why=WHY)
+            if back != on_disk:
+                return
+
+
+MODES = [partial, partial, options, legacy, other_readers, dispatched, damaged, damaged, nested]
 
 
 def test_one_input(data: bytes) -> None:
     p = harness.Params(data)
     mode = p.pick(MODES)
     harness.feature("mode", mode.__name__)
-    if mode in (legacy, other_readers):
+    if mode in (legacy, other_readers, nested):
         return mode(p, None)
     adata, lines = adgen.build(p, max_obs=5, max_vars=5, allow_raw=mode in (damaged, dispatched))
     harness.code(*lines, imports=adgen.IMPORTS + ["from anndata.acc import A"])
