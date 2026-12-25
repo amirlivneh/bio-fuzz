@@ -128,7 +128,10 @@ def mode_mpp(p):
     harness.feature("mpp", f"{case} x{factor}")
     harness.note("slide", dict(height=height, width=width, levels=levels, mpp_of_level_0=base_mpp, one_color=flat))
     harness.note("request", dict(mpp=wanted, case=case))
-    reader = WSIReader(backend="tifffile")
+    backend = p.pick(["tifffile", "tifffile", "openslide"])
+    harness.feature("mpp backend", backend)
+    harness.note("backend", backend)
+    reader = WSIReader(backend=backend)
     wsi = reader.read(path)
     try:
         if case == "refused":
