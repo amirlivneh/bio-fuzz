@@ -13,6 +13,8 @@ is known from the way the data was built.
 - ``index``: ``SeqIO.index_db`` over several files, plain and BGZF compressed.
 - ``digest``: ``Bio.Restriction.Analysis`` and its printed reports, and ``Bio.CAPS``.
 - ``growth``: ``Bio.phenotype.pm_fitting`` curve functions.
+- ``coding``: ``Bio.Nexus.StandardData`` and NEXUS matrices of standard (morphological) data with groups of
+  states, read, written and read back; ``Bio.PDB.Dice.extract`` on a built structure.
 
 1. A graph answers every question (children, parents, edges, labels, searches) as the edge set says.
 2. A value read from a peak list is the value that the file holds at that row and column.
@@ -42,6 +44,12 @@ with harness.instrumented_imports("Bio"):
     from Bio.Align import Alignment, MultipleSeqAlignment
     from Bio.CAPS import CAPSMap
     from Bio.NMR import NOEtools, xpktools
+    from Bio.Nexus import Nexus
+    from Bio.Nexus.Nexus import NexusError
+    from Bio.Nexus.StandardData import NexusError as CodingError  # its own class, not the one of Bio.Nexus.Nexus
+    from Bio.Nexus.StandardData import StandardData
+    from Bio.PDB import Dice, PDBParser
+    from Bio.PDB.StructureBuilder import StructureBuilder
     from Bio.Pathway import Network, Reaction, System
     from Bio.Pathway.Rep import Graph as graph_module
     from Bio.Pathway.Rep import MultiGraph as multigraph_module
@@ -1042,7 +1050,151 @@ def mode_growth(p):
         check(len(params) == 5 and np.shape(cov) == (5, 5), "pm_fitting.fit does not return five parameters and their covariance", "growth: fit shape", priority=MID)
 
 
-MODES = [mode_graph, mode_nmr, mode_scop, mode_bgzf, mode_index, mode_digest, mode_growth]
+# --- coding -----------------------------------------------------------------------------------------------------------
+
+def coding_text(p, length):
+    """A row of standard (morphological) codings and its model: one entry per character."""
+    model, text = [], ""
+    for _ in range(length):
+        kind = p.pick(["std", "std", "std", "multi", "uncer"])
+        if kind == "std":
+            states = [p.pick("012?-")]
+            text += states[0]
+        else:
+            states = [p.pick("012") for _ in range(p.int(1, 3))]
+            text += ("(%s)" if kind == "multi" else "{%s}") % "".join(states)
+        model.append({"t": kind, "d": states})
+    return model, text
+
+
+def mode_coding(p):
+    why = ("Morphological matrices code a character with several states as a group in brackets. A group that is cut or dropped changes the "
+           "characters of every taxon after it, and the tree built from the matrix.")
+    if p.int(0, 3) == 0:
+        return extract_part(p)
+    model, text = coding_text(p, p.int(1, 8))
+    harness.note("coding", text)
+    harness.code(f"data = StandardData({text!r})", "print(len(data), data.raw(), str(data))", imports=["from Bio.Nexus.StandardData import StandardData"])
+    data = StandardData(text)
+    check(data.raw() == model and len(data) == len(model), "StandardData splits a coding row into other characters than the text holds", "coding: characters",
+          model, data.raw(), why=why)
+    check(str(data) == text, "str(StandardData) is not the text it was built from", "coding: text", text, str(data), why=why)
+    check(list(data) == model and list(data) == model, "StandardData does not give the same characters on a second pass", "coding: iteration",
+          model, list(data), priority=MID, why=why)
+    k = p.int(0, len(model) - 1)
+    check(data[k] == model[k] and data[-1] == model[-1], "StandardData[i] is not character i", "coding: index", model[k], data[k], why=why)
+    bad = p.pick([text + ")", text + "}", "}" + text, 5, None, text.encode()])
+    with harness.rejects(CodingError) as r:
+        StandardData(bad)
+    check(not r.ok, "StandardData accepts a closing bracket without a group, or data that is not text", "coding: refusals", "NexusError", "an object",
+          priority=LOW, why=why)
+    taxa = [f"t{i}" for i in range(p.int(2, 4))]
+    rows = {}
+    first_model, _ = coding_text(p, len(model))
+    for name in taxa:
+        rows[name] = coding_text(p, len(model))
+    lines = ["#NEXUS", "begin data;", f"  dimensions ntax={len(taxa)} nchar={len(model)};", '  format datatype=standard symbols="012" missing=? gap=-;', "  matrix"]
+    lines += [f"  {name} {rows[name][1]}" for name in taxa] + ["  ;", "end;"]
+    source = "\n".join(lines) + "\n"
+    harness.note("matrix", source)
+    harness.code(f"nex = Nexus.Nexus({source!r})", "print({name: str(row) for name, row in nex.matrix.items()})", imports=["import io", "from Bio.Nexus import Nexus"])
+    nex = Nexus.Nexus(source)
+    got = {name: row.raw() for name, row in nex.matrix.items()}
+    check(nex.datatype == "standard" and nex.nchar == len(model) and got == {name: rows[name][0] for name in taxa},
+          "A NEXUS matrix of standard data is read with other characters than the file holds", "coding: matrix", {name: rows[name][1] for name in taxa},
+          {name: str(row) for name, row in nex.matrix.items()}, why=why)
+    expected = {name: rows[name][1] for name in taxa}
+    tail = p.pick(["written", "written with symbols", "gap columns", "constant columns", "open group"])
+    harness.feature("coding check", tail)
+    if tail in ("written", "written with symbols"):
+        harness.code("out = io.StringIO()", "nex.write_nexus_data(filename=out)", "print(out.getvalue())",
+                     "print({name: str(row) for name, row in Nexus.Nexus(out.getvalue()).matrix.items()})")
+        out = io.StringIO()
+        nex.write_nexus_data(filename=out)
+        written = out.getvalue()
+        if tail == "written with symbols":
+            # The writer leaves the symbols out, and the reader refuses a file without them. Put them back to compare the rows.
+            written = written.replace("datatype=standard", 'datatype=standard symbols="012"')
+            harness.note("symbols", "The harness adds symbols=\"012\" to the written format line before it reads the file back.")
+        try:
+            back = {name: str(row) for name, row in Nexus.Nexus(written).matrix.items()}
+        except (NexusError, CodingError) as exc:
+            back = f"NexusError: {exc}"
+        if tail == "written":
+            check(back == expected, "write_nexus_data writes a matrix of standard data that Biopython cannot read back as the same matrix",
+                  "coding: matrix written and read", expected, back, priority=MID, why=why)
+        else:
+            check(back == expected, "write_nexus_data cuts the rows of a matrix of standard data that holds groups of states",
+                  "coding: matrix rows written", expected, back, priority=MID, why=why)
+    elif tail == "gap columns":
+        harness.code("print(nex.gaponly())")
+        want = [k for k in range(len(model)) if all(rows[name][0][k] == {"t": "std", "d": ["-"]} for name in taxa)]
+        try:
+            got = nex.gaponly()
+        except (AttributeError, TypeError) as exc:
+            got = f"{type(exc).__name__}: {exc}"
+        check(got == want, "gaponly of a matrix of standard data does not list the columns that hold only gaps", "coding: gap columns", want, got, priority=MID, why=why)
+    elif tail == "constant columns":
+        harness.code("print(nex.constant())")
+        try:
+            got = "a list" if isinstance(nex.constant(), list) else "another object"
+        except (AttributeError, TypeError) as exc:
+            got = f"{type(exc).__name__}: {exc}"
+        check(got == "a list", "constant fails on a matrix of standard data with an internal error", "coding: constant columns", "a list", got, priority=LOW, why=why)
+    else:
+        open_group = text + p.pick(["(", "{"]) + "01"
+        harness.code(f"print(StandardData({open_group!r}).raw())")
+        try:
+            got = f"{len(StandardData(open_group))} characters, no error"
+        except CodingError:
+            got = "NexusError"
+        check(got == "NexusError", "StandardData accepts a group that is never closed and drops it", "coding: open group", "NexusError", got, priority=LOW, why=why)
+
+def extract_part(p):
+    """``Bio.PDB.Dice.extract``: one chain, a residue range, no hydrogens, waters or ligands."""
+    why = "extract cuts a domain out of a structure. An atom from another chain or outside the range gives a wrong domain file."
+    builder = StructureBuilder()
+    builder.init_structure("s")
+    model, serial = {}, 0
+    for model_id in range(p.int(1, 2)):
+        builder.init_model(model_id)
+        for chain_id in "AB"[: p.int(1, 2)]:
+            builder.init_chain(chain_id)
+            builder.init_seg("    ")
+            number = p.int(-2, 3)
+            for _ in range(p.int(1, 6)):
+                number += p.int(1, 2)
+                hetero = p.pick([" ", " ", " ", " ", "W", "H_LIG"])
+                name = {"W": "HOH", "H_LIG": "LIG"}.get(hetero, p.pick(["ALA", "GLY", "SER"]))
+                builder.init_residue(name, hetero, number, " ")
+                for atom in ["N", "CA", "C", "O"] + (["H", "HA", "1HB"] if p.bool() else []):
+                    serial += 1
+                    xyz = np.array([round(p.float(-50.0, 50.0), 3) for _ in range(3)], dtype=np.float64)
+                    with contextlib.suppress(Exception):
+                        import warnings as _w
+                        with _w.catch_warnings():
+                            _w.simplefilter("ignore")
+                            builder.init_atom(atom, xyz, 10.0, 1.0, " ", f" {atom:<3}"[:4], serial, "H" if "H" in atom else atom[0])
+                    model[(model_id, chain_id, number, hetero, atom)] = xyz
+    structure = builder.get_structure()
+    chain_id, start = p.pick("ABC"), p.int(-2, 6)
+    end = start + p.int(-1, 6)
+    folder = fresh()
+    path = os.path.join(folder, "part.pdb")
+    harness.note("atoms", sorted(model))
+    harness.code(f"extract(structure, {chain_id!r}, {start}, {end}, 'part.pdb')  # structure: the atoms in the notes, built with StructureBuilder",
+                 "print([(a.get_parent().get_parent().id, a.get_parent().id, a.get_id()) for a in PDBParser(QUIET=True).get_structure('p', 'part.pdb').get_atoms()])",
+                 imports=["from Bio.PDB import PDBParser", "from Bio.PDB.Dice import extract", "from Bio.PDB.StructureBuilder import StructureBuilder"])
+    Dice.extract(structure, chain_id, start, end, path)
+    want = {(c, n, a): xyz for (m, c, n, h, a), xyz in model.items() if m == 0 and c == chain_id and h == " " and start <= n <= end and "H" not in a}
+    back = PDBParser(QUIET=True).get_structure("p", path)
+    got = {(a.get_parent().get_parent().id, a.get_parent().id[1], a.get_id()): a.coord for a in back.get_atoms()}
+    check(sorted(got) == sorted(want), "extract writes other atoms than the heavy atoms of the chain in the residue range", "extract: atoms", sorted(want), sorted(got), why=why)
+    if sorted(got) == sorted(want):
+        check(all(np.allclose(got[k], want[k], atol=1.1e-3) for k in want), "extract moves an atom", "extract: positions", why=why)
+
+
+MODES = [mode_graph, mode_nmr, mode_scop, mode_bgzf, mode_index, mode_digest, mode_growth, mode_coding]
 
 
 def test_one_input(data: bytes) -> None:
