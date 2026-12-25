@@ -31,6 +31,9 @@ input draws tensors or sequences and checks one helper against a plain reference
    the input.
 13. ``InterPro`` on three small files in the layouts that InterPro publishes: the entry list,
    the hierarchy and the map to GO terms come back as written.
+14. ``InterProQuantizedTokenizer`` on small keyword, weight and hyperplane files: each residue gets
+   the hash token of the keywords of the annotations that cover it, ``encode`` gives the place of
+   each token in the vocabulary, and ``encode_function_annotations`` agrees and round trips sites.
 """
 
 import os
@@ -65,6 +68,9 @@ with harness.instrumented_imports("esm"):
     from esm.models.esmfold2 import hf_checkpoint
     from esm.layers.codebook import EMACodebook
     from esm.utils.function import interpro as interpro_module
+    from esm.tokenization.function_tokenizer import InterProQuantizedTokenizer
+    from esm.tokenization.residue_tokenizer import ResidueAnnotationsTokenizer
+    from esm.utils.function.encode_decode import decode_residue_annotation_tokens, encode_function_annotations
     from esm.utils.types import FunctionAnnotation
 
 import esmgen  # noqa: E402
@@ -1097,7 +1103,182 @@ def interpro(p):
     harness.check(not plain, "InterPro.entries holds the entry type as a plain number, not as an InterProEntryType", check="interpro entry type class",
                   expected="InterProEntryType", got=type(next(iter(db.entries.values())).type).__name__, why=why, priority=harness.LOW)
 
-FUNCTIONS = [slicing, stacking, packing, gathering, neighbours, radial, ranges, joining, adapter, sequential, eight_bit, hf_layout, codebook, interpro]
+KEYWORDS = ["kinase", "zinc", "finger", "globin", "heme", "transport", "atp", "binding", "repeat", "signal", "membrane", "dna"]
+_FUNCTION_TOKENIZERS = {}
+
+
+def function_tokenizer(depth, bits):
+    """An ``InterProQuantizedTokenizer`` on small data files that the harness writes, with the tables behind them."""
+    key = (depth, bits)
+    if key not in _FUNCTION_TOKENIZERS:
+        folder = tempfile.mkdtemp(prefix="biofuzz-function-")
+        rng = np.random.default_rng(depth * 100 + bits)
+        idf = np.round(rng.uniform(1.0, 6.0, len(KEYWORDS)), 3)
+        planes = {str(i): rng.standard_normal((bits, len(KEYWORDS))) for i in range(depth)}
+        interpro = {"IPR000001": ["kinase", "atp", "binding"], "IPR000002": ["zinc", "finger", "dna", "binding"], "IPR000003": ["globin", "heme"],
+                    "IPR000004": ["unlisted"], "IPR000005": ["transport", "membrane", "transport"]}
+        with open(os.path.join(folder, "keywords.txt"), "w") as handle:
+            handle.write("\n".join(KEYWORDS) + "\n")
+        np.save(os.path.join(folder, "idf.npy"), idf)
+        np.savez(os.path.join(folder, "planes.npz"), **planes)
+        with open(os.path.join(folder, "interpro2keywords.csv"), "w") as handle:
+            handle.write("interpro_id,keywords\n" + "".join(f'{i},"{",".join(words)}"\n' for i, words in interpro.items()))
+        with open(os.path.join(folder, "entry.list"), "w") as handle:
+            handle.write("ENTRY_AC\tENTRY_TYPE\tENTRY_NAME\n" + "".join(f"{i}\tDomain\tName of {i}\n" for i in list(interpro)[:4]))
+        tokenizer = InterProQuantizedTokenizer(
+            depth=depth, lsh_bits_per_token=bits, lsh_path=os.path.join(folder, "planes.npz"), keyword_vocabulary_path=os.path.join(folder, "keywords.txt"),
+            keyword_idf_path=os.path.join(folder, "idf.npy"), interpro_entry_path=os.path.join(folder, "entry.list"),
+            interpro2keywords_path=os.path.join(folder, "interpro2keywords.csv"))
+        _FUNCTION_TOKENIZERS[key] = (tokenizer, idf, planes, interpro)
+    return _FUNCTION_TOKENIZERS[key]
+
+
+def function_tokens(p):
+    """Function annotations become locality sensitive hash tokens of their keyword vectors, position by position."""
+    why = ("ESM3 reads a function prompt as these tokens. A token from another keyword set, or at another residue, prompts the model with "
+           "another protein function.")
+    depth, bits = p.pick([(8, 8), (2, 3), (1, 1), (4, 6)])
+    tokenizer, idf, planes, interpro = function_tokenizer(depth, bits)
+    length = p.int(1, 12)
+    labels = KEYWORDS + sorted(interpro) + ["IPR000002 (Zinc finger)"]
+    annotations = []
+    for _ in range(p.int(0, 4)):
+        start = p.int(1, length)
+        annotations.append(FunctionAnnotation(label=p.pick(labels), start=start, end=p.int(start, length)))
+    harness.note("tokenizer", {"depth": depth, "bits per token": bits, "keywords": KEYWORDS, "idf": idf.tolist(), "interpro keywords": interpro})
+    harness.note("annotations", [(a.label, a.start, a.end) for a in annotations])
+    harness.code("# tokenizer: InterProQuantizedTokenizer(depth, lsh_bits_per_token, and the five data files of the notes)",
+                 f"tokens = tokenizer.tokenize([FunctionAnnotation(label, start, end) for label, start, end in {[(a.label, a.start, a.end) for a in annotations]!r}], seqlen={length})",
+                 "print(tokens)", "print(tokenizer.encode(tokens))",
+                 imports=["from esm.tokenization.function_tokenizer import InterProQuantizedTokenizer", "from esm.utils.types import FunctionAnnotation"])
+
+    def vector(words):
+        counts = {}
+        for word in words:
+            if word in KEYWORDS:
+                counts[word] = counts.get(word, 0) + 1
+        out = np.zeros(len(KEYWORDS))
+        for word, count in counts.items():
+            out[KEYWORDS.index(word)] = (1 + np.log(count)) * idf[KEYWORDS.index(word)]
+        norm = np.linalg.norm(out)
+        return out / norm if norm else out
+
+    def expected_token(found):
+        vec = vector([label for label in found if label in KEYWORDS])
+        for label in found:
+            if label not in KEYWORDS:
+                vec = np.maximum(vec, vector(interpro[label[:9]]))
+        if vec.sum() == 0:
+            return "<unk>", None
+        margins = [planes[str(i)] @ vec for i in range(depth)]
+        ids = [int(sum(1 << k for k in range(bits) if m[k] >= 0)) for m in margins]
+        return "<lsh:" + ",".join(map(str, ids)) + ">", float(min(np.abs(m).min() for m in margins))
+
+    tokens = tokenizer.tokenize(annotations, seqlen=length)
+    want, sure = [], True
+    for position in range(1, length + 1):
+        found = {a.label for a in annotations if a.start <= position <= a.end}
+        if not annotations:
+            want.append("<pad>")
+        elif not found:
+            want.append("<none>")
+        else:
+            token, margin = expected_token(found)
+            sure = sure and (margin is None or margin > 1e-9)
+            want.append(token)
+    if sure:
+        harness.check(tokens == want, "A residue gets another function token than the hash of the keywords of the annotations that cover it",
+                      check="function tokens: per residue", expected=want, got=tokens, why=why)
+    special = p.bool()
+    encoded = tokenizer.encode(tokens, add_special_tokens=special)
+    offset = len(tokenizer.special_tokens) + 1
+    rows = []
+    for token in tokens:
+        if token.startswith("<lsh:"):
+            rows.append([offset + int(x) for x in token[5:-1].split(",")])
+        else:
+            rows.append([tokenizer.vocab.index(token)] * depth)
+    pad = [[tokenizer.vocab.index("<pad>")] * depth]
+    expected = pad + rows + pad if special else rows
+    harness.check(encoded.tolist() == expected and encoded.dtype == torch.int64, "encode gives other ids than the place of each token in the vocabulary",
+                  check="function tokens: encoded", expected=expected, got=encoded.tolist(), why=why)
+    harness.check(int(encoded.max()) < len(tokenizer.vocab) if encoded.numel() else True, "encode gives an id outside the vocabulary",
+                  check="function tokens: ids in vocabulary", expected=f"below {len(tokenizer.vocab)}", got=int(encoded.max()) if encoded.numel() else None, why=why)
+    if special:
+        mask = tokenizer.get_special_tokens_mask(encoded).tolist()
+        expected = [True] + [token in ("<pad>", "<unk>") for token in tokens] + [True]
+        harness.check(mask == expected, "The special token mask does not mark the padding rows and the unknown tokens",
+                      check="function tokens: special mask", expected=expected, got=mask, why=why)
+    other = tokenizer.tokenize(annotations[:1], seqlen=max(1, length - 1)) if annotations and annotations[0].end <= length - 1 else ["<none>"]
+    batch = tokenizer.batch_encode([tokens, other], add_special_tokens=special)
+    harness.check(tuple(batch.shape) == (2, max(len(tokens), len(other)) + 2 * special, depth)
+                  and batch[0, : encoded.shape[0]].tolist() == encoded.tolist() and bool((batch[1, len(other) + 2 * special:] == 0).all()),
+                  "batch_encode does not stack the encoded rows with padding after the shorter one", check="function tokens: batch",
+                  expected=encoded.tolist(), got=batch[0].tolist(), why=why)
+    named = FunctionAnnotation(label=p.pick(sorted(interpro)), start=1, end=1)
+    text = tokenizer.format_annotation(named)
+    expected = f"Name of {named.label} ({named.label})" if named.label != "IPR000005" else named.label
+    harness.check(text == expected, "format_annotation does not show the entry name with the id, or the id alone for an entry without a name",
+                  check="function tokens: annotation name", expected=expected, got=text, why=why, priority=harness.LOW)
+    flaw = p.pick(["label", "token", "range", "decode"])
+    with harness.rejects(ValueError, AssertionError, NotImplementedError) as r:
+        if flaw == "label":
+            tokenizer.tokenize([FunctionAnnotation(label="unlisted", start=1, end=1)], seqlen=length)
+        elif flaw == "token":
+            tokenizer.encode(["<lsh:1>" if depth > 1 else "<other>"])
+        elif flaw == "range":
+            tokenizer.tokenize([FunctionAnnotation(label="kinase", start=1, end=length + 1)], seqlen=length)
+        else:
+            tokenizer.decode(encoded)
+    harness.check(not r.ok, "The function tokenizer accepts an unknown label, a token of another depth, a range outside the sequence, or decode",
+                  check="function tokens: refusals", expected="an error", got="a result", why=why, priority=harness.LOW)
+
+    # The same annotations through the entry point that ESM3 uses, together with residue annotations.
+    sites = ResidueAnnotationsTokenizer()
+    site_labels = [sites._labels[0], sites._labels[1], sites._labels[len(sites._labels) // 2], sites._labels[-1]]
+    sequence = "".join(p.pick("ACDEFGHIK") for _ in range(length))
+    site_annotations = []
+    for _ in range(p.int(0, 2)):
+        start = p.int(1, length)
+        site_annotations.append(FunctionAnnotation(label=p.pick(site_labels), start=start, end=p.int(start, length)))
+    mixed = annotations + site_annotations
+    harness.code(f"function_ids, site_ids = encode_function_annotations({sequence!r}, annotations + [FunctionAnnotation(label, start, end) for label, start, end in "
+                 f"{[(a.label, a.start, a.end) for a in site_annotations]!r}], tokenizer, ResidueAnnotationsTokenizer())",
+                 "print(decode_residue_annotation_tokens(site_ids, ResidueAnnotationsTokenizer(), annotation_min_length=1, annotation_gap_merge_max=0))",
+                 imports=["from esm.tokenization.residue_tokenizer import ResidueAnnotationsTokenizer",
+                          "from esm.utils.function.encode_decode import decode_residue_annotation_tokens, encode_function_annotations"])
+    function_ids, site_ids = encode_function_annotations(sequence, mixed, tokenizer, sites, add_special_tokens=True)
+    harness.check(function_ids.tolist() == tokenizer.encode(tokens, add_special_tokens=True).tolist(),
+                  "encode_function_annotations gives other function ids than the function tokenizer gives for the same annotations",
+                  check="function tokens: entry point", expected=tokenizer.encode(tokens, add_special_tokens=True).tolist(), got=function_ids.tolist(), why=why)
+    harness.check(tuple(site_ids.shape) == (length + 2, sites.max_annotations), "encode_function_annotations gives residue annotation ids of another shape",
+                  check="function tokens: site shape", expected=(length + 2, sites.max_annotations), got=tuple(site_ids.shape), why=why)
+    with harness.rejects(ValueError, AssertionError) as r:
+        encode_function_annotations(sequence, [FunctionAnnotation(label=p.pick(["not a label", "IPR999999"]), start=1, end=1)], tokenizer, sites)
+    harness.check(not r.ok, "encode_function_annotations accepts a label that no tokenizer knows", check="function tokens: unknown label",
+                  expected="ValueError", got="token ids", why=why, priority=harness.LOW)
+    # The residue annotation tokenizer alone, with the description and the residues of each site given, and its decoder.
+    described = {label: next((d for d, name in sites._description2label.items() if name == label), label) for label in site_labels}
+    direct = sites.encode(sites.tokenize({
+        "interpro_site_descriptions": [described[a.label] for a in site_annotations], "interpro_site_starts": [a.start for a in site_annotations],
+        "interpro_site_ends": [a.end for a in site_annotations], "interpro_site_residues": [sequence[a.start - 1:a.end] for a in site_annotations],
+    }, sequence=sequence, fail_on_mismatch=True), add_special_tokens=True)
+    back = decode_residue_annotation_tokens(direct, sites, annotation_min_length=1, annotation_gap_merge_max=0)
+    covered = {(a.label, position) for a in site_annotations for position in range(a.start, a.end + 1)}
+    got = {(a.label, position) for a in back for position in range(a.start, a.end + 1)}
+    harness.check(got == covered, "decode_residue_annotation_tokens returns other annotated residues than the ones that were encoded",
+                  check="function tokens: sites decoded", expected=sorted(covered), got=sorted(got), why=why)
+    if not site_annotations:
+        return  # without site annotations the entry point marks the sequence as not annotated, by design
+    harness.check(site_ids.tolist() == direct.tolist(), "encode_function_annotations drops the residue annotations: every residue is encoded as not annotated",
+                  check="function tokens: sites through the entry point", expected=sorted(covered),
+                  got=sorted({(a.label, position) for a in decode_residue_annotation_tokens(site_ids, sites, annotation_min_length=1, annotation_gap_merge_max=0)
+                              for position in range(a.start, a.end + 1)}),
+                  why="A site annotation such as an active site is part of the function prompt of ESM3. When it is dropped, the model generates "
+                      "without it and no error tells the user.")
+
+FUNCTIONS = [slicing, stacking, packing, gathering, neighbours, radial, ranges, joining, adapter, sequential, eight_bit, hf_layout, codebook, interpro,
+             function_tokens]
 
 
 def test_one_input(data: bytes) -> None:
