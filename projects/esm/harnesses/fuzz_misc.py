@@ -26,6 +26,9 @@ input draws tensors or sequences and checks one helper against a plain reference
 11. The fp8 (8-bit float) copies of the ESM C projections: a stored weight stays within 8-bit
    rounding of its source, each copy gives the output of its stored weights, and
    ``convert_esmc_to_fp8_`` swaps every projection inside the transformer blocks and nothing else.
+12. ``EMACodebook``, the code table of the structure tokenizer: every vector gets its nearest
+   code, the lookups return the stored rows, and the first training call fills the table from
+   the input.
 """
 
 import types
@@ -56,6 +59,7 @@ with harness.instrumented_imports("esm"):
     from esm.models.esmfold2.hf_adapter import EsmFold2HFAdapter, translate_features
     from esm.models.esmfold2 import fp8  # noqa: F401  (instrumented here; used in eight_bit)
     from esm.models.esmfold2 import hf_checkpoint
+    from esm.layers.codebook import EMACodebook
     from esm.utils.types import FunctionAnnotation
 
 import esmgen  # noqa: E402
@@ -944,7 +948,72 @@ def hf_layout(p):
                   expected={"width": 3, "depth": {"layers": 2}}, got=hf_checkpoint.drop_undeclared(Outer, values), why=why)
 
 
-FUNCTIONS = [slicing, stacking, packing, gathering, neighbours, radial, ranges, joining, adapter, sequential, eight_bit, hf_layout]
+def codebook(p):
+    """``EMACodebook`` against a plain nearest-row search."""
+    why = "The structure tokenizer turns coordinates into tokens with this table, so a wrong row gives the model another structure."
+    codes, width = p.int(1, 12), p.int(1, 6)
+    batch, length = p.int(1, 3), p.int(1, 6)
+    seed = p.int(0, 99)
+    torch.manual_seed(seed)
+    table = EMACodebook(codes, width)
+    z = torch.tensor(np.asarray(p.floats(batch * length * width, -3.0, 3.0), dtype=np.float32)).reshape(batch, length, width)
+    harness.note("codebook", f"{codes} codes of width {width}, input {tuple(z.shape)}")
+    harness.code(f"torch.manual_seed({seed})", f"table = EMACodebook({codes}, {width})", f"z = torch.tensor({z.tolist()!r})",
+                 imports=["import torch", "from esm.layers.codebook import EMACodebook"])
+    if p.int(0, 2) == 0:
+        # The first call in training mode fills the table from the input. Training itself is not implemented.
+        harness.code("table.train()", "table(z)  # fills the table, then stops: training is not implemented")
+        table.train()
+        with harness.rejects(AssertionError) as r:
+            table(z)
+        harness.check(not r.ok, "EMACodebook runs a training step that it marks as not implemented", check="codebook training refused",
+                      priority=harness.LOW)
+        rows = z.reshape(-1, width)
+        harness.check(table._need_init is False and torch.equal(table.N, torch.ones(codes)) and torch.equal(table.z_avg, table.embeddings),
+                      "the first training call does not fill the code table and its counts", check="codebook first fill", why=why)
+        if rows.shape[0] >= codes:
+            from_input = all(bool((rows == row).all(dim=1).any()) for row in table.embeddings)
+            harness.check(from_input, "after the first training call a code is not one of the input vectors", check="codebook codes from input",
+                          expected=rows.tolist(), got=table.embeddings.tolist(), why=why)
+        else:
+            nearest = torch.cdist(table.embeddings, rows).min(dim=1).values
+            harness.check(bool((nearest < 0.2).all()), "with fewer input vectors than codes, a code is far from every input vector",
+                          check="codebook tiled codes", expected="each code within 0.2 of an input vector", got=nearest.tolist(), why=why)
+        if p.bool():
+            table.freeze_codebook = True  # a frozen table works in training mode
+            harness.code("table.freeze_codebook = True")
+        else:
+            table.eval()
+            harness.code("table.eval()")
+    else:
+        table.eval()
+        harness.code("table.eval()")
+    harness.code("out, tokens, loss = table(z)")
+    before = table.embeddings.clone()
+    with harness.rejects(strict=True) as r:
+        out, tokens, loss = table(z)
+    if not r.ok:
+        return
+    harness.check(torch.equal(table.embeddings, before), "a call outside training changes the code table", check="codebook table kept", why=why)
+    distances = torch.cdist(z.reshape(-1, width).double(), before.double())
+    best = distances.min(dim=1).values
+    chosen = distances.gather(1, tokens.reshape(-1, 1)).squeeze(1)
+    harness.check(tuple(tokens.shape) == (batch, length) and bool((chosen <= best + 1e-4).all()),
+                  "EMACodebook gives a vector another code than its nearest one", check="codebook nearest code",
+                  expected=distances.argmin(dim=1).tolist(), got=tokens.reshape(-1).tolist(), why=why)
+    harness.check(torch.allclose(out, before[tokens], atol=1e-5), "EMACodebook returns other vectors than the rows of the chosen codes",
+                  check="codebook output rows", expected=before[tokens].tolist(), got=out.tolist(), why=why)
+    want = 0.25 * float(((z - before[tokens]) ** 2).mean())
+    harness.check(abs(float(loss) - want) < 1e-4 * max(1.0, want), "the commitment loss is not a quarter of the mean squared distance to the chosen codes",
+                  check="codebook loss", expected=want, got=float(loss), why=why)
+    harness.check(torch.equal(table.dictionary_lookup(tokens), before[tokens]), "dictionary_lookup does not return the rows of the given codes",
+                  check="codebook lookup", why=why)
+    weights = torch.softmax(torch.tensor(np.asarray(p.floats(length * codes, -2.0, 2.0), dtype=np.float32)).reshape(length, codes), dim=-1)
+    harness.check(torch.allclose(table.soft_codebook_lookup(weights), weights @ before, atol=1e-6),
+                  "soft_codebook_lookup is not the weighted sum of the codes", check="codebook soft lookup", why=why)
+
+
+FUNCTIONS = [slicing, stacking, packing, gathering, neighbours, radial, ranges, joining, adapter, sequential, eight_bit, hf_layout, codebook]
 
 
 def test_one_input(data: bytes) -> None:
