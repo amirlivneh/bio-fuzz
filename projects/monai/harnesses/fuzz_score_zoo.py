@@ -16,6 +16,9 @@ works:
 ``MetricsReloadedCategorical`` hand the data to the MetricsReloaded package. That package is not
 installed, so two small classes with its interface stand in for it. The target checks what the
 wrappers pass on, the shape and the values that come back, the reductions, and the refusals.
+
+``confusion names`` is the last name: every documented name of the twenty confusion matrix metrics
+(also the short forms and the three ratios) on drawn counts, against the textbook formula.
 """
 
 import warnings
@@ -133,7 +136,7 @@ METRICS = {
     "FIDMetric": ("vec", lambda p, c: dict()),
     "LossMetric": ("seg", lambda p, c: dict(loss_fn=L.DiceLoss(reduction="none"), reduction=p.pick(MRED), get_not_nans=p.bool())),
 }
-NAMES = list(LOSSES) + list(METRICS) + ["MetricsReloaded"]
+NAMES = list(LOSSES) + list(METRICS) + ["MetricsReloaded", "confusion names"]
 WHOLE = {"ROCAUCMetric", "AveragePrecisionMetric", "MMDMetric", "FIDMetric"}  # one value from all samples
 
 
@@ -447,10 +450,59 @@ def reloaded_case(p):
                       expected=model_count, got=count.numpy(), priority=harness.MID)
 
 
+CM_ALIASES = {
+    "tpr": ["sensitivity", "recall", "hit rate", "true positive rate", "tpr"], "tnr": ["specificity", "selectivity", "true negative rate", "tnr"],
+    "ppv": ["precision", "positive predictive value", "ppv"], "npv": ["negative predictive value", "npv"], "fnr": ["miss rate", "false negative rate", "fnr"],
+    "fpr": ["fall out", "false positive rate", "fpr"], "fdr": ["false discovery rate", "fdr"], "for": ["false omission rate", "for"], "pt": ["prevalence threshold", "pt"],
+    "ts": ["threat score", "critical success index", "ts", "csi"], "acc": ["accuracy", "acc"], "ba": ["balanced accuracy", "ba"], "f1": ["f1 score", "f1"],
+    "mcc": ["matthews correlation coefficient", "mcc"], "fm": ["fowlkes mallows index", "fm"], "bm": ["informedness", "bookmaker informedness", "bm", "youden index", "youden"],
+    "mk": ["markedness", "deltap", "mk"], "plr": ["positive likelihood ratio", "plr", "lr+"], "nlr": ["negative likelihood ratio", "nlr", "lr-"],
+    "dor": ["diagnostic odds ratio", "dor"],
+}
+
+
+def confusion_names_case(p):
+    """Every documented name of the twenty confusion matrix metrics, on drawn counts, against the textbook formula."""
+    from monai.metrics.confusion_matrix import check_confusion_matrix_metric_name, compute_confusion_matrix_metric
+
+    short = p.pick(list(CM_ALIASES))
+    name = p.pick(CM_ALIASES[short])
+    name = p.pick([name, name.upper(), name.replace(" ", "_")])
+    counts = np.array([[p.int(0, 9) for _ in range(4)] for _ in range(p.int(1, 3))], dtype=np.float64)
+    harness.feature("confusion name", short)
+    harness.code(f"compute_confusion_matrix_metric({name!r}, torch.tensor({counts.tolist()!r}))  # columns: tp, fp, tn, fn",
+                 imports=["import torch", "from monai.metrics.confusion_matrix import compute_confusion_matrix_metric"])
+    why = "Each documented name must give the metric of that name. Another formula under a familiar name gives a wrong model score."
+    with harness.rejects(strict=True) as r:
+        got_short = check_confusion_matrix_metric_name(name)
+        got = compute_confusion_matrix_metric(name, torch.tensor(counts))
+    if not r.ok:
+        harness.check(False, f"The documented metric name {name!r} is refused", check="confusion names: documented names are accepted", expected=short, got=repr(r.error), why=why)
+        return
+    harness.check(got_short == short, f"The metric name {name!r} is read as {got_short!r}", check="confusion names: short name", expected=short, got=got_short, why=why)
+    tp, fp, tn, fn = counts.T
+    pos, neg = tp + fn, fp + tn
+    with np.errstate(all="ignore"):
+        tpr, tnr, ppv, npv = tp / pos, tn / neg, tp / (tp + fp), tn / (tn + fn)
+        fnr, fpr = fn / pos, fp / neg
+        want = {
+            "tpr": tpr, "tnr": tnr, "ppv": ppv, "npv": npv, "fnr": fnr, "fpr": fpr, "fdr": fp / (fp + tp), "for": fn / (fn + tn),
+            "pt": (np.sqrt(tpr * (1 - tnr)) + tnr - 1) / (tpr + tnr - 1), "ts": tp / (tp + fn + fp), "acc": (tp + tn) / (pos + neg), "ba": (tpr + tnr) / 2,
+            "f1": 2 * tp / (2 * tp + fn + fp), "mcc": (tp * tn - fp * fn) / np.sqrt((tp + fp) * (tp + fn) * (tn + fp) * (tn + fn)), "fm": np.sqrt(ppv * tpr),
+            "bm": tpr + tnr - 1, "mk": ppv + npv - 1, "plr": tpr / fpr, "nlr": fnr / tnr, "dor": (tpr / fpr) / (fnr / tnr),
+        }[short]
+    got = np.asarray(got, dtype=np.float64).reshape(-1)
+    known = np.isfinite(want)  # a zero denominator has no agreed value
+    harness.check(got.shape == want.shape and bool(np.allclose(got[known], want[known], rtol=1e-4, atol=1e-6)), f"The confusion matrix metric {name!r} differs from its textbook formula",
+                  check=f"confusion names: {short} formula", expected=want.tolist(), got=got.tolist(), why=why)
+
+
 def test_one_input(data_: bytes) -> None:
     p = harness.Params(data_)
     name = p.pick(NAMES)
-    if name == "MetricsReloaded":
+    if name == "confusion names":
+        confusion_names_case(p)
+    elif name == "MetricsReloaded":
         reloaded_case(p)
     elif name in LOSSES:
         loss_case(p, name)
