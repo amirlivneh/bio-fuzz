@@ -20,7 +20,7 @@ The last byte of the input picks the mode:
 7. ``compose``: ``OneOf.flatten`` and ``SomeOf``: weights are normalized, the number of applied transforms is
    in the requested range, a transform with weight zero is never applied, and ``inverse`` restores the input.
 
-The ``pretrained`` mode builds SE networks, EfficientNet and MedicalNet ResNets with ``pretrained=True``. A stand-in
+The ``pretrained`` mode builds SE networks, EfficientNet, MedicalNet ResNets and AHNet with ``pretrained=True``. A stand-in
 serves a weight file in the published key layout (no download), and every weight of the file must reach the network.
 
 The ``embeddings`` mode checks the sine-cosine and Fourier position tables against their formulas, that ``PatchEmbeddingBlock``
@@ -641,7 +641,7 @@ def _published_senet(state):
 
 def mode_pretrained(p):
     """Networks that load published weights: with a stand-in for the download, every weight of the file must reach the network."""
-    family = p.pick(["senet", "senet", "efficientnet", "resnet", "resnet_file", "resnet_refusals"])
+    family = p.pick(["senet", "senet", "efficientnet", "resnet", "resnet_file", "resnet_refusals", "ahnet"])
     harness.feature("pretrained", family)
     why = ("A network that silently keeps random values for some layers still runs, and gives worse results than the published weights "
            "without any sign of the cause.")
@@ -673,6 +673,46 @@ def mode_pretrained(p):
             senet_module.load_state_dict_from_url = old
         if r.ok:
             compare(cls, model, want)
+    elif family == "ahnet":
+        import monai.networks.nets.ahnet as ahnet_module
+
+        channels, tail = p.int(1, 2), p.int(0, 3) == 0
+        harness.note("network", {"in_channels": channels, "layers": (3, 4, 6, 3)})
+        harness.code("from monai.networks.nets import AHNet", f"model = AHNet(spatial_dims=3, in_channels={channels}, out_channels=2, pretrained=True)",
+                     "# pretrained=True copies a 2-D ResNet-50 FCN; a stand-in gives one with known values, so nothing is downloaded")
+        torch.manual_seed(p.int(0, 30))
+        source = ahnet_module.FCN(pretrained=False)
+        with torch.no_grad():
+            for value in source.parameters():
+                value.add_(torch.randn_like(value) * 0.1)
+            for name, value in source.named_buffers():
+                if "running" in name:
+                    value.add_(0.5)
+        real = ahnet_module.FCN
+        ahnet_module.FCN = lambda pretrained=True, progress=True: source
+        try:
+            model = ahnet_module.AHNet(spatial_dims=3, in_channels=channels, out_channels=2, pretrained=True, progress=False)
+        finally:
+            ahnet_module.FCN = real
+        flat, deep = source.state_dict(), model.state_dict()
+        first = all(torch.equal(deep["conv1.weight"][:, c].permute(0, 3, 1, 2), flat["conv1.weight"]) for c in range(channels))
+        check(first, "AHNet with pretrained weights does not turn the first 2-D kernel into its 3-D kernel for every input channel", "pretrained: ahnet first kernel", "the 2-D kernel",
+              "other values", why=why)
+        missed = []
+        for key, value in flat.items():
+            if not key.startswith(("layer", "bn0")) or "running" in key or "num_batches" in key:
+                continue
+            twin = re.sub(r"downsample\.1\.", "downsample.2.", key)  # the 3-D shortcut holds a pooling layer before its norm
+            got = deep.get(twin)
+            if got is None or not torch.equal(got, value.unsqueeze(-1).expand_as(got) if value.ndim == 4 else value):
+                missed.append(key)
+        check(not missed, "AHNet with pretrained weights keeps the start values of some layers", "pretrained: ahnet layers", "every kernel and norm weight of the 2-D network",
+              {"not copied": len(missed), "first": missed[:6]}, why=why)
+        if tail:  # a known finding that fires for every network, so only some inputs ask for it
+            stale = sorted(k for k in flat if "running" in k and k.startswith(("layer", "bn0")) and not torch.equal(deep[re.sub(r"downsample\.1\.", "downsample.2.", k)], flat[k]))
+            harness.check(not stale, "AHNet with pretrained weights does not take over the running mean and variance of the batch norm layers", check="pretrained: ahnet norm statistics",
+                          expected="the statistics of the 2-D network", got={"not copied": len(stale), "first": stale[:4]}, priority=harness.LOW,
+                          why=why + " `copy_bn_param` copies parameters only, so every norm layer keeps mean 0 and variance 1 until the network is trained again.")
     elif family == "efficientnet":
         adv = p.bool()
         name = p.pick(["efficientnet-b0", "efficientnet-b0", "efficientnet-b1"])
