@@ -27,6 +27,9 @@ Every download reads a ``file://`` address inside the work folder. No request le
     and ``convert_monai_bundle_to_nnunet`` move exactly the trained weights (last epoch, best key
     metric) and files, ``get_network_from_nnunet_plans``, ``get_nnunet_trainer`` and the predictor
     wrapper pass on the settings of the plans, the fold and the voxel spacing of the image.
+11. ``nnunet_steps``: the steps of ``nnUNetV2Runner`` with stand-ins for nnunetv2 and for the training
+    program: data set conversion, planning, started trainings, model comparison and prediction get
+    the data set, folds, devices and folders that the caller gave.
 """
 
 import contextlib
@@ -1130,10 +1133,269 @@ def mode_nnunet_bundle(p, seed, work):
         os.environ.update(kept_env)
 
 
+def mode_nnunet_steps(p, seed, work):
+    """The steps of ``nnUNetV2Runner`` with stand-ins for nnunetv2 and for the training program. Nothing is trained."""
+    why = "The runner drives a whole nnU-Net study. A step that passes on another data set, fold, device or folder trains or predicts something else than was asked for."
+    from monai.apps.nnunet import nnunetv2_runner as runner_module
+
+    calls = []
+
+    def record(name):
+        return lambda *args, **kwargs: calls.append((name, args, kwargs))
+
+    class Predictor:
+        def __init__(self, **kw):
+            calls.append(("predictor", (), kw))
+
+        def initialize_from_trained_model_folder(self, **kw):
+            calls.append(("initialize", (), kw))
+
+        def predict_from_files(self, **kw):
+            calls.append(("predict", (), kw))
+
+    def models_dict(trainers, configs, plans):
+        return [{"plans": pl, "configuration": c, "trainer": t} for c in configs for t in trainers for pl in plans]
+
+    stand_ins = {
+        "nnunetv2.configuration": dict(default_num_processes=3),
+        "nnunetv2.utilities.dataset_name_id_conversion": dict(maybe_convert_to_dataset_name=lambda number: f"Dataset{int(number):03d}_Demo"),
+        "nnunetv2.utilities.file_path_utilities": dict(get_output_folder=lambda number, trainer, plans, config: f"models/{number}/{trainer}__{plans}__{config}"),
+        "nnunetv2.training.dataloading.utils": dict(unpack_dataset=record("unpack")),
+        "nnunetv2.experiment_planning.plan_and_preprocess_api": dict(extract_fingerprints=record("fingerprints"), plan_experiments=record("plan"), preprocess=record("preprocess")),
+        "nnunetv2.dataset_conversion.convert_MSD_dataset": dict(convert_msd_dataset=record("msd")),
+        "nnunetv2.evaluation.find_best_configuration": dict(dumb_trainer_config_plans_to_trained_models_dict=models_dict, find_best_configuration=record("best")),
+        "nnunetv2.inference.predict_from_raw_data": dict(nnUNetPredictor=Predictor),
+        "nnunetv2.ensembling.ensemble": dict(ensemble_folders=record("ensemble")),
+        "nnunetv2.postprocessing.remove_connected_components": dict(apply_postprocessing_to_folder=record("postprocess")),
+    }
+    kept_modules = _stand_in_modules(stand_ins)
+    kept_env = dict(os.environ)
+    kept_join = runner_module.join
+    runner_module.join = os.path.join
+    try:
+        part = p.pick(["convert", "plan", "train", "best", "predict", "run"])
+        harness.feature("nnunet step", part)
+        number = p.int(1, 999)
+        trainer, npz = p.pick(["nnUNetTrainer", "nnUNetTrainer_5epochs"]), p.bool()
+        raw, pre, results = (os.path.join(work, x) for x in ("raw", "pre", "out"))
+        data_dir = os.path.join(work, "study")
+        os.makedirs(data_dir)
+        config = {"modality": p.pick(["CT", "MRI"]), "datalist": os.path.join(work, "datalist.json"), "dataroot": data_dir + (os.sep if p.bool() else ""),
+                  "dataset_name_or_id": p.pick([number, str(number)]), "nnunet_raw": raw, "nnunet_preprocessed": pre, "nnunet_results": results}
+        runner = nnUNetV2Runner(dict(config), trainer_class_name=trainer, work_dir=os.path.join(work, "run"), export_validation_probabilities=npz)
+        name = f"Dataset{number:03d}_Demo"
+        harness.note("settings", dict(step=part, dataset_name_or_id=config["dataset_name_or_id"], trainer_class_name=trainer, export_validation_probabilities=npz))
+        harness.code(f"runner = nnUNetV2Runner(config, trainer_class_name={trainer!r}, export_validation_probabilities={npz})", imports=["from monai.apps.nnunet import nnUNetV2Runner"])
+        if part == "convert":
+            rng = np.random.default_rng(seed)
+            n_train, n_test = p.int(1, 3), p.int(0, 2)
+            test_key = p.pick(["test", "testing"])
+            layout = p.pick(["full", "full", "no_training", "taken"])
+            shape = tuple(p.int(2, 4) for _ in range(3))
+            datalist = {"training": [], test_key: []} if n_test else {"training": []}
+            test_labels = n_test > 0 and p.bool()
+            for i in range(n_train + n_test):
+                nib.save(nib.Nifti1Image(rng.normal(size=shape).astype(np.float32), np.eye(4)), os.path.join(data_dir, f"img{i}.nii.gz"))
+                entry = {"image": f"img{i}.nii.gz"}
+                if i < n_train or test_labels:
+                    nib.save(nib.Nifti1Image(rng.integers(0, 3, size=shape).astype(np.uint8), np.eye(4)), os.path.join(data_dir, f"seg{i}.nii.gz"))
+                    entry["label"] = f"seg{i}.nii.gz"
+                datalist["training" if i < n_train else test_key].append(entry)
+            if layout == "no_training":
+                datalist = {"validation": datalist["training"]}
+            with open(config["datalist"], "w") as f:
+                json.dump(datalist, f)
+            if layout == "taken":
+                os.makedirs(os.path.join(raw, f"Dataset{number % 1000:03d}_Other"))
+            harness.note("data", dict(training=n_train, test=n_test, test_key=test_key, test_labels=test_labels, layout=layout))
+            harness.code("runner.convert_dataset()")
+            runner.convert_dataset()
+            target = os.path.join(raw, f"Dataset{number % 1000:03d}_study")
+            listing = {d: sorted(os.listdir(os.path.join(target, d))) for d in sorted(os.listdir(target)) if os.path.isdir(os.path.join(target, d))} if os.path.isdir(target) else None
+            if layout == "taken":
+                check(listing is None, "convert_dataset writes a second data set under an id that the raw folder already holds", "nnunet steps: id taken", None, listing, why)
+                return
+            if layout == "no_training":
+                check(not listing, "convert_dataset copies data from a data list without the `training` key", "nnunet steps: no training key", {}, listing, why)
+                return
+            want = {"imagesTr": n_train, "labelsTr": n_train}
+            if n_test:
+                want["imagesTs"] = n_test
+                if test_labels:
+                    want["labelsTs"] = n_test
+            got = {k: len(v) for k, v in (listing or {}).items()}
+            if not n_test and got != want:
+                harness.check(False, "convert_dataset stops after the first case when the data list has no test cases, and only logs a warning", check="nnunet steps: no test cases",
+                              expected=want, got=got, priority=harness.MID,
+                              why=why + " `create_new_data_copy` keeps the new data list under the key None, and the JSON export with sorted keys fails after the first case. "
+                                        "`convert_dataset` catches the error, so the data set description promises more training cases than the folder holds.")
+            check(got == want, "convert_dataset does not copy every case of the data list into the nnU-Net folders", "nnunet steps: converted files", want, got, why)
+            with open(os.path.join(target, "dataset.json")) as f:
+                described = json.load(f)
+            check(described["numTraining"] == n_train and described["channel_names"] == {"0": config["modality"]}, "convert_dataset describes another data set than it copied",
+                  "nnunet steps: description", dict(numTraining=n_train, channel_names={"0": config["modality"]}), described, why)
+            check(runner.dataset_name == name, "convert_dataset does not set the name of the data set", "nnunet steps: name", name, runner.dataset_name, why)
+            msd_proc = p.pick([-1, 2])
+            runner.convert_msd_dataset("Task05", overwrite_id="77", n_proc=msd_proc)
+            check(calls[-1] == ("msd", ("Task05", "77", None if msd_proc < 0 else 3), {}), "convert_msd_dataset passes other arguments on than it was given",
+                  "nnunet steps: msd conversion", ("Task05", "77", None if msd_proc < 0 else 3), calls[-1][1], why)
+        elif part == "plan":
+            no_pp, verify, clean, verbose = p.bool(), p.bool(), p.bool(), p.bool()
+            npfp, memory = p.pick([8, 2, -1]), p.pick([8, 4.5])
+            plans, spacing = p.pick(["nnUNetPlans", "myPlans"]), p.pick([None, [1.0, 1.0, 2.5]])
+            configs, n_proc = p.pick([("2d", "3d_fullres", "3d_lowres"), ("2d",)]), p.pick([(8, 8, 8), (1,)])
+            harness.code(f"runner.plan_and_process(npfp={npfp}, verify_dataset_integrity={verify}, no_pp={no_pp}, clean={clean}, gpu_memory_target={memory}, "
+                         f"overwrite_target_spacing={spacing}, overwrite_plans_name={plans!r}, c={configs}, n_proc={n_proc}, verbose={verbose})")
+            runner.plan_and_process(npfp=npfp, verify_dataset_integrity=verify, no_pp=no_pp, clean=clean, gpu_memory_target=memory, overwrite_target_spacing=spacing,
+                                    overwrite_plans_name=plans, c=configs, n_proc=n_proc, verbose=verbose)
+            want = [("fingerprints", ([number], "DatasetFingerprintExtractor", 3 if npfp < 0 else npfp, verify, clean, verbose), {}),
+                    ("plan", ([number], "ExperimentPlanner", memory, "DefaultPreprocessor", spacing, plans), {})]
+            if not no_pp:
+                want.append(("preprocess", ([number], plans), dict(configurations=configs, num_processes=n_proc, verbose=verbose)))
+            check(calls == want, "plan_and_process passes other arguments to the nnU-Net planning functions than it was given, or runs other steps", "nnunet steps: planning", want, calls, why)
+        elif part == "train":
+            bin_dir, log = os.path.join(work, "bin"), os.path.join(work, "train.log")
+            os.makedirs(bin_dir)
+            gpus = p.int(1, 3)
+            programs = {"nnUNetv2_train": "import json, os, sys\nwith open(os.environ['FUZZ_TRAIN_LOG'], 'a') as f:\n"
+                                          "    f.write(json.dumps([sys.argv[1:], os.environ.get('CUDA_VISIBLE_DEVICES')]) + '\\n')\n",
+                        "nvidia-smi": f"print('\\n'.join('GPU %d: stand-in' % i for i in range({gpus})))\n"}
+            for program, body in programs.items():
+                with open(os.path.join(bin_dir, program), "w") as f:
+                    f.write(f"#!{sys.executable} -S\n{body}")
+                os.chmod(os.path.join(bin_dir, program), 0o755)
+            os.environ["PATH"] = bin_dir + os.pathsep + os.environ.get("PATH", "")
+            os.environ["FUZZ_TRAIN_LOG"] = log
+            if p.bool():
+                os.environ["CUDA_VISIBLE_DEVICES"] = "5"
+            else:
+                os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+            runner.num_folds = p.int(1, 2)
+            configs = p.pick(["2d", ("3d_fullres",), ("2d", "3d_lowres")])
+            devices = p.pick([0, 1, (2,), None, (0, 1), [1, 3]])
+            options = {}
+            if p.bool():
+                options["c"] = p.bool()
+            for old in ("num_gpus", "tr", "npz"):
+                if p.int(0, 5) == 0:
+                    options[old] = p.int(1, 2)
+            validate = p.int(0, 3) == 0
+            harness.note("training", dict(folds=runner.num_folds, configs=configs, gpu_id_for_all=devices, options=options, listed_gpus=gpus, validate=validate,
+                                          CUDA_VISIBLE_DEVICES=os.environ.get("CUDA_VISIBLE_DEVICES")))
+            harness.code(f"runner.num_folds = {runner.num_folds}", f"runner.validate(configs={configs!r}, **{options!r})" if validate else
+                         f"runner.train(configs={configs!r}, gpu_id_for_all={devices!r}, **{options!r})")
+            config_list = [configs] if isinstance(configs, str) else list(configs)
+            passed = {k: v for k, v in options.items() if k not in ("num_gpus", "tr", "npz")}
+            if validate:
+                runner.validate(configs=tuple(config_list), **options)
+                used = 0
+                want = [runner.train_single_model_command(c, fold, used, {"val": True, **passed}) for c in config_list for fold in range(runner.num_folds)]
+            else:
+                used = tuple(range(gpus)) if devices is None else (devices,) if isinstance(devices, int) else devices
+                if len(used) > 1:
+                    want = [job for stage in runner.train_parallel_cmd(configs=tuple(config_list), gpu_id_for_all=used, **options) for jobs in stage.values() for job in jobs]
+                else:
+                    want = [runner.train_single_model_command(c, fold, used, dict(passed)) for c in config_list for fold in range(runner.num_folds)]
+                runner.train(configs=configs, gpu_id_for_all=devices, **options)
+            want = sorted((cmd[1:], env.get("CUDA_VISIBLE_DEVICES")) for cmd, env in want)
+            got = []
+            if os.path.exists(log):
+                with open(log) as f:
+                    got = sorted((args, device) for args, device in map(json.loads, f))
+            check(got == want, "the runner starts other training commands, or on other devices, than its command builders give for the same arguments", "nnunet steps: started trainings",
+                  want, got, why)
+        elif part == "best":
+            plans = p.pick(["nnUNetPlans", ("nnUNetPlans", "myPlans")])
+            configs = p.pick([("2d", "3d_fullres", "3d_lowres", "3d_cascade_fullres"), "2d", ("2d", "3d_fullres")])
+            trainers = p.pick([None, "nnUNetTrainer", ("a", "b")])
+            ensembling, procs, overwrite, strict = p.bool(), p.pick([-1, 2]), p.bool(), p.bool()
+            folds = p.pick([(0, 1, 2, 3, 4), (0,), [1, 3]])
+            harness.code(f"runner.find_best_configuration(plans={plans!r}, configs={configs!r}, trainers={trainers!r}, allow_ensembling={ensembling}, num_processes={procs}, "
+                         f"overwrite={overwrite}, folds={folds!r}, strict={strict})")
+            runner.find_best_configuration(plans=plans, configs=configs, trainers=trainers, allow_ensembling=ensembling, num_processes=procs, overwrite=overwrite, folds=folds, strict=strict)
+            as_tuple = lambda v: (v,) if isinstance(v, str) else tuple(v)  # noqa: E731
+            models = models_dict(as_tuple(trainer if trainers is None else trainers), as_tuple(configs), as_tuple(plans))
+            want = ("best", (number, models), dict(allow_ensembling=ensembling, num_processes=3 if procs < 0 else procs, overwrite=overwrite, folds=folds, strict=strict))
+            check(calls == [want], "find_best_configuration asks nnU-Net to compare other models or folds than it was given", "nnunet steps: best configuration", want, calls, why)
+        elif part == "predict":
+            if p.bool():
+                os.environ["CUDA_VISIBLE_DEVICES"] = "5"
+            else:
+                os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+            before = os.environ.get("CUDA_VISIBLE_DEVICES")
+            whole = p.bool()
+            gpu = p.pick([0, "0", 1, "2"])
+            folds = p.pick([(0, 1, 2, 3, 4), (0,), "all"])
+            if not whole:
+                step, gaussian, mirroring, on_gpu, verbose = p.pick([0.5, 0.25]), p.bool(), p.bool(), p.bool(), p.bool()
+                probabilities, overwrite, parts, part_id = p.bool(), p.bool(), p.int(1, 3), p.int(0, 2)
+                pre_procs, export_procs = p.pick([-1, 2]), p.pick([-1, 4])
+                harness.code(f"runner.predict('in', 'out', 'model', use_folds={folds!r}, tile_step_size={step}, use_gaussian={gaussian}, use_mirroring={mirroring}, "
+                             f"save_probabilities={probabilities}, num_parts={parts}, part_id={part_id}, gpu_id={gpu!r})")
+                runner.predict("in", "out", "model", use_folds=folds, tile_step_size=step, use_gaussian=gaussian, use_mirroring=mirroring, perform_everything_on_gpu=on_gpu, verbose=verbose,
+                               save_probabilities=probabilities, overwrite=overwrite, checkpoint_name="checkpoint_best.pth", num_parts=parts, part_id=part_id,
+                               num_processes_preprocessing=pre_procs, num_processes_segmentation_export=export_procs, gpu_id=gpu)
+                want = [("predictor", (), dict(tile_step_size=step, use_gaussian=gaussian, use_mirroring=mirroring, perform_everything_on_device=on_gpu, verbose=verbose)),
+                        ("initialize", (), dict(model_training_output_dir="model", use_folds=folds, checkpoint_name="checkpoint_best.pth")),
+                        ("predict", (), dict(list_of_lists_or_source_folder="in", output_folder_or_list_of_truncated_output_files="out", save_probabilities=probabilities, overwrite=overwrite,
+                                             num_processes_preprocessing=3 if pre_procs < 0 else pre_procs, num_processes_segmentation_export=3 if export_procs < 0 else export_procs,
+                                             folder_with_segs_from_prev_stage=None, num_parts=parts, part_id=part_id))]
+                check(calls == want, "predict passes other settings to the nnU-Net predictor than it was given", "nnunet steps: predict", want, calls, why)
+                want_device = before if before is not None and gpu in (0, "0") else str(gpu)
+                check(os.environ.get("CUDA_VISIBLE_DEVICES") == want_device, "predict selects another device than `gpu_id` (an existing CUDA_VISIBLE_DEVICES wins only for device 0)",
+                      "nnunet steps: predict device", want_device, os.environ.get("CUDA_VISIBLE_DEVICES"), why)
+                return
+            chosen = [dict(configuration=c, trainer=trainer, plans_identifier="nnUNetPlans") for c in p.pick([["2d"], ["2d", "3d_fullres"], ["3d_lowres", "3d_cascade_fullres", "2d"]])]
+            os.makedirs(os.path.join(results, name))
+            with open(os.path.join(results, name, "inference_information.json"), "w") as f:
+                json.dump({"best_model_or_ensemble": {"selected_model_or_models": chosen}}, f)
+            ensemble, predict = p.bool(), p.bool()
+            harness.note("prediction", dict(selected=[c["configuration"] for c in chosen], folds=folds, run_ensemble=ensemble, run_predict=predict, gpu_id=gpu))
+            harness.code(f"runner.predict_ensemble_postprocessing(folds={folds!r}, run_ensemble={ensemble}, run_predict={predict}, run_postprocessing=False, gpu_id={gpu!r})")
+            runner.predict_ensemble_postprocessing(folds=folds, run_ensemble=ensemble, run_predict=predict, run_postprocessing=False, gpu_id=gpu)
+            merged = ensemble and len(chosen) > 1
+            base = os.path.join(results, name)
+            outputs = [os.path.join(base, f"pred_{c['configuration']}") for c in chosen]
+            want = []
+            for c, out in zip(chosen, outputs):
+                if predict:
+                    want += [("initialize", dict(model_training_output_dir=f"models/{number}/{trainer}__nnUNetPlans__{c['configuration']}", use_folds=folds, checkpoint_name="checkpoint_final.pth")),
+                             ("predict", (os.path.join(raw, name, "imagesTs"), out, merged))]
+            if merged:
+                want.append(("ensemble", ((outputs, os.path.join(base, "ensemble_predictions")), dict(save_merged_probabilities=False))))
+            got = []
+            for kind, args, kw in calls:
+                if kind == "initialize":
+                    got.append((kind, kw))
+                elif kind == "predict":
+                    got.append((kind, (kw["list_of_lists_or_source_folder"], kw["output_folder_or_list_of_truncated_output_files"], kw["save_probabilities"])))
+                elif kind == "ensemble":
+                    got.append((kind, (args, kw)))
+            check(got == want, "predict_ensemble_postprocessing does not predict each selected model into its own folder and merge them when there are several",
+                  "nnunet steps: ensemble prediction", want, got, why)
+        else:
+            flags = dict(run_convert_dataset=p.bool(), run_plan_and_process=p.bool(), run_train=False, run_find_best_configuration=p.bool(), run_predict_ensemble_postprocessing=False)
+            with open(config["datalist"], "w") as f:
+                json.dump({"validation": []}, f)
+            harness.code(f"runner.run(**{flags!r})")
+            runner.run(**flags)
+            want = (["fingerprints", "plan", "preprocess"] if flags["run_plan_and_process"] else []) + (["best"] if flags["run_find_best_configuration"] else [])
+            check([c[0] for c in calls] == want, "run does not run exactly the chosen steps in order", "nnunet steps: run", want, [c[0] for c in calls], why)
+            check(("datalist" not in runner.input_info) == flags["run_convert_dataset"], "run does not start the data set conversion exactly when asked", "nnunet steps: run conversion",
+                  flags["run_convert_dataset"], "datalist" not in runner.input_info, why)
+    finally:
+        runner_module.join = kept_join
+        for name_, old in kept_modules.items():
+            sys.modules.pop(name_, None) if old is None else sys.modules.__setitem__(name_, old)
+        os.environ.clear()
+        os.environ.update(kept_env)
+
+
 MODES.append("tcia")
 MODES.append("nnunet")
 MODES.append("nnunet_runner")
 MODES.append("nnunet_bundle")
+MODES.append("nnunet_steps")
 RUN = {name: globals()["mode_" + name] for name in MODES}
 
 
