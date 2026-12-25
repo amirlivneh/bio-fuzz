@@ -15,6 +15,8 @@ Every download reads a ``file://`` address inside the work folder. No request le
    label, in 2-D and 3-D.
 6. ``itk``: a ``MetaTensor`` survives the round trip through an ITK image with its values and affine;
    ``monai_to_itk_affine`` and ``itk_to_monai_affine`` undo each other; ``monai_to_itk_ddf``.
+7. ``tcia``: ``TciaDataset`` on a local collection folder lists every series once, and its
+   sections and cross validation folds are disjoint and complete.
 """
 
 import hashlib
@@ -548,6 +550,73 @@ def mode_itk(p, seed, work):
               "The ITK displacement field does not carry the spacing and origin of the image", "itk: displacement geometry", list(image.GetSpacing()), list(field.GetSpacing()))
 
 
+def mode_tcia(p, seed, work):
+    """TciaDataset on a local collection folder: every series is listed once and the sections do not overlap."""
+    from monai.apps import TciaDataset
+
+    collection = p.pick(["C4KC-KiTS", "NSCLC-Radiomics"])
+    seg_type = p.pick(["SEG", "RTSTRUCT"])
+    root = os.path.join(work, "root")
+    base = os.path.join(root, collection)
+    os.makedirs(os.path.join(base, "raw", "1.2.3"))  # the download cache: not a patient
+    want = []
+    for patient in range(p.int(0, 5)):
+        for series in range(p.int(1, 3)):
+            folder = os.path.join(base, f"patient-{patient}", str(300 + series))
+            os.makedirs(os.path.join(folder, seg_type.lower()))
+            entry = {seg_type.lower(): os.path.join(folder, seg_type.lower())}
+            if p.int(0, 4):
+                os.makedirs(os.path.join(folder, "image"))
+                entry["image"] = os.path.join(folder, "image")
+            want.append(entry)
+    val_frac = p.pick([0.2, 0.0, 0.5, 0.34])
+    kw = dict(seg_type=seg_type, seed=seed, val_frac=val_frac, transform=lambda item: item, cache_rate=p.pick([0.0, 1.0]), progress=False, num_workers=1)
+    harness.note("settings", dict(collection=collection, series=len(want), seg_type=seg_type, val_frac=val_frac, seed=seed))
+    harness.feature("tcia", len(want), seg_type)
+    harness.code(f"# {len(want)} series folders under root/{collection}/<patient>/<series>/{{image,{seg_type.lower()}}}",
+                 *[f"{section} = TciaDataset('root', {collection!r}, {section!r}, seg_type={seg_type!r}, seed={seed}, val_frac={val_frac}, transform=lambda item: item)"
+                   for section in ("training", "validation", "test")], "print(len(training), len(validation), len(test))", imports=["from monai.apps import TciaDataset"])
+    key = lambda entry: sorted(entry.items())  # noqa: E731
+    with harness.rejects(strict=True) as r:
+        parts = {}
+        for section in ("training", "validation", "test"):
+            ds = TciaDataset(root_dir=root, collection=collection, section=section, **kw)
+            parts[section] = (ds, [ds[i] for i in range(len(ds))])
+    if not r.ok:
+        return
+    why = "A series that is in training and in validation, or in neither, makes the reported score of a segmentation model wrong."
+    test_items = sorted((dict(item) for item in parts["test"][1]), key=key)
+    check(test_items == sorted(want, key=key), "The test section does not list every series folder once, or lists the download cache", "tcia: test section lists every series",
+          sorted(want, key=key), test_items, why=why)
+    val_len = int(len(want) * val_frac)
+    got = {section: len(items) for section, (_, items) in parts.items()}
+    check(got == {"training": len(want) - val_len, "validation": val_len, "test": len(want)}, "The TCIA sections do not have the sizes that val_frac defines", "tcia: section sizes",
+          {"training": len(want) - val_len, "validation": val_len, "test": len(want)}, got, why=why)
+    split = sorted([dict(item) for item in parts["training"][1]] + [dict(item) for item in parts["validation"][1]], key=key)
+    check(split == sorted(want, key=key), "The training and validation sections overlap, or miss a series", "tcia: sections partition", sorted(want, key=key), split, why=why)
+    indices = parts["training"][0].get_indices().tolist() + parts["validation"][0].get_indices().tolist()
+    check(sorted(indices) == list(range(len(want))), "get_indices of the two sections overlap, or miss a series", "tcia: indices partition", list(range(len(want))), sorted(indices), why=why)
+    again = TciaDataset(root_dir=root, collection=collection, section="training", **kw)
+    check(again.get_indices().tolist() == parts["training"][0].get_indices().tolist(), "The same seed gives another training section", "tcia: a seed repeats the split",
+          parts["training"][0].get_indices().tolist(), again.get_indices().tolist(), why=why)
+    nfolds = p.int(2, 4)
+    if len(want) >= nfolds:
+        cv = CrossValidation(dataset_cls=TciaDataset, nfolds=nfolds, seed=seed, root_dir=root, collection=collection, section="training", **{k: v for k, v in kw.items() if k != "seed"})
+        folds = [[dict(item) for item in cv.get_dataset(folds=k).data] for k in range(nfolds)]
+        flat = sorted((item for fold in folds for item in fold), key=key)
+        check(flat == sorted(want, key=key), "The cross validation folds of a TCIA collection overlap, or miss a series", "tcia: folds partition", sorted(want, key=key), flat, why=why)
+    refusal = p.pick(["no collection folder", "root is a file"])
+    with harness.rejects(ValueError, RuntimeError, strict=True) as r:
+        if refusal == "root is a file":
+            path = os.path.join(work, "file.txt")
+            open(path, "w").close()
+            TciaDataset(root_dir=path, collection=collection, section="test", **kw)
+        else:
+            TciaDataset(root_dir=root, collection="Missing-Collection", section="test", **kw)
+    check(not r.ok, f"TciaDataset accepts a wrong location ({refusal})", "tcia: wrong location is refused", "an error", refusal)
+
+
+MODES.append("tcia")
 RUN = {name: globals()["mode_" + name] for name in MODES}
 
 
