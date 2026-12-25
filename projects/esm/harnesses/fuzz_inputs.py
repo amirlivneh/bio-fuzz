@@ -29,6 +29,7 @@ from biofuzz import harness
 
 with harness.instrumented_imports("esm"):
     from esm.models.esmfold2.prepare_input import prepare_esmfold2_input
+    from esm.models.esmfold2.processor import clean_esmfold2_input
     from esm.utils.msa.msa import MSA
     from esm.utils.structure.input_builder import (
         CovalentBond,
@@ -36,6 +37,7 @@ with harness.instrumented_imports("esm"):
         DNAInput,
         LigandInput,
         Modification,
+        PocketConditioning,
         ProteinInput,
         RNAInput,
         StructurePredictionInput,
@@ -324,7 +326,112 @@ def alignment(p, items, prediction, lines):
                       why="The first row is the query, so a different row there folds a different protein.")
 
 
-FUNCTIONS = [round_trip, entities, features, alignment]
+def cleaning(p, items, prediction, lines):
+    """clean_esmfold2_input splits a protein with chain breaks into its chains and keeps the rest."""
+    proteins, setup = [], ["from esm.models.esmfold2.processor import clean_esmfold2_input",
+                           "from esm.utils.structure.input_builder import *", "from esm.utils.msa.msa import MSA"]
+    plan = []  # per input protein: (base id, chains, modifications, alignment rows)
+    for index in range(p.int(1, 3)):
+        base = "PQR"[index]
+        chains = [esmgen.sequence(p, p.int(1, 4)) for _ in range(p.int(1, 4))]
+        if len(chains) > 1 and p.int(0, 2) == 0:
+            chains[-1] = chains[0]  # a homomer
+        marks = [p.pick(["|", ":"]) for _ in chains[1:]]
+        sequence = chains[0] + "".join(m + c for m, c in zip(marks, chains[1:]))
+        mods = None
+        if p.int(0, 2) == 0:
+            spots = sorted({p.int(0, len(sequence) - 1) for _ in range(p.int(1, 3))})
+            mods = [Modification(position=i, ccd=p.pick(["SEP", "TPO", "MSE"])) for i in spots if sequence[i] not in "|:"]
+        rows = None
+        if p.int(0, 2) == 0:
+            rows = [sequence] + ["".join(c if c in "|:" else p.pick(esmgen.AMINO_ACIDS + "-") for c in sequence)
+                                 for _ in range(p.int(1, 2))]
+        as_list = p.bool()
+        proteins.append(ProteinInput(id=[base] if as_list else base, sequence=sequence, modifications=mods,
+                                     msa=None if rows is None else MSA.from_sequences(rows)))
+        plan.append((base, chains, mods, rows))
+        setup.append(f"protein_{index} = ProteinInput(id={[base] if as_list else base!r}, sequence={sequence!r}, "
+                     f"modifications={mods!r}, msa={None if rows is None else f'MSA.from_sequences({rows!r})'})")
+    others = [i for i in items if not isinstance(i, ProteinInput)][: p.int(0, 2)]
+    broken = any(len(chains) > 1 for _, chains, _, _ in plan)
+    extra = p.pick(["", "", "", "pocket", "bonds"])
+    harness.feature("cleaning", len(proteins), broken, extra)
+    pocket = PocketConditioning(binder_chain_id="P", contacts=[("P", 0)]) if extra == "pocket" else None
+    bonds = [CovalentBond(chain_id1="P", res_idx1=0, atom_idx1=0, chain_id2="P", res_idx2=0, atom_idx2=1)] if extra == "bonds" else None
+    whole = StructurePredictionInput(sequences=proteins + others, pocket=pocket, covalent_bonds=bonds)
+    harness.note("proteins", [(q.id, q.sequence) for q in proteins])
+    harness.code(*setup,
+                 f"whole = StructurePredictionInput(sequences=[{', '.join(f'protein_{i}' for i in range(len(proteins)))}]"
+                 f"{', pocket=PocketConditioning(binder_chain_id=' + repr('P') + ', contacts=[(' + repr('P') + ', 0)])' if pocket else ''}"
+                 f"{', covalent_bonds=[CovalentBond(' + repr('P') + ', 0, 0, ' + repr('P') + ', 0, 1)]' if bonds else ''})",
+                 "cleaned = clean_esmfold2_input(whole)",
+                 "print([(q.id, q.sequence) for q in cleaned.sequences])")
+    with harness.rejects(ValueError) as r:
+        cleaned = clean_esmfold2_input(whole)
+    if bonds is not None and broken:
+        harness.check(not r.ok, "clean_esmfold2_input accepts covalent bonds beside chain breaks", check="cleaning refuses bonds",
+                      expected="ValueError", got="a result",
+                      why="The function documents that it cannot keep bonds when it splits chains, so the bonds would point at other residues.")
+        return
+    harness.check(r.ok, "clean_esmfold2_input refuses an input without bonds beside chain breaks", check="cleaning accepts",
+                  expected="a result", got=repr(r.error), why=WHY)
+    if not r.ok:
+        return
+    got = {}  # chain id -> (sequence, modifications, alignment rows)
+    for item in cleaned.sequences:
+        if isinstance(item, ProteinInput):
+            for chain_id in item.id if isinstance(item.id, list) else [item.id]:
+                got.setdefault(chain_id, []).append(item)
+    want = {}
+    for base, chains, mods, rows in plan:
+        if len(chains) == 1:
+            want[base] = chains[0]
+        else:
+            for i, chain in enumerate(chains):
+                want[f"{base}_{i}"] = chain
+    seen = {k: [q.sequence for q in v] for k, v in got.items()}
+    harness.check(seen == {k: [v] for k, v in want.items()},
+                  "clean_esmfold2_input returns other chains than the chains of the input", check="cleaning keeps every chain",
+                  expected=want, got=seen,
+                  why="Each part between chain breaks is one chain of the complex. A chain that is lost, doubled or given "
+                      "another sequence folds another complex than the one the user described.")
+    kept = [i for i in cleaned.sequences if not isinstance(i, ProteinInput)]
+    harness.check(len(kept) == len(others) and all(a is b for a, b in zip(kept, others)),
+                  "clean_esmfold2_input changes a chain that is not a protein", check="cleaning keeps other chains",
+                  expected=[type(i).__name__ for i in others], got=[type(i).__name__ for i in kept], why=WHY)
+    harness.check((cleaned.pocket is None) == (pocket is None) and cleaned.covalent_bonds == bonds,
+                  "clean_esmfold2_input drops the pocket conditioning of the input", check="cleaning keeps conditioning",
+                  expected=repr(pocket), got=repr(cleaned.pocket),
+                  why="ESMFold2 refuses pocket conditioning with an error, so that no fold runs without it unnoticed. "
+                      "The input builder cleans the input first, so a dropped pocket makes that fold run with no error.")
+    if seen != {k: [v] for k, v in want.items()}:
+        return
+    for base, chains, mods, rows in plan:
+        if len(chains) == 1:
+            continue
+        starts, pos = [], 0
+        for chain in chains:
+            starts.append(pos)
+            pos += len(chain) + 1
+        for i, chain in enumerate(chains):
+            item = got[f"{base}_{i}"][0]
+            first = chains.index(chain)
+            if chains.count(chain) == 1:
+                expected = None if mods is None else [(m.position - starts[i], m.ccd) for m in mods if starts[i] <= m.position < starts[i] + len(chain)]
+                found = None if item.modifications is None else [(m.position, m.ccd) for m in item.modifications]
+                harness.check(found == expected or (not expected and not found),
+                              "clean_esmfold2_input moves a modification to another residue", check="cleaning keeps modifications",
+                              expected=expected, got=found,
+                              why="A modification on another residue is another molecule, and the fold shows no error.")
+            if rows is not None:
+                expected_rows = [row[starts[first]: starts[first] + len(chain)] for row in rows]
+                found_rows = None if item.msa is None else list(item.msa.sequences)
+                harness.check(found_rows == expected_rows, "clean_esmfold2_input gives a chain the alignment columns of another chain",
+                              check="cleaning keeps alignment columns", expected=expected_rows, got=found_rows,
+                              why="The alignment steers the fold. Columns of another chain give a worse structure with no error.")
+
+
+FUNCTIONS = [round_trip, entities, features, alignment, cleaning]
 
 
 def test_one_input(data: bytes) -> None:
