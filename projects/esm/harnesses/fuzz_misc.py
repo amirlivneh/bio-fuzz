@@ -18,7 +18,12 @@ input draws tensors or sequences and checks one helper against a plain reference
    given, sorted and without overlaps.
 8. ``join_lists``, ``concat_objects`` and the chain break boundaries agree with a plain
    Python join.
+9. ``EsmFold2HFAdapter`` around a stand-in for the Hugging Face model: the features reach the
+   model under its names, the sampler settings of one call do not stay in the configuration,
+   token masking keeps special tokens, and the documented refusals hold.
 """
+
+import types
 
 import numpy as np
 import torch
@@ -43,6 +48,7 @@ with harness.instrumented_imports("esm"):
         stack_variable_length_tensors,
         unbinpack,
     )
+    from esm.models.esmfold2.hf_adapter import EsmFold2HFAdapter, translate_features
     from esm.utils.types import FunctionAnnotation
 
 import esmgen  # noqa: E402
@@ -441,7 +447,132 @@ def joining(p):
                       got=got.tolist() if kind == "tensor" else got, why=WHY)
 
 
-FUNCTIONS = [slicing, stacking, packing, gathering, neighbours, radial, ranges, joining]
+class StandInFold(torch.nn.Module):
+    """A stand-in for the Hugging Face ESMFold2 model: it records what the adapter hands to ``fold``."""
+
+    def __init__(self, fail: bool):
+        super().__init__()
+        head = types.SimpleNamespace(noise_scale=1.0, step_scale=1.5, inference_sigma_cap=None)
+        esmc = types.SimpleNamespace(bos_token_id=0, eos_token_id=2, pad_token_id=1, mask_token_id=32)
+        self.config = types.SimpleNamespace(structure_head=head, esmc_config=esmc, chunk_size=None)
+        self.block = torch.nn.Linear(1, 1)
+        self.block.chunk_size = None
+        self.fail = fail
+        self.seen = None
+
+    @property
+    def device(self):
+        return torch.device("cpu")
+
+    def fold(self, **kwargs):
+        head = self.config.structure_head
+        self.seen = dict(kwargs=kwargs, head=(head.noise_scale, head.step_scale, head.inference_sigma_cap))
+        if self.fail:
+            raise RuntimeError("the stand-in fold fails")
+        return {"sample_atom_coords": torch.zeros(1, 3, 3), "plddt": None}
+
+
+def adapter(p):
+    """``EsmFold2HFAdapter`` hands the features to the Hugging Face model under its names, and restores the sampler settings."""
+    why = "The adapter is the bridge to the Hugging Face model. A feature that is dropped or a setting that leaks changes every fold after it."
+    tokens, atoms = p.int(1, 6), p.int(1, 9)
+    model = StandInFold(fail=p.int(0, 7) == 0)
+    wrapped = EsmFold2HFAdapter(model)
+    names = ["token_index", "residue_index", "asym_id", "sym_id", "entity_id", "mol_type", "res_type"]
+    features = {name: torch.arange(tokens) + i for i, name in enumerate(names)}
+    features.update(token_bonds=torch.zeros(tokens, tokens), token_attention_mask=torch.ones(tokens, dtype=torch.bool), ref_pos=torch.zeros(atoms, 3),
+                    ref_element=torch.zeros(atoms, dtype=torch.long), ref_charge=torch.zeros(atoms), ref_atom_name_chars=torch.zeros(atoms, 4, dtype=torch.long),
+                    ref_space_uid=torch.zeros(atoms, dtype=torch.long), atom_attention_mask=torch.ones(atoms, dtype=torch.bool) if p.bool() else torch.ones(1, atoms, dtype=torch.bool),
+                    atom_to_token=torch.zeros(atoms, dtype=torch.long), distogram_atom_idx=torch.zeros(tokens, dtype=torch.long))
+    ids = torch.tensor([[0] + [p.int(4, 23) for _ in range(tokens)] + [2, 1]])
+    case = p.pick(["plain", "plain", "sampler", "mask all", "mask none", "mask without ids", "conditioning", "conditioning off", "embeddings", "unknown", "featurizer keys",
+                   "msa", "chunks", "translate", "no esmc"])
+    harness.feature("adapter", case)
+    harness.note("adapter", dict(case=case, tokens=tokens, atoms=atoms, fold_fails=model.fail))
+    extra, refusal = {}, None
+    if case == "sampler":
+        extra = dict(noise_scale=p.pick([None, 0.5]), step_scale=p.pick([None, 2.0]), max_inference_sigma=p.pick([None, 256.0, 80.0]))
+    elif case in ("mask all", "mask none"):
+        extra = dict(input_ids=ids, lm_mask_pct=1.0 if case == "mask all" else 0.0)
+    elif case == "mask without ids":
+        extra, refusal = dict(lm_mask_pct=0.5), ValueError
+    elif case == "conditioning":
+        extra, refusal = dict(disto_cond=torch.zeros(tokens, tokens), disto_cond_mask=torch.ones(tokens, tokens, dtype=torch.bool)), NotImplementedError
+    elif case == "conditioning off":
+        extra = dict(disto_cond=torch.zeros(tokens, tokens), disto_cond_mask=torch.zeros(tokens, tokens, dtype=torch.bool))
+    elif case == "embeddings":
+        extra, refusal = dict(include_embeddings=True), NotImplementedError
+    elif case == "unknown":
+        extra, refusal = dict(surprise=torch.zeros(1)), TypeError
+    elif case == "featurizer keys":
+        extra = dict(frames_idx=torch.zeros(1), is_resolved=torch.ones(1), gt_coords=torch.zeros(1, 3))
+    elif case == "msa":
+        depth = p.int(1, 5)
+        extra = dict(msa=torch.zeros(1, depth, tokens, dtype=torch.long), msa_attention_mask=torch.ones(1, depth, tokens, dtype=torch.bool), has_deletion=torch.zeros(1, depth, tokens),
+                     deletion_value=torch.zeros(1, depth, tokens), msa_max_depth=p.pick([None, 1, 2, 8]), msa_column_mask_rate=p.pick([None, 0.0, 0.5]))
+    elif case == "chunks":
+        size = p.pick([None, 4, 64])
+        wrapped.set_chunk_size(size)
+        harness.check(model.config.chunk_size == size and model.block.chunk_size == size, "set_chunk_size does not reach the configuration and every module with a chunk size",
+                      check="adapter: chunk size", expected=size, got=(model.config.chunk_size, model.block.chunk_size), why=why)
+        return
+    elif case == "translate":
+        given = dict(token_attention_mask=1, msa=2, frames_idx=3, pocket_feature=4, disto_cond=5, disto_cond_mask=torch.zeros(2, dtype=torch.bool))
+        got = translate_features(given)
+        harness.check(got == {"attention_mask": 1, "msa": 2}, "translate_features keeps a key that only the featurizer uses, or loses a feature", check="adapter: translate_features",
+                      expected={"attention_mask": 1, "msa": 2}, got={k: str(v) for k, v in got.items()}, why=why)
+        with harness.rejects(NotImplementedError) as r:
+            translate_features(dict(disto_cond_mask=torch.ones(2, dtype=torch.bool)))
+        harness.check(not r.ok, "translate_features accepts distogram conditioning, which the model does not have", check="adapter: conditioning is refused",
+                      expected="NotImplementedError", got="features", why=why)
+        return
+    elif case == "no esmc":
+        with harness.rejects(NotImplementedError) as r:
+            EsmFold2HFAdapter.from_pretrained("biofuzz/none", load_esmc=False)
+        harness.check(not r.ok, "from_pretrained accepts load_esmc=False, which the Hugging Face model cannot do", check="adapter: load_esmc=False is refused",
+                      expected="NotImplementedError", got="a model", why=why)
+        return
+    with harness.rejects(RuntimeError, ValueError, NotImplementedError, TypeError) as r:
+        output = wrapped(**features, **extra)
+    head = model.config.structure_head
+    harness.check((head.noise_scale, head.step_scale, head.inference_sigma_cap) == (1.0, 1.5, None), "The sampler settings of one fold stay in the model configuration after the call",
+                  check="adapter: sampler settings are restored", expected=(1.0, 1.5, None), got=(head.noise_scale, head.step_scale, head.inference_sigma_cap), why=why)
+    if refusal is not None:
+        harness.check(not r.ok and isinstance(r.error, refusal) and model.seen is None, f"The adapter accepts a call that it documents as refused ({case})", check="adapter: refusals",
+                      expected=refusal.__name__, got=type(r.error).__name__ if r.error else "a result", why=why)
+        return
+    harness.check(r.ok != model.fail, "The adapter hides an error of the model, or fails on a valid call", check="adapter: errors pass through", expected=not model.fail, got=r.ok, why=why)
+    seen = model.seen["kwargs"]
+    harness.check("attention_mask" in seen and "token_attention_mask" not in seen and not ({"frames_idx", "is_resolved", "gt_coords", "disto_cond", "disto_cond_mask"} & set(seen)),
+                  "The adapter hands the model a feature under the wrong name, or a key that only the featurizer uses", check="adapter: feature names", expected="attention_mask",
+                  got=sorted(seen), why=why)
+    harness.check(all(v is not None for k, v in seen.items() if k not in ("num_diffusion_samples", "num_sampling_steps", "num_loops")) and "deletion_mean" not in seen,
+                  "The adapter hands the model a feature without a value", check="adapter: empty features are left out", expected="no None features", got=sorted(k for k, v in seen.items() if v is None),
+                  why=why)
+    want_head = (extra.get("noise_scale") or 1.0, extra.get("step_scale") or 1.5, extra.get("max_inference_sigma", 256.0) if case == "sampler" else 256.0)
+    if case == "sampler" and extra.get("max_inference_sigma") is None:
+        want_head = want_head[:2] + (None,)
+    harness.check(model.seen["head"] == want_head, "The model does not see the sampler settings of the call while it folds", check="adapter: sampler settings during the call",
+                  expected=want_head, got=model.seen["head"], why=why)
+    if case == "mask all":
+        got = seen["input_ids"]
+        special = (ids == 0) | (ids == 2) | (ids == 1)
+        harness.check(bool(torch.equal(got[special], ids[special])) and bool((got[~special] == 32).all()), "Masking every token changes a special token or leaves a residue unmasked",
+                      check="adapter: token masking", expected="residues masked, special tokens kept", got=got.tolist(), why=why)
+    if case == "mask none":
+        harness.check(bool(torch.equal(seen["input_ids"], ids)), "A mask rate of zero changes the tokens", check="adapter: no masking", expected=ids.tolist(), got=seen["input_ids"].tolist(), why=why)
+    if case == "msa":
+        depth, limit = extra["msa"].shape[1], extra["msa_max_depth"]
+        want_depth = depth if limit is None else min(depth, limit)
+        harness.check(seen["msa"].shape == (1, want_depth, tokens) and seen["msa_attention_mask"].shape == (1, want_depth, tokens), "The alignment that reaches the model has another depth than the limit allows",
+                      check="adapter: alignment depth", expected=(1, want_depth, tokens), got=tuple(seen["msa"].shape), why=why)
+    if r.ok:
+        harness.check("plddt" not in output and output["atom_pad_mask"].dim() == 2 and output["residue_index"] is features["residue_index"] and output["entity_id"] is features["entity_id"],
+                      "The output of the adapter lacks the atom mask with a batch axis, or the residue and entity numbers", check="adapter: output", expected="atom_pad_mask, residue_index, entity_id",
+                      got=sorted(output), why=why)
+
+
+FUNCTIONS = [slicing, stacking, packing, gathering, neighbours, radial, ranges, joining, adapter]
 
 
 def test_one_input(data: bytes) -> None:
