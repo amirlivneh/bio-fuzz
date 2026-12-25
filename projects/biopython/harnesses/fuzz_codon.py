@@ -338,9 +338,9 @@ def test_one_input(data: bytes) -> None:
 def seeds():
     out = []
     for i in range(len(MODES)):
-        out.append(bytes([i]) + bytes(64))
+        out.append(bytes(64) + bytes([i]))  # values are read from the end, so the last byte picks the mode
         for k in range(10):
-            out.append(bytes([i]) + bytes([(3 * i + 19 * j + 37 * k + j * k) % 256 for j in range(160)]))
+            out.append(bytes([(3 * i + 19 * j + 37 * k + j * k) % 256 for j in range(160)]) + bytes([i]))
     return out
 
 

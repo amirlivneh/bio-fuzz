@@ -1131,7 +1131,7 @@ def test_one_input(data: bytes) -> None:
 
 
 def seeds():
-    return [bytes([mode]) + bytes([(j * 41 + i * 13 + k * 7) % 256 for k in range(10 + 8 * j)]) for mode in range(len(MODES)) for j in range(12) for i in range(2)]
+    return [bytes([(j * 41 + i * 13 + k * 7) % 256 for k in range(10 + 8 * j)]) + bytes([mode]) for mode in range(len(MODES)) for j in range(12) for i in range(2)]
 
 
 if __name__ == "__main__":
