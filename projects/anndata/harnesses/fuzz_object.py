@@ -744,7 +744,72 @@ def helper_tools(p, adata):
                       why=why, priority=harness.LOW)
 
 
-MODES = [constructors, assignments, assignments, raw_access, categories, writeable, inspect, generated, helper_tools]
+def _axis_pick(p, names):
+    """One index for an axis with these names: source text, index, and the positions it selects."""
+    size = len(names)
+    pos = np.arange(size)
+    kind = p.pick(["all", "slice", "reverse", "positions", "mask", "names", "one"]) if size else p.pick(["all", "slice", "mask"])
+    if kind == "all":
+        return ":", slice(None), pos
+    if kind == "slice":
+        sl = slice(p.int(0, size), p.pick([None, p.int(0, size)]), p.pick([None, 1, 2]))
+        return f"slice({sl.start}, {sl.stop}, {sl.step})", sl, pos[sl]
+    if kind == "reverse":
+        sl = slice(None, None, -p.int(1, 2))
+        return f"slice(None, None, {sl.step})", sl, pos[sl]
+    if kind == "mask":
+        mask = np.array([p.bool() for _ in range(size)], dtype=bool)
+        return f"np.array({mask.tolist()!r}, dtype=bool)", mask, pos[mask]
+    if kind == "one":
+        i = p.int(0, size - 1)
+        return repr(i), i, pos[i:i + 1]
+    chosen = list(dict.fromkeys(p.int(0, size - 1) for _ in range(p.int(1, size + 1))))
+    if kind == "names":
+        return repr([names[i] for i in chosen]), [names[i] for i in chosen], pos[chosen]
+    return repr(chosen), chosen, pos[chosen]
+
+
+def view_parents(p, adata):
+    """A view of a view still points at the first object, and `parent_indices` says which of its cells and genes the view holds."""
+    harness.check(adata.parent is None and adata.parent_indices is None, "An object that is not a view reports a parent", check="parent of an actual object",
+                  got=(adata.parent, adata.parent_indices), priority=harness.LOW)
+    if len(set(adata.obs_names)) < adata.n_obs or len(set(adata.var_names)) < adata.n_vars:
+        return
+    view, rows, cols = adata, np.arange(adata.n_obs), np.arange(adata.n_vars)
+    for step in range(p.int(1, 3)):
+        osrc, oidx, opos = _axis_pick(p, list(view.obs_names))
+        vsrc, vidx, vpos = _axis_pick(p, list(view.var_names))
+        harness.code(f"view = {'adata' if step == 0 else 'view'}[{osrc}, {vsrc}]")
+        with harness.rejects(strict=True) as r:
+            view = view[oidx, vidx]
+        if not r.ok:
+            return
+        rows, cols = rows[opos], cols[vpos]
+    harness.code("oidx, vidx = view.parent_indices", "again = view.parent[oidx, vidx]")
+    harness.check(view.parent is adata, "The parent of a view of a view is not the first object", check="parent of a view", got=repr(view.parent))
+    oidx, vidx = view.parent_indices
+    names = (list(adata.obs_names[rows]), list(adata.var_names[cols]))
+    harness.check((list(view.obs_names), list(view.var_names)) == names, "A view of a view holds other cells or genes than the two selections give", check="view of a view: names",
+                  expected=names, got=(list(view.obs_names), list(view.var_names)), why=WHY)
+    again = adata[oidx, vidx]
+    harness.check((list(again.obs_names), list(again.var_names)) == names, "parent_indices does not select the cells and genes of the view from its parent",
+                  check="parent_indices", expected=names, got=(list(again.obs_names), list(again.var_names)), why=WHY)
+    if adata.X is not None:
+        want = adgen._dense(adata.X)[np.ix_(rows, cols)]
+        harness.check(adgen.same_array(want, adgen._dense(view.X)) and adgen.same_array(want, adgen._dense(again.X)),
+                      "X of a view of a view differs from the same rows and columns of the first object", check="view of a view: X",
+                      expected=want.tolist(), got=adgen._show(view.X), why=WHY)
+    for idx in (oidx, vidx):
+        if isinstance(idx, np.ndarray) and idx.size:
+            with harness.rejects(ValueError) as refusal:
+                idx[0] = idx[0]
+            harness.check(not refusal.ok, "An index array from parent_indices can be written, which would move the view", check="parent_indices is read-only", priority=harness.LOW)
+    target = view.copy()
+    harness.check(target.parent is None and not target.is_view and (list(target.obs_names), list(target.var_names)) == names,
+                  "A copy of a view is still a view or holds other cells", check="copy of a view", got=repr(target))
+
+
+MODES = [constructors, assignments, assignments, raw_access, categories, writeable, inspect, generated, helper_tools, view_parents]
 
 
 def test_one_input(data: bytes) -> None:
