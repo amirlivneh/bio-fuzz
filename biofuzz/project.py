@@ -8,6 +8,8 @@ from pathlib import Path
 
 import yaml
 
+from .search import KNOWN
+
 
 @dataclass
 class KnownIssue:
@@ -29,6 +31,26 @@ class KnownIssue:
 
 
 @dataclass
+class KnownWhenWritten:
+    """A bug that the author of a test already knew when they wrote the test. Its issue says so.
+
+    ``how`` is a key of :data:`biofuzz.search.KNOWN`: ``read`` (seen in the project's code), ``local run``
+    (seen in a local run while the test was written) or ``reported`` (somebody had reported it).
+    ``match`` and ``targets`` work as in :class:`KnownIssue`.
+    """
+
+    match: str
+    how: str
+    targets: list[str] = field(default_factory=list)
+
+    matches = KnownIssue.matches
+
+    def __post_init__(self) -> None:
+        if self.how not in KNOWN:
+            raise ValueError(f"known_when_written: how is {self.how!r}, expected one of {', '.join(KNOWN)}")
+
+
+@dataclass
 class Project:
     name: str
     path: Path
@@ -41,6 +63,7 @@ class Project:
     python: str = "3.12"
     target_options: dict[str, dict] = field(default_factory=dict)
     known_issues: list[KnownIssue] = field(default_factory=list)
+    known_when_written: list[KnownWhenWritten] = field(default_factory=list)
     renamed_parameters: dict[str, str] = field(default_factory=dict)  # new name: old name (for ``biofuzz bisect``)
     build_native: str = ""  # builds extension modules in place, in a checkout (for ``biofuzz bisect``)
     native_sources: list[str] = field(default_factory=list)  # paths outside of the packages that ``build_native`` compiles
@@ -77,6 +100,10 @@ class Project:
                 return k
         return None
 
+    def known(self, target: str, signature: str) -> str:
+        """How the author of the test knew of this bug, "" when nobody recorded that they did."""
+        return next((k.how for k in self.known_when_written if k.matches(target, signature)), "")
+
     def meta(self, commit: str = "") -> dict:
         return {
             "name": self.name,
@@ -105,6 +132,7 @@ def load_project(path: str | Path) -> Project:
         python=str(meta.get("python") or "3.12"),
         target_options=dict(meta.get("targets") or {}),
         known_issues=[KnownIssue(**k) for k in meta.get("known_issues") or []],
+        known_when_written=[KnownWhenWritten(**k) for k in meta.get("known_when_written") or []],
         renamed_parameters=dict(meta.get("renamed_parameters") or {}),
         build_native=meta.get("build_native", ""),
         native_sources=list(meta.get("native_sources") or []),

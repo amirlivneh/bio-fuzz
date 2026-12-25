@@ -62,7 +62,7 @@ def test_opens_one_readable_issue_with_priority_then_only_updates():
     done = file_issues(_report(), gh, run_url="https://ci/1", log=quiet)
     assert len(done["new"]) == 1 and len(gh.issues) == 1
     issue = gh.issues[0]
-    assert issue["labels"] == [LABEL, "project: monai", "priority: high", "triage: needs-triage"]
+    assert issue["labels"] == [LABEL, "project: monai", "priority: high", "triage: needs-triage", "found: cannot tell"]
     assert {"priority: high", "priority: mid", "priority: low"} <= gh.labels
     assert issue["title"] == "[monai/spatial] Lazy resampling gives different voxels than eager execution"
     body = issue["body"]
@@ -77,7 +77,7 @@ def test_opens_one_readable_issue_with_priority_then_only_updates():
     body = gh.issues[0]["body"]
     assert "Last seen: [run](https://ci/2)" in body and "First seen: [run](https://ci/1)" in body
     assert "- Hits: 8" in body
-    assert gh.issues[0]["labels"] == [LABEL, "project: monai", "priority: high", "triage: needs-triage"]
+    assert gh.issues[0]["labels"] == [LABEL, "project: monai", "priority: high", "triage: needs-triage", "found: cannot tell"]
 
 
 def test_reopens_completed_and_skips_not_planned():

@@ -56,6 +56,8 @@ import traceback
 import zlib
 from typing import Any, Callable, Iterable, Iterator, Sequence
 
+from . import search
+
 REPLAY = "--replay" in sys.argv or "--digest" in sys.argv
 _OFFLINE = REPLAY or any(f in sys.argv for f in ("--reproduce", "--finding", "--minimize", "--prepare"))
 _PACKAGES: list[str] = [p for p in os.environ.get("BIOFUZZ_PACKAGES", "").split(",") if p]
@@ -134,6 +136,7 @@ def stable_frames(samples: Sequence[Sequence[tuple[str, str]]]) -> list[tuple[st
 
 def check(cond: Any, summary: str, **kw) -> None:
     """Raise :class:`WrongResult` unless ``cond`` holds."""
+    search.count_check(kw.get("check") or summary)
     if _CTX.outputs is not None and kw.get("got") is not None:
         _CTX.outputs.append(_sample(kw.get("check") or summary, kw["got"]))
     if not cond:
@@ -836,13 +839,17 @@ def keep_going(test_one_input: Callable[[bytes], None], findings_dir: str) -> Ca
     """Record each failure once per signature and continue fuzzing.
 
     Each signature gets ``finding-<hash>.json`` holding the shortest input seen so far and a hit
-    count (rewritten when a shorter input turns up and at 10, 100, 1000... hits). A file left by
-    an earlier restart of the same campaign is merged, not overwritten.
+    count (rewritten when a shorter input turns up and whenever the count has grown by 1%). A file
+    left by an earlier restart of the same campaign is merged, not overwritten. ``found`` says where
+    the failing inputs came from, see :mod:`biofuzz.search`.
     """
     os.makedirs(findings_dir, exist_ok=True)
     hits: dict[str, int] = {}
     shortest: dict[str, int] = {}
-    earlier: dict[str, int] = {}  # hits recorded by earlier restarts of this campaign
+    saved: dict[str, int] = {}  # hits in the file
+    found: dict[str, dict] = {}
+    earlier: dict[str, dict] = {}  # what earlier restarts of this campaign recorded
+    recorder = search.recorder()
 
     def save(sig: str, rec: dict | None) -> None:
         path = os.path.join(findings_dir, f"finding-{hashlib.sha1(sig.encode()).hexdigest()[:12]}.json")
@@ -851,25 +858,33 @@ def keep_going(test_one_input: Callable[[bytes], None], findings_dir: str) -> Ca
             with open(path) as fh:
                 old = json.load(fh)
         if sig not in earlier:
-            earlier[sig] = old.get("hits", 0) if old else 0
+            earlier[sig] = {"hits": 0, "found": {}} | (old or {})
         out = old if rec is None or (old and old["input_len"] <= rec["input_len"]) else rec
-        out["hits"] = earlier[sig] + hits[sig]
+        out["hits"] = earlier[sig]["hits"] + hits[sig]
+        if recorder:
+            out["found"] = search.merge(earlier[sig]["found"], found[sig])
+        saved[sig] = hits[sig]
         with open(path + ".tmp", "w") as fh:
             json.dump(out, fh, indent=1)
         os.replace(path + ".tmp", path)
 
     def wrapped(data: bytes) -> None:
+        origin = recorder.start(data) if recorder else ""
         try:
             test_one_input(data)
         except Exception as exc:  # noqa: BLE001 - every unexpected exception is a finding
             kind, sig, priority = classify(exc)
             n = hits[sig] = hits.get(sig, 0) + 1
+            if recorder:
+                found[sig] = search.merge(found.get(sig), recorder.failure(origin))
+                if n == 1:
+                    recorder.flush()
             if n == 1:
                 print(f"\n*** FINDING [{priority}] {sig}\n", file=sys.stderr, flush=True)
             if n == 1 or len(data) < shortest[sig]:
                 shortest[sig] = len(data)
                 save(sig, finding_record(exc, data))
-            elif n in (10, 100, 1000, 10000, 100000):
+            elif n >= saved[sig] * 1.01:
                 save(sig, None)
 
     return wrapped

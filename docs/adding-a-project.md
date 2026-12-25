@@ -51,3 +51,19 @@
 3. Optional seeds in `projects/<name>/seeds/<target>/`.
 
 The workflows pick up new projects and targets automatically.
+
+## Bugs you already know
+
+You often know a bug before continuous fuzzing reports it, because you read the code or saw the failure in a local
+run while you wrote the test. Declare each one in `project.yaml` in the same commit as the test. The issue then
+says so, and nobody takes the bug for a result of the search:
+
+```yaml
+known_when_written:
+  - match: "^wrong result: f matches reference$"  # regular expression, searched in the signature
+    how: read          # read (in the project's code), local run, or reported (somebody had reported it)
+    targets: [exact]   # optional
+```
+
+`biofuzz run` prints the signature of each finding. This list only adds a line to the issue. To file no issue at all,
+use `known_issues`.

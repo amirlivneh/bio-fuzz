@@ -42,7 +42,8 @@ Each new finding opens one issue in this repository (never upstream) with a plai
 problem, why it matters, the input in readable form, a standalone reproducer, and a priority label.
 An **Upstream status** block says which releases are affected, whether it is a regression, and
 links related upstream issues. An **Introduced by** section names the upstream commit that caused the bug,
-or says that a dependency did or that the bug is as old as the code.
+or says that a dependency did or that the bug is as old as the code. A **How it was found** section says whether
+the test showed the bug at once or only after many inputs.
 
 Not filed: errors a project most likely raises on purpose, findings that do not reproduce when
 their input is replayed alone, and crashes in the harness itself.

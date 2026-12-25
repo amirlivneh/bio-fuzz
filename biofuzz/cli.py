@@ -15,7 +15,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import bisect, campaign, fixed, issues, links, readiness
+from . import bisect, campaign, fixed, issues, links, readiness, search
 from .project import all_projects, load_project
 
 
@@ -95,6 +95,7 @@ def cmd_run(a) -> int:
         out = Path(a.out) / project.name / t
         found = [json.loads(p.read_text()) for p in sorted((out / "findings").glob("finding-*.json"))]
         for f in found:
+            f["known_when_written"] = project.known(t, f["signature"])
             k = project.suppressed(t, f["signature"])
             if k:
                 f["suppressed"] = {"reason": k.reason, "link": k.link}
@@ -107,7 +108,7 @@ def cmd_run(a) -> int:
             "targets": [{"target": t, "stats": stats, "findings": found}],
         }
         (out / "report.json").write_text(json.dumps(report, indent=1))
-        print(json.dumps({k: v for k, v in stats.items() if k != "findings"}, indent=1))
+        print(json.dumps({k: v for k, v in stats.items() if k not in ("findings", "checks")}, indent=1))
         for f in found:
             tag = "suppressed" if f.get("suppressed") else f["priority"]
             print(f"  finding [{tag}] {f['signature']} ({f.get('hits', 1)} hits)")
@@ -135,7 +136,8 @@ def cmd_file_issues(a) -> int:
     summary = {}
     for path in a.reports:
         report = json.loads(Path(path).read_text())
-        done = issues.file_issues(report, api, run_url=a.run_url, dry_run=a.dry_run)
+        done = issues.file_issues(report, api, run_url=a.run_url, dry_run=a.dry_run,
+                                  earlier=lambda: search.load(a.earlier))
         for status, items in done.items():
             summary.setdefault(status, []).extend(items)
         Path(path).with_name("issues.json").write_text(json.dumps(done, indent=1))
@@ -349,6 +351,7 @@ def main(argv=None) -> int:
     s.add_argument("reports", nargs="+", help="report.json files written by `biofuzz run`")
     s.add_argument("--repo", required=True)
     s.add_argument("--run-url", default="")
+    s.add_argument("--earlier", default="", help="tests.json of the dashboard (file or URL): what earlier runs did")
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(fn=cmd_file_issues)
 

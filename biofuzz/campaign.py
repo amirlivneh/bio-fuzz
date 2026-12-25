@@ -35,7 +35,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import harness
+from . import harness, search
 from .project import Project
 
 DONE_RE = re.compile(r"#(\d+)\s+(?:DONE|INITED|NEW|REDUCE|pulse)\s+cov: (\d+) ft: (\d+) corp: (\d+)/")
@@ -278,7 +278,8 @@ class _Shared:
         self.plateau = False
 
 
-def _fuzz_once(project, target, corpus, seeds, findings, seconds, log, workers=1, worker=0, shared=None) -> dict:
+def _fuzz_once(project, target, corpus, seeds, findings, seconds, log, workers=1, worker=0, shared=None,
+               record: search.Campaign | None = None) -> dict:
     cmd = _harness_cmd(project, target) + [
         str(corpus),
         str(seeds),
@@ -289,6 +290,8 @@ def _fuzz_once(project, target, corpus, seeds, findings, seconds, log, workers=1
         f"-seed={int.from_bytes(os.urandom(4), 'little') or 1}",
     ]
     env = _env(project, target, findings)
+    if record is not None:
+        env.update(record.env(worker))
     if workers > 1:  # one thread per process, or the workers fight over the CPUs
         for var in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
             env.setdefault(var, "1")
@@ -431,11 +434,9 @@ def _merge_native(findings: Path, rec: dict) -> None:
     path = findings / f"finding-{hashlib.sha1(rec['signature'].encode()).hexdigest()[:12]}.json"
     if path.exists():
         old = json.loads(path.read_text())
-        old["hits"] = old.get("hits", 1) + 1
-        if rec["input_len"] < old["input_len"]:
-            rec["hits"] = old["hits"]
-            old = rec
-        path.write_text(json.dumps(old, indent=1))
+        hits, found = old.get("hits", 1) + 1, search.merge(old.get("found"), rec.get("found"))
+        old = rec if rec["input_len"] < old["input_len"] else old
+        path.write_text(json.dumps({**old, "hits": hits, "found": found}, indent=1))
     else:
         path.write_text(json.dumps(rec, indent=1))
 
@@ -577,7 +578,7 @@ def measure_coverage(project: Project, target: str, corpus: Path, seeds: Path, o
 
 
 def _merge_worker_findings(findings: Path) -> None:
-    """Fold the workers' finding files into one per signature: shortest input, hits added up."""
+    """Fold the workers' finding files into one per signature: shortest input, hits added up, earliest failure."""
     for wdir in sorted(findings.glob(".w*")):
         for path in sorted(wdir.glob("finding-*.json")):
             rec = json.loads(path.read_text())
@@ -585,8 +586,10 @@ def _merge_worker_findings(findings: Path) -> None:
             if dest.exists():
                 old = json.loads(dest.read_text())
                 hits = old.get("hits", 1) + rec.get("hits", 1)
+                found = search.merge(old.get("found"), rec.get("found"))
                 rec = old if old["input_len"] <= rec["input_len"] else rec
                 rec["hits"] = hits
+                rec["found"] = found
             dest.write_text(json.dumps(rec, indent=1))
         shutil.rmtree(wdir, ignore_errors=True)
 
@@ -663,7 +666,7 @@ def minimize_findings(project: Project, target: str, findings: Path, total_secon
             continue
         new["hits"] = rec.get("hits", 1)
         new["minimized"] = {"from": rec["input_len"], "to": new["input_len"]}
-        for k in ("note", "suppressed"):
+        for k in ("note", "suppressed", "found"):
             if k in rec:
                 new[k] = rec[k]
         path.write_text(json.dumps(new, indent=1))
@@ -693,6 +696,7 @@ def run_target(project: Project, target: str, seconds: int, corpus_root: Path, o
         else:
             seeds.mkdir()
         generated = prepare(project, target, seeds, Path(tmp))
+        record = search.Campaign(Path(tmp) / "search", workers, corpus, seeds, int(project.option(target, "max_len", 4096)))
         t0 = time.time()
         run = {"execs": 0, "edges": 0, "features": 0, "restarts": 0, "workers": workers, "rss_growth_mb": 0,
                "unreproduced": {}}
@@ -709,7 +713,8 @@ def run_target(project: Project, target: str, seconds: int, corpus_root: Path, o
                 if attempt and (left < 10 or shared.stop.is_set()):
                     break
                 r = _fuzz_once(project, target, corpus, seeds, mine, max(left, 1), out / f"fuzz-{w}-{attempt}.log",
-                               workers=workers, worker=w, shared=shared)
+                               workers=workers, worker=w, shared=shared, record=record)
+                new_inputs = record.new_inputs()  # the other workers go on while an artifact is replayed
                 with lock:
                     run["execs"] += r["execs"]
                     run["edges"], run["features"] = max(run["edges"], r["edges"]), max(run["features"], r["features"])
@@ -753,6 +758,7 @@ def run_target(project: Project, target: str, seconds: int, corpus_root: Path, o
                               f"(rss grew {r['rss'] - r['rss_start']} MB in this process); restarting", flush=True)
                         a.unlink()
                         continue
+                    rec["found"] = record.failure(a.read_bytes(), new_inputs)
                     print(f"*** FINDING [{rec['priority']}] {rec['signature']} (libFuzzer {a.name}); "
                           "restarting for the time left", flush=True)
                     with lock:
@@ -797,6 +803,8 @@ def run_target(project: Project, target: str, seconds: int, corpus_root: Path, o
             raise errors[0]
         wall = time.time() - t0
         _merge_worker_findings(findings)
+        run.update(new_inputs=record.new_inputs(), checks=record.checks(),
+                   test_version=search.version_now(project.harness_dir, target))
         confirm_findings(project, target, findings, run)
         minimize(project, target, corpus, seeds)
         cov = measure_coverage(project, target, corpus, seeds, out) if coverage else {}

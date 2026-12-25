@@ -32,7 +32,7 @@ import urllib.parse
 import urllib.request
 from typing import Callable, Optional
 
-from . import links
+from . import links, search
 
 LABEL = "fuzz-finding"
 STALE_LABEL = "no-longer-reproduces"
@@ -60,6 +60,7 @@ BEHAVIOR_CHANGE = "behavior change: "  # how the signature of such a finding sta
 CLOSE_AFTER_PASSES = 3  # passing runs in a row before an issue is closed as fixed
 _PASSES_RE = re.compile(r"<!-- biofuzz-passes: (\d+) -->")
 FIND_FIX = "<!-- biofuzz-find-fix -->"  # closed as fixed; biofuzz.fixed replaces it by what fixed it
+_FOUND_RE = re.compile(r"^### How it was found\n.*?(?=^(?:### |<!-- ))", re.DOTALL | re.MULTILINE)
 _FIXED_RE = re.compile(r"<!-- biofuzz-fixed:start -->.*?<!-- biofuzz-fixed:end -->", re.DOTALL)
 MARKER = "biofuzz-signature"
 FORMAT_VERSION = 2
@@ -253,7 +254,7 @@ def _seen(report: dict, run_url: str) -> str:
 
 
 def body(report: dict, finding: dict, run_url: str, first_seen: str = "", hits: int | None = None,
-         readiness: str = "", related: list[dict] | None = None) -> str:
+         readiness: str = "", related: list[dict] | None = None, how_found: str = "") -> str:
     project, target, kind = report["project"], finding["target"], finding["kind"]
     prio = priority(finding)
     display = report.get("display_name") or project
@@ -308,6 +309,8 @@ def body(report: dict, finding: dict, run_url: str, first_seen: str = "", hits: 
         lines += [f"- **{k}**: `{v}`" if "\n" not in v and "`" not in v else f"- **{k}**:\n  ```\n  {v}\n  ```"
                   for k, v in notes]
 
+    if how_found:
+        lines += ["", how_found.rstrip()]
     lines += ["", readiness or readiness_block([
         "- Releases affected: not checked yet (the next `readiness` run replays this input on the latest releases).",
         *_related_lines(related)])]
@@ -388,6 +391,7 @@ def ensure_labels(api: Api, project: str) -> None:
     wanted.update({f"priority: {p}": (c, f"{p.capitalize()} priority") for p, c in PRIORITY_LABELS.items()})
     wanted.update({f"triage: {t}": ("ededed", d) for t, d in TRIAGE_LABELS.items()})
     wanted.update(EVIDENCE_LABELS)
+    wanted.update({name: (color, desc) for name, color, desc in search.LABELS.values()})
     # Creating labels counts against GitHub's secondary rate limit, which answers 403. So read the
     # existing labels first and create only the missing ones.
     have, page = set(), 1
@@ -407,11 +411,16 @@ def ensure_labels(api: Api, project: str) -> None:
                 raise
 
 
-def file_issues(report: dict, api: Api, run_url: str = "", dry_run: bool = False, log=print) -> dict[str, list]:
-    """Open, reopen or update one issue per finding. Returns {status: [(signature, issue url)]}."""
+def file_issues(report: dict, api: Api, run_url: str = "", dry_run: bool = False, log=print,
+                earlier: Callable[[], Optional[dict]] = lambda: None) -> dict[str, list]:
+    """Open, reopen or update one issue per finding. Returns {status: [(signature, issue url)]}.
+
+    ``earlier`` loads what earlier runs did (:func:`biofuzz.search.load`). It is called for a new issue only."""
     project = report["project"]
     done: dict[str, list] = {"new": [], "known": [], "regressed": [], "ignored": [], "suppressed": []}
     findings = [f for t in report.get("targets", []) for f in t.get("findings", [])]
+    stats = {t.get("target"): t.get("stats") or {} for t in report.get("targets", [])}
+    tests: list[dict | None] = []
     if not findings:
         return done
     if not dry_run:
@@ -438,13 +447,21 @@ def file_issues(report: dict, api: Api, run_url: str = "", dry_run: bool = False
             continue
         if issue is None:
             log(f"open [{f.get('priority')}]: {title(project, f)}")
-            url = ""
+            url, how, found_label = "", "", []
+            if f.get("kind") != "behavior-change":  # that is a comparison of two versions, not a search
+                if not tests:
+                    tests.append(earlier())
+                before = None if tests[0] is None else tests[0].get(f"{project}/{f['target']}", {})
+                about = (f, stats.get(f["target"], {}), before, report.get("upstream_commit", ""))
+                how, found_label = "\n".join(search.section(*about)), [search.LABELS[search.verdict(*about)[0]][0]]
+                log(f"  {search.verdict(*about)[1]}")
             if not dry_run:
                 labels = [LABEL, f"project: {project}", f"priority: {priority(f)}", "triage: needs-triage",
-                          *evidence_labels(f)]
+                          *evidence_labels(f), *found_label]
                 related = related_upstream(api, report.get("repo", ""), f)
                 new = api("POST", "issues", {"title": title(project, f),
-                                             "body": body(report, f, run_url, related=related), "labels": labels})
+                                             "body": body(report, f, run_url, related=related, how_found=how),
+                                             "labels": labels})
                 existing[sig] = new
                 url = new.get("html_url", "")
                 log(f"  {url}")
@@ -460,10 +477,12 @@ def file_issues(report: dict, api: Api, run_url: str = "", dry_run: bool = False
         hits = (int(m.group(1)) if m else 0) + int(f.get("hits", 1))
         fmt = _FORMAT_RE.search(old)
         ready = _READY_RE.search(old)
+        how_match = _FOUND_RE.search(old)  # about the first time; a later run cannot tell it again
+        how = how_match.group(0) if how_match else ""
         if not fmt or int(fmt.group(1)) < FORMAT_VERSION:  # older layout: rewrite, keeping first seen
             fs = _FIRST_SEEN_RE.search(old)
             new_body = body(report, f, run_url, first_seen=fs.group(1) if fs else "", hits=hits,
-                            readiness=ready.group(0) if ready else "")
+                            readiness=ready.group(0) if ready else "", how_found=how)
             introduced = _BISECT_RE.search(old)  # still true; a reopened issue below is searched again
             if introduced:
                 new_body = new_body.replace("\n### Reproduce", "\n" + introduced.group(0) + "\n\n### Reproduce", 1)
@@ -477,7 +496,8 @@ def file_issues(report: dict, api: Api, run_url: str = "", dry_run: bool = False
             log(f"reopen: #{num} ({sig})")
             if not dry_run:
                 api("PATCH", f"issues/{num}", {"state": "open", "body": body(report, f, run_url, hits=hits,
-                                                                             readiness=ready.group(0) if ready else "")})
+                                                                             readiness=ready.group(0) if ready else "",
+                                                                             how_found=how)})
                 api("POST", f"issues/{num}/comments", {"body": f"bio-fuzz hit this again after it was closed, at "
                                                        f"{_seen(report, run_url)}. The description now has the latest input."})
             issue["state"] = "open"

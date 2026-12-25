@@ -21,6 +21,12 @@ def test_campaign_keeps_going_past_bugs_and_native_crash(tmp_path):
     assert native and "toylib/__init__.py:crash" in native[0]
     assert stats["restarts"] >= 1 and stats["wall_seconds"] >= 10
     assert stats["execs"] > 100 and stats["lines_total"] > 0
+    # where the failing inputs came from, counted over all workers
+    found = {json.loads(p.read_text())["signature"]: json.loads(p.read_text())["found"]
+             for p in (tmp_path / "out" / "toy" / "ratio" / "findings").glob("finding-*.json")}
+    assert found[native[0]]["seed"] >= 1  # the seed "abort"
+    assert 0 < found["wrong result: double"]["new"] <= stats["new_inputs"] <= stats["execs"]
+    assert stats["checks"]["double"] > 100 and stats["test_version"]
     rec = json.loads(next((tmp_path / "out" / "toy" / "ratio" / "findings").glob("finding-*.json")).read_text())
     assert rec["input_b64"] is not None and rec["target"] == "ratio"
     assert (tmp_path / "out" / "toy" / "ratio" / "coverage-html" / "index.html").exists()

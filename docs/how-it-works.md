@@ -101,6 +101,7 @@ Each new finding opens one issue in this repository (never upstream), labelled `
 * a title that says what is wrong in plain words;
 * **What goes wrong**, and **Why it matters**;
 * expected vs got;
+* **How it was found**: at once by the test, or after many inputs (see below);
 * the input, described (for example the transforms, image shape and affine, or the SMILES and flags);
 * a **standalone reproducer** script that needs only the project, plus a one-line replay of the raw
   fuzzer input;
@@ -119,6 +120,34 @@ alone (counted in the job summary; a wrong result or crash that needs earlier in
 that the project keeps between calls, which a harness should reset and check on its own), an artifact libFuzzer writes while the campaign stops it, an error that the project raises itself with a message
 (it most likely rejects the input on purpose; listed in the job log), and a crash with no frame of the project on the stack (a
 problem in the harness, also listed in the summary).
+
+### How was the bug found?
+
+Some bugs show up as soon as a test calls the right function and checks the answer. Others need a search
+through many inputs. The section **How it was found** of a new issue, and one label, say which it was:
+
+| Label | What it means |
+| --- | --- |
+| `found: at once` | A starting input of the test fails, or one of the first 1,000 new inputs. |
+| `found: after some inputs` | The first failure came after 1,000 to 100,000 new inputs. |
+| `found: after many inputs` | The first failure came after more than 100,000 new inputs. |
+| `found: cannot tell` | What was recorded does not answer the question. The section says why. |
+
+* A *new input* is one that the fuzzer made in this run. The starting inputs that come with the test and the
+  inputs saved by earlier runs are counted apart. All workers of a target share one count.
+* Inputs of earlier runs count too. For a failed check, that is how often the check ran before. For a crash, or
+  a check whose runs are not counted, it is the number of inputs since the test code last changed.
+* An input that an earlier run saved can fail in a new run. That says nothing about the search, so the
+  label is `found: cannot tell`. The same is true when the project changed after many earlier inputs: the
+  bug can be new.
+* "How often it fails" is not a rate for random inputs. The fuzzer makes more inputs like the ones that reached
+  new code, and those can include failing ones.
+* The section also says whether the author of the test already knew the bug. Authors declare that in
+  `project.yaml` (see [Adding a project](adding-a-project.md#bugs-you-already-know)). Without a declaration it
+  says "not recorded".
+
+The section describes the first run that found the bug, and later runs do not change it. The totals of earlier
+runs are in `tests.json` on the dashboard. The code is in [`biofuzz/search.py`](../biofuzz/search.py).
 
 ## Is it worth reporting upstream?
 

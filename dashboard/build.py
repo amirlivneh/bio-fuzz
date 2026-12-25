@@ -48,6 +48,21 @@ def load_projects_meta(root: Path) -> dict:
     return meta
 
 
+def remember_tests(artifacts: Path, site: Path) -> None:
+    """Add this run to ``tests.json``: what all runs of each target did, for "How it was found" in issues."""
+    from biofuzz import search
+
+    path, history = site / "tests.json", site / "history.json"
+    if path.exists():
+        tests = json.loads(path.read_text())
+    else:
+        tests = search.from_history(json.loads(history.read_text()) if history.exists() else [])
+    for stats_path in sorted(artifacts.glob("*/stats.json")):
+        stats = json.loads(stats_path.read_text())
+        search.remember(tests, stats, stats.get("time", ""))
+    path.write_text(json.dumps(tests, separators=(",", ":")))
+
+
 def collect(artifacts: Path, site: Path) -> dict:
     projects: dict[str, dict] = {}
     union: dict[str, dict[str, tuple[set, set, set]]] = {}
@@ -127,6 +142,7 @@ def main() -> None:
     site = args.site
     site.mkdir(parents=True, exist_ok=True)
 
+    remember_tests(args.artifacts, site)  # before this run joins history.json
     projects = collect(args.artifacts, site)
     issues = open_issues(args.repo)
     meta = load_projects_meta(args.projects)

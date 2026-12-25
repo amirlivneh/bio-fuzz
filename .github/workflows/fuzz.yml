@@ -148,7 +148,8 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           biofuzz file-issues out/${{ matrix.project }}/${{ matrix.target }}/report.json \
-            --repo "${{ github.repository }}" --run-url "$RUN_URL"
+            --repo "${{ github.repository }}" --run-url "$RUN_URL" \
+            --earlier "https://${{ github.repository_owner }}.github.io/${GITHUB_REPOSITORY#*/}/tests.json"
 
       - name: Job summary
         if: always() && hashFiles(format('out/{0}/{1}/report.json', matrix.project, matrix.target)) != ''
