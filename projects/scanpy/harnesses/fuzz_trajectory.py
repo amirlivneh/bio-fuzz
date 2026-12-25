@@ -16,6 +16,8 @@ to find), the settings preset, and one mode (picked by the last byte):
   the group positions and returns finite coordinates for every cell.
 * ``groups``: ``compute_association_matrix_of_groups`` vs a pandas cross table, for every normalization;
   ``identify_groups``; ``select_groups``.
+* ``builtin``: ``sc.datasets.blobs`` (shape, labels, seed), the data sets that ship with Scanpy, and the gene
+  network simulator ``sc.tl.sim`` (time points times realizations, finite values, the same data for the same seed).
 * ``sample``: ``sc.pp.sample`` on an AnnData and on arrays, by fraction or count, with and without
   replacement, along both axes, with a mask or probabilities. Checks: the size; the picked rows are rows
   of the data; no row twice without replacement; only rows with a nonzero probability.
@@ -43,7 +45,7 @@ warnings.filterwarnings("ignore")
 sc.settings.verbosity = 0
 scgen.warm_up()
 
-MODES = ["dpt", "paga", "groups", "sample", "qc", "transforms"]
+MODES = ["dpt", "paga", "groups", "sample", "qc", "transforms", "builtin"]
 WHY = "Pseudotime and the graph of cell groups are read as the order of biological events."
 
 
@@ -490,7 +492,75 @@ def mode_transforms(p, adata):
                       check="log1p records its base", expected=kw.get("base"), got=res.uns.get("log1p"), why="rank_genes_groups reads this base to compute fold changes.")
 
 
-RUN = {"dpt": mode_dpt, "paga": mode_paga, "groups": mode_groups, "sample": mode_sample, "qc": mode_qc, "transforms": mode_transforms}
+def mode_builtin(p, adata):
+    """The data sets that ship with Scanpy and the gene network simulator behind two of them."""
+    why = "Tutorials and tests start from these data sets. A changed shape or label breaks every result that follows."
+    what = p.pick(["blobs", "blobs", "simulate", "simulate", "simulate", "shipped"])
+    harness.feature("builtin", what)
+    if what == "blobs":
+        kw = dict(n_variables=p.int(1, 8), n_centers=p.int(1, 6), n_observations=p.int(1, 60), cluster_std=p.pick([1.0, 0.1, 3.0]))
+        seed = p.int(0, 50)
+        harness.code(f"a = sc.datasets.blobs(rng={seed}, **{kw!r})", "print(a.shape, a.obs['blobs'].value_counts())")
+        with harness.rejects(strict=True) as r:
+            first = sc.datasets.blobs(rng=seed, **kw)
+            second = sc.datasets.blobs(rng=seed, **kw)
+            other = sc.datasets.blobs(rng=seed + 1, **kw)
+        if not r.ok:
+            return
+        harness.check(first.shape == (kw["n_observations"], kw["n_variables"]), "blobs returns another shape than asked for", check="blobs shape",
+                      expected=(kw["n_observations"], kw["n_variables"]), got=first.shape, why=why)
+        labels = set(first.obs["blobs"].astype(str))
+        harness.check(labels <= {str(i) for i in range(kw["n_centers"])} and len(labels) == min(kw["n_centers"], kw["n_observations"]),
+                      "blobs labels its cells with other centers than the ones asked for", check="blobs labels", expected=min(kw["n_centers"], kw["n_observations"]), got=sorted(labels), why=why)
+        harness.check(np.array_equal(first.X, second.X), "blobs gives different data for the same seed", check="blobs seed", expected="equal data", got="different data", why=why)
+        if first.X.size >= 4:
+            harness.check(not np.array_equal(first.X, other.X), "blobs gives the same data for two seeds", check="blobs other seed", expected="different data", got="equal data", why=why)
+        return
+    if what == "shipped":
+        name = p.pick(["krumsiek11", "toggleswitch", "pbmc68k_reduced"])
+        harness.code(f"a = sc.datasets.{name}()", "print(a)")
+        with harness.rejects(strict=True) as r:
+            data = getattr(sc.datasets, name)()
+        if not r.ok:
+            return
+        want = {"krumsiek11": (640, 11), "toggleswitch": (200, 2), "pbmc68k_reduced": (700, 765)}[name]
+        harness.check(data.shape == want and (v1() or data.obs_names.is_unique), f"sc.datasets.{name} has another shape than documented, or repeated cell names",
+                      check="shipped data", expected=want, got=data.shape, why=why)
+        if name == "krumsiek11":
+            counts = data.obs["cell_type"].value_counts().to_dict()
+            harness.check(counts == {"progenitor": 320, "Mo": 80, "Ery": 80, "Mk": 80, "Neu": 80}, "krumsiek11 labels its cell types differently than documented",
+                          check="krumsiek11 cell types", expected="320 progenitors and 80 per fate", got=counts, why=why)
+        return
+    model = p.pick(["toggleswitch", "toggleswitch", "krumsiek11"])
+    kw = dict(tmax=p.int(2, 30), nrRealizations=p.int(1, 3), step=p.pick([1, 2, 5]), branching=False)
+    if p.bool():
+        kw["noiseObs"] = p.pick([0.0, 0.01, 0.5])
+    if p.bool():
+        kw["noiseDyn"] = p.pick([0.0, 0.001, 0.1])
+    seed = p.int(0, 30)
+    both = p.int(0, 7) == 0
+    harness.code(f"a = sc.tl.sim({model!r}, rng={seed}, **{kw!r})", "print(a.shape)")
+    if both:
+        with harness.rejects(TypeError) as r:
+            sc.tl.sim(model, rng=seed, seed=seed, **kw)
+        harness.check(not r.ok, "sim accepts a seed and a random generator together", check="sim seed and rng", expected="TypeError", got="data", why=why)
+        return
+    with harness.rejects(strict=True) as r:
+        first = sc.tl.sim(model, rng=seed, **kw)
+        second = sc.tl.sim(model, rng=seed, **kw)
+    if not r.ok:
+        return
+    genes = 2 if model == "toggleswitch" else 11
+    step = 5 if model == "krumsiek11" else kw["step"]  # the simulator fixes the step of this model
+    rows = kw["nrRealizations"] * len(range(0, kw["tmax"], step))
+    harness.check(first.shape == (rows, genes), "sim returns another number of time points or genes than tmax, step and the realizations give", check="sim shape",
+                  expected=(rows, genes), got=first.shape, why="The simulator makes the reference data for trajectory methods.")
+    harness.check(bool(np.all(np.isfinite(first.X))), "sim returns values that are not finite", check="sim finite", expected="finite values", got="NaN or infinite")
+    harness.check(np.array_equal(first.X, second.X), "sim gives different data for the same seed", check="sim seed", expected="equal data", got="different data")
+    harness.check(first.uns.get("iroot") == 0, "sim does not mark the first cell as the root", check="sim root", expected=0, got=first.uns.get("iroot"))
+
+
+RUN = {"dpt": mode_dpt, "paga": mode_paga, "groups": mode_groups, "sample": mode_sample, "qc": mode_qc, "transforms": mode_transforms, "builtin": mode_builtin}
 
 
 def test_one_input(data: bytes) -> None:
