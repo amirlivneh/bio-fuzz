@@ -26,6 +26,7 @@ builder, with drawn coordinates and confidences), and checks one property:
    and read again with the same atoms.
 9. ``from_atomarray`` rebuilds the complex from the atoms of its own file, and ``dockq`` of a
    protein complex against itself gives a score between 0 and 1.
+10. The experimental model turns coordinates into the same complex as the release model.
 """
 
 import io
@@ -496,7 +497,55 @@ def atom_arrays(p):
                   got=total, why=WHY)
 
 
-FUNCTIONS = [building, mmcif, storage, scores, indexing, proteins, wrapper, damaged, atom_arrays]
+def outputs(p):
+    """The experimental model turns its output into the same complex as the release model."""
+    from esm.models.esmfold2.experimental import EsmFold2ExperimentalModel
+
+    drawn = complex_(p)
+    if drawn is None:
+        return
+    mc, _, features, infos, coords = drawn
+    tokens = int(features["atom_to_token"].max()) + 1 if features["atom_to_token"].numel() else 0
+    confidence = torch.tensor(np.asarray(p.floats(max(tokens, 1), 0.0, 1.0), dtype=np.float32))[None]
+    samples = p.bool()
+    output = {"sample_atom_coords": coords[None, None] if samples else coords[None], "plddt": confidence}
+    harness.note("output", dict(sample_axis=samples, tokens=tokens))
+    harness.code("from esm.models.esmfold2.experimental import EsmFold2ExperimentalModel",
+                 "other = EsmFold2ExperimentalModel._output_to_molecular_complex({'sample_atom_coords': coords[None], 'plddt': confidence}, features, chain_infos)")
+    with harness.rejects(strict=True) as r:
+        other = EsmFold2ExperimentalModel._output_to_molecular_complex(output, features, infos)
+    if not r.ok:
+        return
+    why = "Both models describe the same atoms. A complex with other residues, atoms or chains is a wrong structure file."
+    ligands = any(chain.mol_type == 3 for chain in infos)  # the experimental model lists a ligand atom by atom, the release model as one residue
+    if not ligands:
+        harness.check(list(other.sequence) == list(mc.sequence), "The experimental model names other residues than the release model for the same input", check="output residues",
+                      expected=list(mc.sequence), got=list(other.sequence), why=why)
+    harness.check(other.atom_positions.shape == mc.atom_positions.shape and np.allclose(other.atom_positions, mc.atom_positions, atol=1e-4),
+                  "The experimental model places other atoms than the release model for the same coordinates", check="output positions", expected=mc.atom_positions.shape,
+                  got=other.atom_positions.shape, why=why)
+    if other.atom_positions.shape != mc.atom_positions.shape:
+        return
+    if not ligands:
+        harness.check(np.array_equal(other.token_to_atoms, mc.token_to_atoms) and np.array_equal(other.chain_id, mc.chain_id), "The experimental model gives residues other atoms or chains",
+                      check="output atom ranges and chains", expected=mc.token_to_atoms.tolist()[:8], got=other.token_to_atoms.tolist()[:8], why=why)
+    harness.check(chain_runs(other.chain_id[np.repeat(np.arange(len(other.chain_id)), np.diff(other.token_to_atoms, axis=1)[:, 0])])
+                  == chain_runs(mc.chain_id[np.repeat(np.arange(len(mc.chain_id)), np.diff(mc.token_to_atoms, axis=1)[:, 0])]),
+                  "The experimental model splits the atoms into other chains than the release model", check="output atoms per chain", why=why)
+    harness.check([str(e).upper() for e in other.atom_elements] == [str(e).upper() for e in mc.atom_elements] and list(other.atom_names) == list(mc.atom_names),
+                  "The experimental model gives atoms other elements or names", check="output elements and names", expected=list(mc.atom_names)[:8], got=list(other.atom_names)[:8], why=why)
+    harness.check(len(other.plddt) == len(other.sequence) and np.allclose(other.plddt, confidence[0, : len(other.plddt)].numpy(), atol=1e-6),
+                  "The confidence of a residue is not the value that the model gave for its token", check="output confidence",
+                  expected=np.round(confidence[0].numpy(), 3).tolist()[:8], got=np.round(other.plddt, 3).tolist()[:8], why=why)
+    with harness.rejects(strict=True) as r:
+        text = other.to_mmcif()
+        back = MolecularComplex.from_mmcif(text)
+    if r.ok:
+        harness.check(list(back.sequence) == list(other.sequence), "The complex of the experimental model does not survive a file round trip", check="output file round trip",
+                      expected=list(other.sequence), got=list(back.sequence), why=why)
+
+
+FUNCTIONS = [building, mmcif, storage, scores, indexing, proteins, wrapper, damaged, atom_arrays, outputs]
 
 
 def test_one_input(data: bytes) -> None:
