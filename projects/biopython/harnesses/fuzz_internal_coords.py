@@ -20,13 +20,16 @@ fuzzed sequence, edits them, and checks the conversions against each other. Mode
    homogeneous rotation and translation matrices; spherical coordinates.
 3. ``settings``: a peptide read from a PDB file under class-level settings and less used calls: an
    atom filter (``accept_atoms``), ``gly_Cbeta``, ``make_extended``, serial assembly, a rebuild of a
-   residue window, a longer ``MaxPeptideBond`` over a gap, and the order of ``AtomKey`` objects.
+   residue window, a longer ``MaxPeptideBond`` over a gap, the order of ``AtomKey`` objects,
+   ``ic_rebuild.write_PDB`` with a header, and the PyMOL script of the half sphere exposure vectors.
 """
 
 import contextlib
 import copy
 import io
 import math
+import os
+import tempfile
 import warnings
 
 from biofuzz import harness
@@ -431,7 +434,7 @@ def mode_settings(p):
     from Bio.PDB.internal_coords import AtomKey, IC_Chain
 
     seq = "".join(p.pick(AMINO + "GG") for _ in range(p.int(3, 7)))
-    what = p.pick(["atom filter", "glycine C-beta", "extended", "serial", "window", "chain break", "atom keys"])
+    what = p.pick(["atom filter", "glycine C-beta", "extended", "serial", "window", "chain break", "atom keys", "file with header", "half sphere script"])
     harness.note("sequence", seq)
     harness.feature("setting", what)
     start = ["built = read_PIC_seq(SeqRecord(Seq(%r), id='1abc', description='peptide'))" % seq, "built.internal_to_atom_coordinates()",
@@ -563,6 +566,68 @@ def mode_settings(p):
         want = {i: 0 if i == 1 or (i == cut and limit < 9.0) else 1 for i in range(1, n + 1)}
         check(links == want, "The peptide bond limit does not decide where a chain is split", "settings: peptide bond limit", want, links)
         check(report["pass"], "A chain with a gap does not survive the rebuild from internal coordinates", "settings: gap rebuild", "pass", {k: v for k, v in report.items() if k != "report"})
+    elif what == "file with header":
+        from Bio.PDB.ic_rebuild import write_PDB
+
+        head = p.pick(["hydrolase", "transport protein", "de novo protein", ""])
+        name = p.pick(["a small peptide", "crystal structure of a test peptide", ""])
+        code = p.pick(["1ABC", "9XYZ", ""])  # as the PDB parser stores it
+        date = p.pick(["2020-01-31", "1999-12-01", "2009-07-15"])  # a parsed header always holds a date
+        structure.header = {k: v for k, v in dict(head=head, name=name, idcode=code, deposition_date=date).items() if v}
+        harness.code(*start, f"structure.header = {structure.header!r}", "write_PDB(structure, out)", imports=IMPORTS + ["from Bio.PDB.ic_rebuild import write_PDB"])
+        out = io.StringIO()
+        with harness.rejects(strict=True) as r:
+            write_PDB(structure, out)
+            back = PDBParser(QUIET=True).get_structure("back", io.StringIO(out.getvalue()))
+        if not r.ok:
+            return
+        text = out.getvalue().splitlines()
+        if head:
+            check(text[0].startswith("HEADER    " + head.upper()) and len(text[0]) <= 80 and (not code or text[0][62:66] == code),
+                  "write_PDB does not write the HEADER line in the PDB layout (classification from column 11, entry code in columns 63 to 66)", "settings: header line",
+                  f"HEADER    {head.upper()} ... {code}", text[0], priority=harness.MID)
+            if code:
+                check(back.header.get("head") == head and back.header.get("idcode", "") == code, "The header that write_PDB wrote reads back with another classification or code",
+                      "settings: header reads back", dict(head=head, idcode=code), {k: back.header.get(k) for k in ("head", "idcode", "deposition_date")}, priority=harness.MID)
+            else:
+                check(back.header.get("head") == head, "A HEADER line without an entry code reads back with the date inside the classification",
+                      "settings: header without a code reads back", head, back.header.get("head"), priority=harness.LOW)
+            if date:  # the parser reads the date only from a line that also holds a code
+                check(not code or back.header.get("deposition_date") == date, "The deposition date that write_PDB wrote reads back as another date", "settings: header date", date,
+                      back.header.get("deposition_date"), priority=harness.MID)
+        if name:
+            check(any(line.startswith("TITLE     " + name.upper()) for line in text[:3]) and back.header.get("name") == name, "write_PDB does not write the TITLE line, or it reads back changed",
+                  "settings: title line", name, [text[:3], back.header.get("name")], priority=harness.MID)
+        a, b = _atom_map(chain), _atom_map(back[0]["A"])
+        check(sorted(a) == sorted(b) and all(np.abs(a[k] - b[k]).max() < 2e-3 for k in a), "The atoms that write_PDB wrote read back at other places", "settings: header file atoms",
+              len(a), len(b))
+    elif what == "half sphere script":
+        from Bio.PDB.HSExposure import HSExposureCA
+
+        path = os.path.join(tempfile.gettempdir(), f"biofuzz-hse-{os.getpid()}.py")
+        harness.code(*start, "hse = HSExposureCA(chain.get_parent())", "hse.pcb_vectors_pymol('hs_exp.py')", imports=IMPORTS + ["from Bio.PDB.HSExposure import HSExposureCA"])
+        try:
+            with harness.rejects(strict=True) as r:
+                hse = HSExposureCA(structure[0])
+                pairs = list(hse.ca_cb_list)
+                if os.path.exists(path):
+                    os.remove(path)
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    hse.pcb_vectors_pymol(path)
+                written = open(path).read().splitlines() if os.path.exists(path) else None
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
+        if not r.ok:
+            return
+        if not pairs:
+            check(written is None, "pcb_vectors_pymol writes a script though there is nothing to draw", "settings: half sphere script without vectors", "no file", written, priority=harness.LOW)
+            return
+        want = [f"VERTEX, {x:.2f}, {y:.2f}, {z:.2f}," for ca, cb in pairs for x, y, z in (ca.get_array(), cb.get_array())]
+        got = [line for line in (written or []) if line.startswith("VERTEX")]
+        check(got == want and written[0] == "from pymol.cgo import *" and written[-1] == "cmd.load_cgo(obj, 'HS')", "The PyMOL script of the half sphere vectors does not hold one line pair per residue",
+              "settings: half sphere script", want[:6], got[:6], priority=harness.LOW)
     else:
         keys = sorted(chain.internal_coord.atomArrayIndex)
         harness.code(*start, "chain.atom_to_internal_coordinates()", "keys = sorted(chain.internal_coord.atomArrayIndex)", imports=IMPORTS)

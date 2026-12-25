@@ -21,6 +21,7 @@ with harness.instrumented_imports("Bio"):
     import numpy as np
 
     from Bio import motifs
+    from Bio.motifs.jaspar import calculate_pseudocounts
     from Bio.Seq import Seq
 
 FORMATS = ["alignace", "clusterbuster", "jaspar", "mast", "meme", "minimal", "pfm", "pfm-four-columns", "pfm-four-rows",
@@ -66,6 +67,15 @@ def use(m, fmt, opt, body):
     rc = m.reverse_complement().reverse_complement()
     harness.check(not even or table(rc) == counts, "The reverse complement of the reverse complement of a motif has different counts",
                   check="reverse complement twice", expected=counts, got=table(rc), why=WHY)
+    with harness.rejects() as r:
+        pseudo = calculate_pseudocounts(m)
+    if r.ok:
+        share = dict(m.background) if m.background else dict.fromkeys("ACGT", 1.0)
+        root = (sum(flat) / length) ** 0.5
+        want = {b: root * share[b] / sum(share.values()) for b in "ACGT"}
+        harness.check(set(pseudo) == set(want) and all(abs(pseudo[b] - want[b]) <= 1e-9 * max(1.0, want[b]) for b in want),
+                      "The JASPAR pseudocounts differ from the square root of the mean number of sites times the background share of each letter",
+                      check="jaspar pseudocounts formula", expected=want, got=dict(pseudo), why=WHY)
     m.pseudocounts = [0.0, 0.5, 1.0][opt % 3]
     harness.note("pseudocounts", m.pseudocounts)
     pwm = m.pwm
