@@ -176,7 +176,6 @@ def status_lines(signature: str, dev: str, results: list[tuple[str, dict]],
         latest_tag, latest = states[-1]
         if latest == "fails":
             lines.append(f"- **Affects the latest release, {latest_tag}**, as well as the development branch.")
-            labels.append("affects-release")
         elif latest == "passes":
             lines.append(f"- **Not in a release yet:** {latest_tag} passes; the development branch (`{dev[:10]}`) fails.")
         else:
@@ -225,7 +224,7 @@ def check_issues(project: Project, api, envs: dict[str, Path], dev_commit: str, 
         dev_result = replay(envs[dev_commit], project, target, data, patient=patient) if dev_commit in envs else None
         lines, labels, regression = status_lines(signature, dev_commit, results, dev_result,
                                                   issues.never_worked(issue["body"]))
-        drop = [lbl for lbl in ("affects-release", "regression") if lbl not in labels]
+        drop = [] if regression else ["regression"]
         issues.update_readiness(api, issue, issues.readiness_block(lines), labels, drop, regression,
                                 dry_run=dry_run, log=log)
         done += 1

@@ -48,7 +48,6 @@ TRIAGE_LABELS = {
     "fixed-upstream": "Fixed upstream",
 }
 EVIDENCE_LABELS = {
-    "affects-release": ("0e8a16", "Reproduces on the latest release, not only the development branch"),
     "regression": ("d93f0b", "It used to work: an earlier version gives the right answer"),
     "culprit-found": ("1d76db", "The one upstream commit that the bug comes from is named"),
     "validation-error": ("bfdadc", "The project rejects the input on purpose; a defect only if the input is documented as valid"),

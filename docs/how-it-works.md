@@ -173,8 +173,7 @@ runs are in `tests.json` on the dashboard. The code is in [`biofuzz/search.py`](
 After fuzzing, the `readiness` job answers the questions a maintainer asks first, and writes the
 answers into an **Upstream status** block at the top of each open issue:
 
-* **Does it affect a release?** The saved input is replayed on the last three release tags
-  (label `affects-release`).
+* **Does it affect a release?** The saved input is replayed on the last three release tags.
 * **Is it a regression?** If an older release passes, the issue names the range of releases in
   which it broke (label `regression`, see below).
 * **Did behavior change silently?** The whole corpus is run on the latest release and on the

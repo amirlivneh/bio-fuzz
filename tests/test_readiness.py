@@ -27,7 +27,7 @@ def test_release_tags_reads_dotted_and_biopython_tags(monkeypatch):
 def test_regression_range_is_stated():
     lines, labels, regression = readiness.status_lines(SIG, "abcdef123456", [("1.3.2", PASS), ("1.4.0", FAIL), ("1.5.1", FAIL)])
     text = "\n".join(lines)
-    assert regression and labels == ["affects-release", "regression"]
+    assert regression and labels == ["regression"]
     assert "Affects the latest release, 1.5.1" in text and "1.3.2 passes; it fails since 1.4.0" in text
 
 
@@ -35,7 +35,7 @@ def test_not_released_yet_and_old_bug():
     lines, labels, regression = readiness.status_lines(SIG, "abcdef123456", [("1.4.0", PASS), ("1.5.1", PASS)])
     assert regression and labels == ["regression"] and "Not in a release yet" in lines[0]
     lines, labels, regression = readiness.status_lines(SIG, "abc", [("1.4.0", FAIL), ("1.5.1", FAIL)])
-    assert not regression and labels == ["affects-release"] and "back to 1.4.0" in "\n".join(lines)
+    assert not regression and not labels and "back to 1.4.0" in "\n".join(lines)
     other = {"status": "fails", "finding": {"signature": "ImportError in harness"}}
     lines, labels, regression = readiness.status_lines(SIG, "abc", [("1.4.0", other), ("1.5.1", FAIL)])
     assert not regression and "fails differently" in "\n".join(lines)
