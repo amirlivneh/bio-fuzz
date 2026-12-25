@@ -192,4 +192,6 @@ GitHub adds a "mentioned this" entry to an upstream pull request, issue or commi
 it. bio-fuzz therefore links to `redirect.github.com`, which opens the same page and adds no entry.
 `biofuzz/links.py` applies this to every text that bio-fuzz sends to GitHub. Use such links in comments that
 you write by hand too. The `clean-links` workflow (Actions -> clean-links -> Run workflow) rewrites the issues
-and comments that exist already. bio-fuzz does not fuzz open upstream pull requests.
+and comments that exist already. An entry that is on an upstream page stays there
+when the link is edited. To remove it, file a copy of the issue with the `refile-issues` workflow, then delete
+the original by hand. bio-fuzz does not fuzz open upstream pull requests.

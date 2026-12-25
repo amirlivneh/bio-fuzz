@@ -292,6 +292,12 @@ def cmd_clean_links(a) -> int:
     return 0
 
 
+def cmd_refile_issues(a) -> int:
+    """File copies of issues, so that a person can delete the originals (see biofuzz.links.refile)."""
+    links.refile(_api(a), a.repo, a.issues)
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="biofuzz", description="Continuous fuzzing for life-science software")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -373,6 +379,11 @@ def main(argv=None) -> int:
     s.add_argument("--pause", type=float, default=5.0, help="seconds between two edits")
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(fn=cmd_clean_links)
+
+    s = sub.add_parser("refile-issues", help="file a clean copy of issues whose originals will be deleted")
+    s.add_argument("issues", type=int, nargs="+")
+    s.add_argument("--repo", required=True)
+    s.set_defaults(fn=cmd_refile_issues, dry_run=False)
 
     s = sub.add_parser("verify-issues", help="replay open issues' inputs; flag the ones that stopped failing")
     s.add_argument("project")

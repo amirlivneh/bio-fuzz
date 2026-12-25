@@ -50,3 +50,24 @@ def test_the_api_sends_no_plain_upstream_link(monkeypatch):
     text = sent[0]["body"]
     assert text.count("https://redirect.github.com/org/demo/") == 6
     assert not re.search(r"//github\.com/org/demo/|org/demo#\d", text)
+
+
+def test_a_copy_keeps_labels_state_and_markers_and_is_filed_once():
+    old = {"number": 1, "title": "t", "state": "closed", "state_reason": "not_planned", "labels": [{"name": "a"}],
+           "body": "<!-- biofuzz-signature: demo|io|s -->\nhttps://github.com/org/demo/pull/5"}
+    tracker = [old]
+
+    def api(method, path, body):
+        if method == "GET":
+            return tracker if "?" in path else tracker[int(path.split("/")[1]) - 1]
+        if method == "POST":
+            tracker.append({"number": len(tracker) + 1, "state": "open", **body})
+        else:
+            tracker[int(path.split("/")[1]) - 1].update(body)
+        return tracker[-1]
+
+    assert links.refile(api, OWN, [1], log=lambda *_: None) == {1: 2} == links.refile(api, OWN, [1], log=lambda *_: None)
+    assert len(tracker) == 2
+    new = tracker[1]
+    assert (new["title"], new["labels"], new["state"], new["state_reason"]) == ("t", ["a"], "closed", "not_planned")
+    assert new["body"].startswith("<!-- biofuzz-signature: demo|io|s -->\nhttps://redirect.github.com/org/demo/pull/5")

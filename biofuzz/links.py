@@ -88,6 +88,39 @@ def clean_all(api, own: str, pause: float = 5.0, dry_run: bool = False, log=prin
     return changed
 
 
+def refile(api, own: str, numbers: list[int], log=print) -> dict[int, int]:
+    """File a copy of each issue with quiet links. Returns {old number: new number}.
+
+    An entry on an upstream page stays when the link is edited out of the issue, so only deleting the issue can
+    remove it. The copy keeps the text, the hidden markers, the labels and the state; comments are not copied.
+    Delete the original soon after: two open issues with one signature are duplicates."""
+    copies = {}
+    for page in range(1, 1000):
+        batch = api("GET", f"issues?state=all&per_page=100&page={page}", None) or []
+        for i in batch:
+            m = _REFILED.search(i.get("body") or "")
+            if m:
+                copies[int(m.group(1))] = i["number"]
+        if len(batch) < 100:
+            break
+    done = {}
+    for n in numbers:
+        if n not in copies:
+            old = api("GET", f"issues/{n}", None)
+            new = api("POST", "issues", {"title": old["title"], "labels": [lbl["name"] for lbl in old["labels"]],
+                                         "body": clean(old["body"] or "", own) + f"\n\n<!-- biofuzz-refiled-from: {n} -->"})
+            if old["state"] == "closed":
+                api("PATCH", f"issues/{new['number']}", {"state": "closed", "state_reason": old.get("state_reason") or "completed"})
+            copies[n] = new["number"]
+            time.sleep(1)
+        done[n] = copies[n]
+        log(f"{n} -> {copies[n]}")
+    return done
+
+
+_REFILED = re.compile(r"<!-- biofuzz-refiled-from: (\d+) -->")
+
+
 def _patient(api, method: str, path: str, body: dict, log) -> None:
     for wait in (60, 300, 900, 1800, 1800):
         try:

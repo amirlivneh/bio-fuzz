@@ -1,0 +1,35 @@
+# File a copy of issues, with links that leave no trace upstream, so that the originals can be deleted by hand
+# (biofuzz/links.py refile). Only the owner of the repository can delete an issue.
+
+name: refile-issues
+
+on:
+  workflow_dispatch:
+    inputs:
+      issues:
+        description: Issue numbers, separated by spaces
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: refile-issues
+
+jobs:
+  refile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install pyyaml
+      - env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ISSUES: ${{ inputs.issues }}
+        run: python -u -m biofuzz.cli refile-issues $ISSUES --repo "${{ github.repository }}"
