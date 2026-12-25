@@ -27,6 +27,7 @@ from biofuzz import harness
 with harness.instrumented_imports("esm"):
     from esm.utils import residue_constants as RC
     from esm.utils.structure.protein_chain import ProteinChain
+    from esm.utils.structure.protein_structure import infer_cbeta_from_atom37
 
 import esmgen  # noqa: E402
 
@@ -405,7 +406,53 @@ def joining(p, chain, lines):
                   why="Selecting residues by number is how a binding site or a motif is cut out of a structure.")
 
 
-FUNCTIONS = [pdb_text, mmcif_text, blob, indexing, infer_atoms, scores, frames, distances, surface, joining]
+def ideal_cbeta(p, chain, lines):
+    """``infer_cbeta_from_atom37`` places the beta carbon at the ideal bond length, angle and dihedral."""
+    import torch
+
+    atoms = np.asarray(chain.atom37_positions, dtype=np.float64)
+    harness.code(*lines, "from esm.utils.structure.protein_structure import infer_cbeta_from_atom37",
+                 "cb = infer_cbeta_from_atom37(chain.atom37_positions)", imports=esmgen.IMPORTS)
+    with harness.rejects(strict=True) as r:
+        got = np.asarray(infer_cbeta_from_atom37(atoms))
+        twin = infer_cbeta_from_atom37(torch.tensor(atoms)).numpy()
+    if not r.ok:
+        return
+    n, ca, c = (atoms[:, RC.atom_order[name]] for name in ("N", "CA", "C"))
+    real = np.isfinite(n).all(-1) & np.isfinite(ca).all(-1) & np.isfinite(c).all(-1)
+    spread = np.linalg.norm(np.cross(n - ca, c - ca), axis=-1)
+    real &= np.nan_to_num(spread) > 1e-3  # three atoms on one line define no side
+    why = ("The beta carbon is where the side chain starts. A position at another distance or angle from the backbone "
+           "gives wrong contacts and wrong distance features.")
+    harness.check(got.shape == (len(atoms), 3), "infer_cbeta_from_atom37 does not return one position per residue", check="ideal cbeta shape",
+                  expected=(len(atoms), 3), got=got.shape, why=why)
+    if not real.any():
+        return
+    harness.check(np.allclose(got[real], twin[real], atol=1e-6), "infer_cbeta_from_atom37 gives another position for a tensor than for an array",
+                  check="ideal cbeta tensor", expected=got[real][:3].tolist(), got=twin[real][:3].tolist(), why=why)
+    cb = got[real]
+    length = np.linalg.norm(cb - ca[real], axis=-1)
+    u, v = n[real] - ca[real], cb - ca[real]
+    angle = np.arccos(np.clip((u * v).sum(-1) / (np.linalg.norm(u, axis=-1) * np.linalg.norm(v, axis=-1)), -1, 1))
+    harness.check(np.allclose(length, 1.522, atol=1e-4) and np.allclose(angle, 1.927, atol=1e-4),
+                  "infer_cbeta_from_atom37 places the beta carbon at another bond length or angle than the ideal one", check="ideal cbeta geometry",
+                  expected=[1.522, 1.927], got=[length[:4].tolist(), angle[:4].tolist()], why=why)
+    b0, b1, b2 = n[real] - c[real], ca[real] - n[real], cb - ca[real]
+    n1, n2 = np.cross(b0, b1), np.cross(b1, b2)
+    m1 = np.cross(n1, b1 / np.linalg.norm(b1, axis=-1, keepdims=True))
+    dihedral = np.arctan2((m1 * n2).sum(-1), (n1 * n2).sum(-1))
+    harness.check(np.allclose(np.abs(dihedral), 2.143, atol=1e-3), "infer_cbeta_from_atom37 places the beta carbon at another dihedral angle than the ideal one",
+                  check="ideal cbeta dihedral", expected=2.143, got=dihedral[:4].tolist(), why=why)
+    with harness.rejects(strict=True) as r:
+        filled = chain.infer_cbeta(infer_cbeta_for_glycine=True)
+    if r.ok:
+        column = RC.atom_order["CB"]
+        harness.check(np.allclose(filled.atom37_positions[real][:, column], cb, atol=1e-3),
+                      "infer_cbeta_from_atom37 and ProteinChain.infer_cbeta place the beta carbon at different positions", check="ideal cbeta matches chain",
+                      expected=filled.atom37_positions[real][:3, column].tolist(), got=cb[:3].tolist(), why=why)
+
+
+FUNCTIONS = [pdb_text, mmcif_text, blob, indexing, infer_atoms, scores, frames, distances, surface, joining, ideal_cbeta]
 
 
 def test_one_input(data: bytes) -> None:
