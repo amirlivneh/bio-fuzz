@@ -20,6 +20,10 @@ draws an alignment and checks one group of operations:
 """
 
 import io
+import json
+import os
+import sys
+import tempfile
 
 import numpy as np
 
@@ -529,7 +533,85 @@ def pairing(p, msa, rows, headers, how):
                               got={"chain": c, "sequence": i, "rows": count}, why=WHY)
 
 
-FUNCTIONS = [deletions, round_trip, stockholm, selection, joining, identity, greedy, fast, pairing]
+TOOL_DIR = tempfile.mkdtemp(prefix="esm-msa-tool-")
+TOOL = os.path.join(TOOL_DIR, "hhfilter")
+with open(TOOL, "w") as _f:
+    # A stand-in for the hhfilter program: it keeps the rows that the harness lists, and records what it was given.
+    _f.write(f"""#!{sys.executable} -S
+import json, os, sys
+here = os.path.dirname(os.path.abspath(__file__))
+args = sys.argv[1:]
+value = lambda flag: args[args.index(flag) + 1]
+text = open(value("-i")).read()
+keep = json.load(open(os.path.join(here, "keep.json")))
+blocks = [block for block in text.split(">") if block]
+json.dump({{"args": args, "input": text}}, open(os.path.join(here, "seen.json"), "w"))
+open(value("-o"), "w").write("".join(">" + blocks[i] + ("" if blocks[i].endswith("\\n") else "\\n") for i in keep))
+""")
+os.chmod(TOOL, 0o755)
+
+
+def filtering(p, msa, rows, headers, how):
+    """``hhfilter`` and ``select_diverse_sequences`` keep the rows that the filter program returns."""
+    depth = msa.depth
+    keep = [0] + sorted({p.int(1, depth - 1) for _ in range(p.int(0, depth))}) if depth > 1 else [0]
+    with open(os.path.join(TOOL_DIR, "keep.json"), "w") as f:
+        json.dump(keep, f)
+    options = dict(seqid=p.pick([90, 100, 50]), diff=p.pick([0, 1, 100]), cov=p.pick([0, 50]), qid=p.pick([0, 30]), qsc=p.pick([-20.0, 0.5]))
+    harness.note("filter", f"the stand-in program keeps rows {keep}; options {options}")
+    harness.code(f"kept = msa.hhfilter(**{options!r})  # with a filter program that keeps rows {keep}", imports=IMPORTS)
+    with harness.rejects(strict=True) as r:
+        got = msa.hhfilter(binary=TOOL, **options)
+    if not r.ok:
+        return
+    with open(os.path.join(TOOL_DIR, "seen.json")) as f:
+        seen = json.load(f)
+    args = seen["args"]
+    flag = lambda name: args[args.index(name) + 1] if name in args else None  # noqa: E731
+    want_flags = {"-id": str(options["seqid"]), "-diff": str(options["diff"]), "-cov": str(options["cov"]), "-qid": str(options["qid"]),
+                  "-qsc": str(options["qsc"]), "-M": "a3m"}
+    harness.check({k: flag(k) for k in want_flags} == want_flags, "hhfilter does not pass its options to the filter program",
+                  check="hhfilter options", expected=want_flags, got={k: flag(k) for k in want_flags}, why=WHY)
+    given = [block.split("\n", 1)[1].strip() for block in seen["input"].split(">") if block]
+    harness.check(given == list(msa.sequences), "hhfilter hands other sequences to the filter program than the alignment holds",
+                  check="hhfilter input", expected=list(msa.sequences), got=given, why=WHY)
+    harness.check(got.sequences == [msa.sequences[i] for i in keep] and got.headers == [msa.headers[i] for i in keep],
+                  "MSA.hhfilter does not return the rows that the filter program kept", check="hhfilter rows",
+                  expected=[msa.sequences[i] for i in keep], got=got.sequences, why=WHY)
+    num = p.int(1, depth + 1)
+    seed = p.int(0, 99)
+    harness.code(f"np.random.seed({seed})", f"diverse = msa.select_diverse_sequences({num})")
+    old_path = os.environ.get("PATH", "")
+    os.environ["PATH"] = TOOL_DIR + os.pathsep + old_path
+    np.random.seed(seed)
+    try:
+        with harness.rejects(strict=True) as r:
+            diverse = msa.select_diverse_sequences(num)
+    finally:
+        os.environ["PATH"] = old_path
+    if not r.ok:
+        return
+    if num >= depth:
+        harness.check(diverse.sequences == msa.sequences, "select_diverse_sequences changes an alignment that is already small enough",
+                      check="diverse keeps a small alignment", expected=depth, got=diverse.depth, why=WHY)
+        return
+    with open(os.path.join(TOOL_DIR, "seen.json")) as f:
+        args = json.load(f)["args"]
+    harness.check(args[args.index("-diff") + 1] == str(num), "select_diverse_sequences does not ask the filter for the wanted number of rows",
+                  check="diverse asks for the number", expected=str(num), got=args[args.index("-diff") + 1], why=WHY)
+    harness.check(diverse.depth == min(num, len(keep)), "select_diverse_sequences returns another number of rows than asked for",
+                  check="diverse depth", expected=min(num, len(keep)), got=diverse.depth, why=WHY)
+    harness.check(diverse.sequences[0] == msa.query, "select_diverse_sequences drops the query sequence", check="diverse keeps the query",
+                  expected=msa.query, got=diverse.sequences[0], why="Every row is read relative to the query, so an alignment without it is meaningless.")
+    pool = [(msa.headers[i], msa.sequences[i]) for i in keep]
+    rows_got = list(zip(diverse.headers, diverse.sequences))
+    positions = [pool.index(row) if row in pool else -1 for row in rows_got]
+    harness.check(-1 not in positions and (len(set(pool)) < len(pool) or positions == sorted(set(positions))),
+                  "select_diverse_sequences returns a row that the filter dropped, a row twice, or rows out of order", check="diverse subset",
+                  expected=pool, got=rows_got, why=WHY)
+
+
+FUNCTIONS = [deletions, round_trip, stockholm, selection, joining, identity, greedy, fast, pairing, filtering]
 
 
 def test_one_input(data: bytes) -> None:
