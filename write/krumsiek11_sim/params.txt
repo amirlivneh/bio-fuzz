@@ -1,8 +1,8 @@
 model = krumsiek11
-tmax = 3
+tmax = 11
 branching = False
-nrRealizations = 3
-noiseObs = 0.0
-noiseDyn = 0.0
-step = 2
+nrRealizations = 1
+noiseObs = 0
+noiseDyn = 0.001
+step = 1
 params_file = True

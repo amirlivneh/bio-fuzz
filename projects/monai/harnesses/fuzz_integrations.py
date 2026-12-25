@@ -568,10 +568,111 @@ def mode_jupyter(p, seed, work):
         plt.close("all")
 
 
+class _World:
+    """Stands in for the other processes of a distributed run: it answers a gather with the data of every rank."""
+
+    def __init__(self, backend):
+        self.backend, self.ranks, self.calls = backend, [], 0
+
+    def is_available(self):
+        return True
+
+    def is_initialized(self):
+        return True
+
+    def get_backend(self):
+        return self.backend
+
+    def get_rank(self):
+        return 0
+
+    def get_world_size(self):
+        return len(self.ranks)
+
+    def _padded(self):
+        rows = [r.unsqueeze(0) if r.ndim == 0 else r for r in self.ranks]
+        longest = max(len(r) for r in rows)
+        return [torch.cat([r, r.new_zeros([longest - len(r)] + list(r.shape[1:]))]) for r in rows]
+
+    def _lengths(self):
+        return [1 if r.ndim == 0 else len(r) for r in self.ranks]
+
+    def all_gather(self, first, second=None):
+        if second is None:  # the Ignite form: one argument, the result is returned
+            return self._lengths() if isinstance(first, int) else torch.cat(self._padded())
+        self.calls += 1  # the PyTorch form fills a list: the lengths on the first call, the data on the second
+        fill = [torch.as_tensor([n]) for n in self._lengths()] if self.calls % 2 else self._padded()
+        for i, value in enumerate(fill):
+            first[i] = value
+        return None
+
+
+def several_processes(p, g):
+    """``evenly_divisible_all_gather``, ``string_list_all_gather``, ``get_dist_device`` and ``RankFilter`` in a run of several processes."""
+    import monai.utils.dist as dist_module
+
+    why = ("In a distributed run every process holds a part of the results, and the parts can have different lengths. "
+           "The gather helpers must return every part whole and in rank order; a lost or padded row changes the metric of the whole run.")
+    api = p.pick(["ignite", "torch"])
+    backend = p.pick(["gloo", "nccl", "mpi"])
+    count = p.int(2, 4)
+    scalar = p.int(0, 7) == 0
+    width = p.int(1, 3)
+    parts = [torch.rand([], generator=g) if scalar else torch.rand([p.int(0, 4), width], generator=g) for _ in range(count)]
+    concat = p.bool() and not scalar
+    idle = p.int(0, 7) == 0  # seldom, one process has no strings: that case is a known finding
+    names = [[f"case{r}_{i}" + "é" * p.int(0, 1) for i in range(p.int(1, 3))] for r in range(count)]
+    if idle:
+        names[p.int(0, count - 1)] = []
+    harness.note("distributed run", dict(api=api, backend=backend, processes=count, lengths=[list(x.shape) for x in parts], concat=concat, strings=names))
+    harness.code("# Run under several processes (for example `torchrun --nproc_per_node=N`); every rank holds one of the parts above.",
+                 f"gathered = evenly_divisible_all_gather(part_of_this_rank, concat={concat})",
+                 "names = string_list_all_gather(names_of_this_rank)", imports=["from monai.utils.dist import evenly_divisible_all_gather, string_list_all_gather"])
+    world = _World(backend)
+    saved = dist_module.idist, dist_module.has_ignite, dist_module.dist
+    dist_module.idist, dist_module.has_ignite, dist_module.dist = world, api == "ignite", world
+    try:
+        device = dist_module.get_dist_device()
+        check(device == (torch.device("cpu") if backend == "gloo" else None), "get_dist_device names another device than the CPU for gloo and none for a backend without a GPU",
+              "world: device", "cpu for gloo, else None", str(device), why)
+        rank = p.int(0, 3)
+        chosen = p.pick([None, rank])
+        keep = dist_module.RankFilter(rank=chosen).filter(logging.LogRecord("x", logging.INFO, "", 0, "m", None, None))
+        check(keep == ((chosen or 0) == 0), "RankFilter does not keep the log records of rank 0 only", "world: rank filter", (chosen or 0) == 0, keep, why)
+        custom = dist_module.RankFilter(rank=rank, filter_fn=lambda r: r % 2 == 1).filter(None)
+        check(custom == (rank % 2 == 1), "RankFilter does not apply the given rule to its rank", "world: rank filter rule", rank % 2 == 1, custom, why)
+        world.ranks = parts
+        out = dist_module.evenly_divisible_all_gather(parts[0], concat=concat)
+        if concat:
+            want = torch.cat(parts)
+            check(isinstance(out, torch.Tensor) and close(out, want), "evenly_divisible_all_gather does not return the rows of every process in rank order", "world: gather joined",
+                  want.tolist(), torch.as_tensor(out).tolist(), why)
+        else:
+            same = isinstance(out, list) and len(out) == count and all(close(a, b) for a, b in zip(out, parts))
+            check(same, "evenly_divisible_all_gather(concat=False) does not return the part of every process unchanged", "world: gather list",
+                  [x.tolist() for x in parts], [torch.as_tensor(x).tolist() for x in out], why)
+        with harness.rejects(ValueError, strict=True) as r:
+            dist_module.evenly_divisible_all_gather(parts[0].tolist())
+        check(not r.ok, "evenly_divisible_all_gather accepts a list in place of a tensor", "world: gather refusal", "ValueError", "a result", why)
+        world.ranks = [torch.tensor(bytearray("\t".join(n), "utf-8"), dtype=torch.long) for n in names]
+        world.calls = 0
+        got = dist_module.string_list_all_gather(names[0])
+        want = [n for part in names for n in part]
+        if all(names):
+            check(got == want, "string_list_all_gather does not return the strings of every process in rank order", "world: gather strings", want, got, why)
+        else:  # a known finding, so it has its own check
+            check(got == want, "string_list_all_gather adds an empty string for a process that has no strings", "world: gather strings, empty process", want, got,
+                  why + " A process with an empty list sends the empty text, and splitting it gives one empty string.")
+    finally:
+        dist_module.idist, dist_module.has_ignite, dist_module.dist = saved
+
+
 def mode_system(p, seed, work):
-    kind = p.pick(["config", "gather", "replace", "profile", "device", "casts"])
+    kind = p.pick(["config", "gather", "replace", "profile", "device", "casts", "world"])
     harness.feature("system", kind)
     g = torch.Generator().manual_seed(seed)
+    if kind == "world":
+        return several_processes(p, g)
     if kind == "config":
         if COUNT[0] > 15:  # the report is the same for every input
             return
