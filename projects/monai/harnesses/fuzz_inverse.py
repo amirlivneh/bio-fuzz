@@ -18,6 +18,8 @@ The last byte of the input picks the mode:
 5. ``items``: ``SplitDimd`` vs indexing, ``ConcatItemsd`` vs ``torch.cat``, ``CopyItemsd``, ``DeleteItemsd`` (nested keys and
    patterns), ``FlattenSubKeysd``, ``RandLambdad`` and its inverse, ``Transposed`` and its inverse,
    ``AddExtremePointsChanneld``, ``SaveClassificationd`` read back from its CSV file, and ``MarchingCubes``.
+6. ``normalize``: ``NormalizeIntensity`` (also as dictionary transform and inside ``Compose``) vs its definition, and its
+   inverse: the image comes back, also with ``nonzero`` and ``channel_wise``; a foreign record is refused.
 """
 
 import csv
@@ -54,6 +56,8 @@ with harness.instrumented_imports("monai"):
         Invert,
         Invertd,
         MarchingCubes,
+        NormalizeIntensity,
+        NormalizeIntensityd,
         Orientationd,
         RandAffine,
         RandAffined,
@@ -83,7 +87,7 @@ warnings.filterwarnings("ignore")
 logging.disable(logging.CRITICAL)
 torch.set_num_threads(1)
 
-MODES = ["invertd", "single", "heatmap", "points", "items"]
+MODES = ["invertd", "single", "heatmap", "points", "items", "normalize"]
 WORK = tempfile.mkdtemp(prefix="fuzz_inverse_")
 WHY = ("Predictions are mapped back to the original image before they are saved or scored. "
        "A wrong inverse puts the segmentation at the wrong place with no error.")
@@ -643,7 +647,77 @@ def mode_items(p, seed, work):
               "items: marching cubes surface stays at the object", [low.tolist(), high.tolist()], [verts.min(0).tolist(), verts.max(0).tolist()], why)
 
 
-RUN = {"invertd": mode_invertd, "single": mode_single, "heatmap": mode_heatmap, "points": mode_points, "items": mode_items}
+def mode_normalize(p, seed, work):
+    """NormalizeIntensity and its inverse: the inverse gives the image back, also where only non-zero voxels were changed."""
+    channels, shape = p.int(1, 3), [p.int(1, 4) for _ in range(p.pick([2, 3]))]
+    count = channels * int(np.prod(shape))
+    values = [float(p.pick([0, 0, 1, 2, 3, 5, -2, 7])) + (p.int(0, 9) / 10 if p.int(0, 3) == 0 else 0.0) for _ in range(count)]
+    dtype = p.pick([torch.float32, torch.float64, torch.int16])
+    base = torch.tensor(values, dtype=torch.float64).reshape(channels, *shape)
+    if dtype == torch.int16:
+        base = base.round()
+    img = MetaTensor(base.to(dtype))
+    kw = {"nonzero": p.bool(), "channel_wise": p.bool()}
+    given = p.pick(["none", "none", "both", "subtrahend", "divisor"])
+    if given in ("both", "subtrahend"):
+        kw["subtrahend"] = [float(p.pick([0, 1, 2, 5])) for _ in range(channels)] if kw["channel_wise"] else float(p.pick([0, 1, 2, 5]))
+    if given in ("both", "divisor"):
+        kw["divisor"] = [float(p.pick([1, 2, 0.5, 4])) for _ in range(channels)] if kw["channel_wise"] else float(p.pick([1, 2, 0.5, 4]))
+    how = p.pick(["array", "dictionary", "compose"])
+    harness.note("settings", {**kw, "how": how, "dtype": str(dtype), "shape": [channels, *shape]})
+    harness.feature("normalize", how, kw["nonzero"], kw["channel_wise"], given)
+    harness.code("from monai.transforms import NormalizeIntensity, NormalizeIntensityd, Compose, Flipd", "from monai.data import MetaTensor",
+                 f"img = MetaTensor(torch.tensor({base.tolist()!r}, dtype={dtype}))", f"t = NormalizeIntensity(**{kw!r})", "out = t(img.clone())", "print(t.inverse(out.clone()) - img)")
+    with harness.rejects(strict=True) as r:  # the intensity target checks that the input stays as it was, so each call gets a copy
+        if how == "array":
+            t = NormalizeIntensity(**kw)
+            out = t(img.clone())
+            kept = out.clone()
+            back = t.inverse(out)
+        elif how == "dictionary":
+            t = NormalizeIntensityd("image", **kw)
+            out = t({"image": img.clone()})["image"]
+            kept = out.clone()
+            back = t.inverse({"image": out})["image"]
+        else:
+            t = Compose([NormalizeIntensityd("image", **kw), Flipd("image", spatial_axis=0)])
+            done = t({"image": img.clone()})
+            out = torch.flip(done["image"], dims=[1])
+            kept = out.clone()
+            back = t.inverse(done)["image"]
+    if not r.ok:
+        return
+    # the forward pass against the definition
+    want = base.clone()
+    for c in ([slice(i, i + 1) for i in range(channels)] if kw["channel_wise"] else [slice(None)]):
+        part = want[c]
+        mask = part != 0 if kw["nonzero"] else torch.ones_like(part, dtype=torch.bool)
+        if not mask.any():
+            continue
+        index = c.start if kw["channel_wise"] else None
+        sub = kw.get("subtrahend")
+        div = kw.get("divisor")
+        sub = float(part[mask].mean()) if sub is None else (sub[index] if index is not None else sub)
+        if div is None:
+            div = float(part[mask].std(unbiased=False))
+            div = 1.0 if div == 0 else div
+        else:
+            div = div[index] if index is not None else div
+        part[mask] = (part[mask] - sub) / div
+    spread = float(base.abs().max()) + 1.0
+    if how != "compose":
+        check(close(kept.as_tensor(), want, tol=2e-3 * spread), "NormalizeIntensity gives other values than (image - subtrahend) / divisor", "normalize: forward", want, kept.as_tensor())
+    check(isinstance(back, MetaTensor) and tuple(back.shape) == tuple(img.shape), "The inverse of NormalizeIntensity returns another shape or type than the image", "normalize: inverse shape",
+          tuple(img.shape), tuple(back.shape))
+    check(close(back.as_tensor(), base, tol=2e-3 * spread), "The inverse of NormalizeIntensity does not give the image back", "normalize: inverse values", base, back.as_tensor())
+    check(not back.applied_operations, "The inverse of NormalizeIntensity leaves its record on the image", "normalize: record removed", [], back.applied_operations)
+    if how == "array":
+        with harness.rejects(RuntimeError, ValueError, KeyError, IndexError) as refusal:
+            NormalizeIntensity(**kw).inverse(Flip(0)(MetaTensor(base.float())))
+        check(not refusal.ok, "NormalizeIntensity.inverse accepts an image whose last step was another transform", "normalize: foreign record", "RuntimeError", "accepted")
+
+
+RUN = {"invertd": mode_invertd, "single": mode_single, "heatmap": mode_heatmap, "points": mode_points, "items": mode_items, "normalize": mode_normalize}
 
 
 def test_one_input(data: bytes) -> None:
