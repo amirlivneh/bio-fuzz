@@ -27,7 +27,9 @@ The last byte of the input picks the mode:
    documented refusals hold.
 7. ``odds``: small helpers: ``dev_collate`` against the default collate function, ``run_cmd``,
    ``progress_bar``, ``evenly_divisible_all_gather`` in one process, ``reorient_spatial_axes`` against
-   the orientation codes of the two affines, and the environment report of ``monai.config.check_env``.
+   the orientation codes of the two affines, the environment report of ``monai.config.check_env``, and
+   ten helpers of ``monai.utils`` (edit distance, tuple sizes, window fall back, type names,
+   ``save_obj``, ``is_dicom_path`` and others) against their documented results.
 8. ``mixing``: the dictionary forms of the batch mixing transforms. ``MixUpd`` blends every entry with
    the same weights and partner samples; ``CutMixd`` takes each voxel from the sample or from its
    partner and blends the labels; ``CutOutd`` keeps a voxel or sets it to zero. The same seed gives the
@@ -706,6 +708,180 @@ def mode_perceptual(p):
 logging.getLogger("dev_collate").setLevel(logging.CRITICAL + 1)  # the function reports each step at the critical level
 
 
+def _edit_distance(a, b):
+    """Optimal string alignment distance: insert, delete, replace, and swap two neighbours, each at cost one."""
+    d = [[0] * (len(b) + 1) for _ in range(len(a) + 1)]
+    for i in range(len(a) + 1):
+        d[i][0] = i
+    for j in range(len(b) + 1):
+        d[0][j] = j
+    for i in range(1, len(a) + 1):
+        for j in range(1, len(b) + 1):
+            cost = a[i - 1] != b[j - 1]
+            d[i][j] = min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost)
+            if i > 1 and j > 1 and a[i - 1] == b[j - 2] and a[i - 2] == b[j - 1]:
+                d[i][j] = min(d[i][j], d[i - 2][j - 2] + 1)
+    return d[-1][-1]
+
+
+def small_helpers(p, rng):
+    """Small helpers of ``monai.utils`` that other MONAI code calls everywhere, against their documented results."""
+    from pathlib import Path
+
+    from monai.data.image_reader import is_dicom_path
+    from monai.utils.misc import check_parent_dir, ensure_tuple_size, fall_back_tuple, is_scalar_tensor, issequenceiterable, label_union, path_to_uri, pprint_edges, save_obj
+    from monai.utils.module import damerau_levenshtein_distance, get_full_type_name, get_torch_version_tuple
+    from monai.utils.type_conversion import get_numpy_dtype_from_string, get_torch_dtype_from_string
+
+    why = "Transforms, readers and handlers call these helpers on every use. A wrong answer changes a window size, a suggested name or a saved file without any message."
+    what = p.pick(["distance", "tuple size", "fall back", "kinds", "union", "print edges", "paths", "dtype names", "save", "dicom path"])
+    harness.note("helper", what)
+    if what == "distance":
+        letters = p.pick(["ab", "abc", "spacing"])
+        one = "".join(p.pick(list(letters)) for _ in range(p.int(0, 7)))
+        other = "".join(p.pick(list(letters)) for _ in range(p.int(0, 7)))
+        harness.code(f"damerau_levenshtein_distance({one!r}, {other!r})", imports=["from monai.utils.module import damerau_levenshtein_distance"])
+        got, back, want = damerau_levenshtein_distance(one, other), damerau_levenshtein_distance(other, one), _edit_distance(one, other)
+        check(got == want, "damerau_levenshtein_distance gives another number of edits than the definition", "odds: edit distance", want, got, why)
+        check(got == back, "damerau_levenshtein_distance depends on the order of the two words", "odds: edit distance both ways", got, back, why)
+    elif what == "tuple size":
+        vals = [p.int(-3, 9) for _ in range(p.int(0, 5))]
+        given = p.pick([vals, tuple(vals), vals[0] if vals else 7, np.asarray(vals)])
+        dim, pad, start = p.int(0, 6), p.pick([0, 1, None]), p.bool()
+        harness.code(f"ensure_tuple_size({given!r}, {dim}, pad_val={pad!r}, pad_from_start={start})", imports=["from monai.utils.misc import ensure_tuple_size", "import numpy as np"])
+        got = ensure_tuple_size(given, dim, pad_val=pad, pad_from_start=start)
+        flat = [given] if isinstance(given, int) else [int(v) for v in given]
+        fill = [pad] * max(dim - len(flat), 0)
+        want = tuple((fill + flat if start else flat + fill)[:dim]) if len(flat) < dim else tuple(flat[:dim])
+        check(isinstance(got, tuple) and list(got) == list(want), "ensure_tuple_size does not cut or pad to the asked size", "odds: tuple size", want, got, why)
+    elif what == "fall back":
+        ndim = p.int(1, 3)
+        default = tuple(p.int(1, 64) for _ in range(ndim))
+        kind = p.pick(["tuple", "one", "none", "wrong length"])
+        if kind == "tuple":
+            user = tuple(p.pick([None, 0, -1, 3, 17]) for _ in range(ndim))
+        elif kind == "one":
+            user = p.pick([0, -2, 5])
+        elif kind == "none":
+            user = None
+        else:
+            user = (4,) * (ndim + 1)
+        harness.code(f"fall_back_tuple({user!r}, {default!r})", imports=["from monai.utils.misc import fall_back_tuple"])
+        with harness.rejects(ValueError) as r:
+            got = fall_back_tuple(user, default)
+        if kind == "wrong length":
+            check(not r.ok, "fall_back_tuple accepts a window with more axes than the data", "odds: fall back refuses a wrong length", "ValueError", None if not r.ok else got, why)
+            return
+        check(r.ok, "fall_back_tuple refuses a window that it documents", "odds: fall back accepts", "a tuple", str(r.error), why)
+        each = user if isinstance(user, tuple) else (user,) * ndim
+        want = tuple(u if u and u > 0 else d for u, d in zip(each, default))
+        check(got == want, "fall_back_tuple does not replace exactly the missing or non-positive sizes by the defaults", "odds: fall back", want, got, why)
+    elif what == "kinds":
+        cases = [(torch.tensor(1.5), True, False), (torch.ones(1), False, True), (torch.ones(2, 2), False, True), (np.float32(2), False, False), (3, False, False), ("ab", False, False),
+                 (b"ab", False, False), ([1, 2], False, True), ((1,), False, True), (np.ones(3), False, True), (np.array(4), False, False), (range(3), False, True), ({1: 2}, False, True)]
+        value, scalar, seq = cases[p.int(0, len(cases) - 1)]
+        harness.code(f"is_scalar_tensor({value!r}), issequenceiterable({value!r})", imports=["from monai.utils.misc import is_scalar_tensor, issequenceiterable", "import numpy as np", "import torch"])
+        check(is_scalar_tensor(value) is scalar, "is_scalar_tensor gives the wrong answer", "odds: scalar tensor", scalar, is_scalar_tensor(value), why)
+        check(issequenceiterable(value) is seq, "issequenceiterable gives the wrong answer (a text and a zero-dimensional array are not sequences)", "odds: sequence kind", seq,
+              issequenceiterable(value), why)
+        check(get_full_type_name(type(value)) == ("" if type(value).__module__ == "builtins" else type(value).__module__ + ".") + type(value).__name__,
+              "get_full_type_name does not give the module path and the class name", "odds: full type name", type(value).__name__, get_full_type_name(type(value)), why)
+        check(get_torch_version_tuple() == tuple(int(x) for x in torch.__version__.split(".")[:2]) and len(get_torch_version_tuple()) == 2, "get_torch_version_tuple is not (major, minor)",
+              "odds: torch version tuple", torch.__version__, get_torch_version_tuple(), why)
+    elif what == "union":
+        ids = [p.int(0, 6) for _ in range(p.int(0, 8))]
+        given = p.pick([ids, np.asarray(ids, dtype=np.int64)])
+        harness.code(f"label_union({given!r})", imports=["from monai.utils.misc import label_union", "import numpy as np"])
+        got = label_union(given)
+        check(isinstance(got, list) and sorted(got) == sorted(set(ids)), "label_union does not give each class id once", "odds: label union", sorted(set(ids)), got, why)
+    elif what == "print edges":
+        import pprint
+
+        count, n_lines = p.int(0, 40), p.int(-1, 6)
+        value = {f"key number {i:02d}": "x" * 60 for i in range(count)}
+        harness.code(f"pprint_edges({{f'key number {{i:02d}}': 'x' * 60 for i in range({count})}}, n_lines={n_lines})", imports=["from monai.utils.misc import pprint_edges"])
+        got = pprint_edges(value, n_lines=n_lines)
+        full = pprint.pformat(value).splitlines(True)
+        keep = max(n_lines, 1)
+        if len(full) > 2 * keep + 3:
+            lines = got.splitlines(True)
+            check(lines[:keep] == full[:keep] and got.endswith("".join(full[-keep:])) and f"omitted {len(full) - 2 * keep} line(s)" in got,
+                  "pprint_edges does not keep the first and last lines, or counts the hidden lines wrongly", "odds: print edges cut", [full[0], len(full) - 2 * keep], got[:300], why)
+        else:
+            check(got == "".join(full), "pprint_edges changes a short text", "odds: print edges whole", "".join(full)[:200], got[:200], why)
+    elif what == "paths":
+        name = p.pick(["db.sqlite", "a b.txt", "sub/model.pt", "./x.json", "näme.bin"])
+        harness.code(f"path_to_uri({name!r})", imports=["from monai.utils.misc import path_to_uri"])
+        got = path_to_uri(name)
+        from urllib.parse import unquote, urlparse
+
+        parsed = urlparse(got)
+        check(parsed.scheme == "file" and os.path.normpath(unquote(parsed.path)) == os.path.normpath(os.path.abspath(name)), "path_to_uri does not give a file URI of the absolute path",
+              "odds: path to uri", os.path.abspath(name), got, why)
+    elif what == "dtype names":
+        name = p.pick(["float32", "float64", "int16", "uint8", "bool", "int64", "complex64", "float16"])
+        text = p.pick([name, "torch." + name, "np." + name, "numpy." + name])
+        harness.code(f"get_numpy_dtype_from_string({text!r}), get_torch_dtype_from_string({text!r})",
+                     imports=["from monai.utils.type_conversion import get_numpy_dtype_from_string, get_torch_dtype_from_string"])
+        check(get_numpy_dtype_from_string(text) == np.dtype(name), "get_numpy_dtype_from_string gives another type than the name says", "odds: numpy dtype from a name", name,
+              str(get_numpy_dtype_from_string(text)), why)
+        check(get_torch_dtype_from_string(text) == getattr(torch, name), "get_torch_dtype_from_string gives another type than the name says", "odds: torch dtype from a name", name,
+              str(get_torch_dtype_from_string(text)), why)
+    elif what == "save":
+        work = tempfile.mkdtemp(prefix="biofuzz-save-")
+        try:
+            nested, atomic, create, exists = p.bool(), p.bool(), p.bool(), p.bool()
+            path = os.path.join(work, "new", "model.pt") if nested else os.path.join(work, "model.pt")
+            value = {"weight": torch.as_tensor(rng.random((2, 3))), "epoch": p.int(0, 9)}
+            if exists and not nested:
+                with open(path, "w") as handle:
+                    handle.write("an older file")
+            harness.code(f"save_obj(value, path, create_dir={create}, atomic={atomic})  # parent folder exists: {not nested}", imports=["from monai.utils.misc import save_obj"])
+            with harness.rejects(ValueError) as r:
+                save_obj(value, path, create_dir=create, atomic=atomic)
+            if nested and not create:
+                check(not r.ok and not os.path.exists(os.path.dirname(path)), "save_obj creates the folder though create_dir is False", "odds: save without a folder", "ValueError",
+                      os.listdir(work), why)
+                with harness.rejects(ValueError) as r2:
+                    check_parent_dir(path, create_dir=False)
+                check(not r2.ok, "check_parent_dir accepts a missing folder though create_dir is False", "odds: parent folder check", "ValueError", None, why)
+                return
+            check(r.ok and os.path.isfile(path), "save_obj does not write the file", "odds: save writes", path, str(r.error), why)
+            back = torch.load(path, weights_only=True)
+            check(back["epoch"] == value["epoch"] and torch.equal(back["weight"], value["weight"]), "The file that save_obj wrote holds other values", "odds: save keeps values",
+                  value["epoch"], back["epoch"], why)
+            check(os.listdir(os.path.dirname(path)) == ["model.pt"], "save_obj leaves other files beside the saved file", "odds: save leaves no other file", ["model.pt"],
+                  os.listdir(os.path.dirname(path)), why)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+    else:
+        work = tempfile.mkdtemp(prefix="biofuzz-dcm-")
+        try:
+            kind = p.pick(["folder", "suffix", "upper suffix", "nifti", "text file", "missing", "list with a folder", "list of others"])
+            other = os.path.join(work, "image.nii.gz")
+            Path(other).write_bytes(b"not an image")
+            if kind == "folder":
+                given, want = work, True
+            elif kind in ("suffix", "upper suffix"):
+                given, want = os.path.join(work, "slice.dcm" if kind == "suffix" else "SLICE.DCM"), True
+            elif kind == "nifti":
+                given, want = other, False
+            elif kind == "text file":
+                given, want = os.path.join(work, "notes"), False
+                Path(given).write_text("x" * p.int(0, 300))
+            elif kind == "missing":
+                given, want = os.path.join(work, "absent.png"), False
+            elif kind == "list with a folder":
+                given, want = [other, work], True
+            else:
+                given, want = [other, Path(work) / "absent.png"], False
+            harness.code(f"is_dicom_path(...)  # {kind}", imports=["from monai.data.image_reader import is_dicom_path"])
+            got = is_dicom_path(given)
+            check(got is want, "is_dicom_path gives the wrong answer for this kind of path", "odds: dicom path", want, got, why)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+
 def profiling_ranges(p, rng):
     """Range marks a call for the NVIDIA profiler. A stand-in records the marks, so no GPU is needed."""
     import monai.utils.nvtx as nvtx_module
@@ -828,9 +1004,11 @@ def profiling_ranges(p, rng):
 
 
 def mode_odds(p):
-    part = p.pick(["collate", "collate", "command", "progress", "gather", "reorient", "reorient", "diagnostics", "ranges"])
+    part = p.pick(["collate", "collate", "command", "progress", "gather", "reorient", "reorient", "diagnostics", "ranges", "helpers", "helpers"])
     harness.feature("odds", part)
     rng = np.random.default_rng(p.int(0, 255))
+    if part == "helpers":
+        return small_helpers(p, rng)
     if part == "ranges":
         return profiling_ranges(p, rng)
     if part == "collate":
