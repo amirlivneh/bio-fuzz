@@ -21,6 +21,8 @@ by NumPy and pandas from a copy taken before the operation:
 6. ``unwriteable()`` agrees with whether ``write_h5ad`` / ``write_zarr`` accept the object.
 7. ``chunk_X`` and ``chunked_X`` return the selected rows; the ``*_keys`` methods, ``in``,
    ``len`` and ``__sizeof__`` agree with the contents.
+8. One of 23 operations (copies, views, ``raw``, vectors, chunks, the transpose) on an object with
+   NumPy arrays and on its twin with JAX arrays: the operation runs on both and gives the same values.
 """
 
 import os
@@ -809,7 +811,116 @@ def view_parents(p, adata):
                   "A copy of a view is still a view or holds other cells", check="copy of a view", got=repr(target))
 
 
-MODES = [constructors, assignments, assignments, raw_access, categories, writeable, inspect, generated, helper_tools, view_parents]
+def _snapshot(x):
+    """A result as plain NumPy values: arrays of an object by place, or one array."""
+    if isinstance(x, ad.AnnData):
+        out = {"obs_names": np.asarray(x.obs_names, dtype=str), "var_names": np.asarray(x.var_names, dtype=str)}
+        if x.X is not None:
+            out["X"] = np.asarray(adgen._dense(x.X) if sp.issparse(x.X) else x.X)
+        for slot in ("layers", "obsm", "varm", "obsp", "varp"):
+            for key in getattr(x, slot).keys():
+                if key is not None:
+                    out[f"{slot}[{key!r}]"] = np.asarray(getattr(x, slot)[key])
+        return out
+    if isinstance(x, pd.DataFrame):
+        return {"value": x.to_numpy()}
+    if isinstance(x, list | tuple):
+        return {f"part {i}": np.asarray(v) for i, v in enumerate(x)}
+    return {"value": np.asarray(x)}
+
+
+def other_library(p, adata):
+    """One operation on an object with NumPy arrays and on its twin with JAX arrays (the array library of anndata's own array API tests)."""
+    import jax
+
+    jax.config.update("jax_enable_x64", True)
+    import jax.numpy as jnp
+
+    n, m = adata.n_obs, adata.n_vars
+    if adata.X is None or n == 0 or m == 0:
+        return
+    dense = np.asarray(adgen._dense(adata.X), dtype=np.float64)
+    dense = np.where(np.isfinite(dense), dense, 0.0)
+    obs_names, var_names = [str(i) for i in adata.obs_names], [str(i) for i in adata.var_names]
+    if len(set(obs_names)) < n or len(set(var_names)) < m:
+        return
+
+    def twin(convert):
+        a = ad.AnnData(convert(dense), obs=pd.DataFrame(index=pd.Index(obs_names, dtype=object)), var=pd.DataFrame(index=pd.Index(var_names, dtype=object)))
+        a.layers["twice"] = convert(dense * 2)
+        a.obsm["first"] = convert(dense[:, :1])
+        a.varm["top"] = convert(dense[:1].T)
+        a.obsp["pairs"] = convert(dense @ dense.T)
+        a.varp["pairs"] = convert(dense.T @ dense)
+        return a
+
+    rows = [p.int(0, n - 1) for _ in range(p.int(1, 4))]
+    cols = [p.int(0, m - 1) for _ in range(p.int(1, 4))]
+    inner = [p.int(0, len(rows) - 1) for _ in range(p.int(1, 3))]
+    mask = np.array([p.bool() for _ in range(n)], dtype=bool)
+    layer = p.pick([None, "twice"])
+    size = p.int(1, n)
+
+    def with_raw(a):
+        a.raw = a
+        return a.raw
+
+    def set_in_view(a):
+        view = a[rows]
+        view.X = np.zeros((len(rows), m))
+        return [a.X, view.X]
+
+    def subset_in_place(a):
+        a._inplace_subset_obs(mask)
+        return a
+
+    ops = {
+        "copy": ("adata.copy()", lambda a: a.copy()),
+        "transpose": ("adata.T", lambda a: a.T),
+        "to_df": (f"adata.to_df(layer={layer!r})", lambda a: a.to_df(layer=layer)),
+        "obs_vector": (f"adata.obs_vector({var_names[cols[0]]!r}, layer={layer!r})", lambda a: a.obs_vector(var_names[cols[0]], layer=layer)),
+        "var_vector": (f"adata.var_vector({obs_names[rows[0]]!r}, layer={layer!r})", lambda a: a.var_vector(obs_names[rows[0]], layer=layer)),
+        "view": (f"adata[{rows!r}, {cols!r}]", lambda a: a[rows, cols]),
+        "view of rows": (f"adata[{rows!r}]", lambda a: a[rows]),
+        "view of columns": (f"adata[:, {cols!r}]", lambda a: a[:, cols]),
+        "view by mask": (f"adata[np.array({mask.tolist()!r})]", lambda a: a[mask]),
+        "view copy": (f"adata[{rows!r}, {cols!r}].copy()", lambda a: a[rows, cols].copy()),
+        "view of a view": (f"adata[{rows!r}][{inner!r}]", lambda a: a[rows][inner]),
+        "view by names": (f"adata[{[obs_names[i] for i in rows]!r}, {[var_names[j] for j in cols]!r}]", lambda a: a[[obs_names[i] for i in rows], [var_names[j] for j in cols]]),
+        "X assigned in a view": (f"view = adata[{rows!r}]; view.X = np.zeros(view.shape)", set_in_view),
+        "subset in place": (f"adata._inplace_subset_obs(np.array({mask.tolist()!r}))", subset_in_place),
+        "chunk_X": (f"adata.chunk_X({rows!r})", lambda a: a.chunk_X(rows)),
+        "chunked_X": (f"[chunk for chunk, start, end in adata.chunked_X({size})]", lambda a: [chunk for chunk, _, _ in a.chunked_X(size)]),
+        "raw": ("adata.raw = adata; adata.raw.X", lambda a: with_raw(a).X),
+        "raw to_adata": ("adata.raw = adata; adata.raw.to_adata()", lambda a: with_raw(a).to_adata()),
+        "raw obs_vector": (f"adata.raw = adata; adata.raw.obs_vector({var_names[cols[0]]!r})", lambda a: with_raw(a).obs_vector(var_names[cols[0]])),
+        "raw var_vector": (f"adata.raw = adata; adata.raw.var_vector({obs_names[rows[0]]!r})", lambda a: with_raw(a).var_vector(obs_names[rows[0]])),
+        "raw subset": (f"adata.raw = adata; adata.raw[{rows!r}, {cols!r}].X", lambda a: with_raw(a)[rows, cols].X),
+        "raw rows": (f"adata.raw = adata; adata.raw[{rows!r}].X", lambda a: with_raw(a)[rows].X),
+        "to_memory": ("adata.to_memory()", lambda a: a.to_memory()),
+    }
+    name = p.pick(list(ops))
+    text, op = ops[name]
+    harness.feature("other library", name)
+    harness.code("import jax", "jax.config.update('jax_enable_x64', True)", "# the same object with every array as a JAX array (jax.numpy.asarray)", f"result = {text}")
+    why = "anndata accepts arrays of other array libraries. The same operation must give the same values there, or a GPU pipeline differs from its CPU twin."
+    try:
+        want = _snapshot(op(twin(lambda v: v.copy())))
+    except Exception:  # noqa: BLE001 - an operation that NumPy arrays also fail is not this mode's subject
+        return
+    try:
+        got = _snapshot(op(twin(jnp.asarray)))
+    except Exception as e:  # noqa: BLE001 - any error is the finding: the NumPy twin passed the same operation
+        harness.check(False, f"{name} works on NumPy arrays and fails on JAX arrays: {type(e).__name__}", check=f"other library: {name} runs", expected="the result of the NumPy twin",
+                      got=f"{type(e).__name__}: {str(e)[:300]}", why=why)
+        return
+    diffs = [k for k in sorted(set(want) | set(got)) if k not in want or k not in got or want[k].shape != got[k].shape
+             or not (np.array_equal(want[k], got[k]) if want[k].dtype.kind in "US" else np.allclose(want[k].astype(float), got[k].astype(float), equal_nan=True))]
+    harness.check(not diffs, f"{name} gives other values on JAX arrays than on NumPy arrays", check=f"other library: {name} agrees", expected={k: want[k].tolist() for k in diffs[:3] if k in want},
+                  got={k: got[k].tolist() for k in diffs[:3] if k in got}, why=why)
+
+
+MODES = [constructors, assignments, assignments, raw_access, categories, writeable, inspect, generated, helper_tools, view_parents, other_library]
 
 
 def test_one_input(data: bytes) -> None:
