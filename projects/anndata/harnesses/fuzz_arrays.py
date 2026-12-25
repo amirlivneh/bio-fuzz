@@ -233,8 +233,47 @@ def dataset2d(p, twin, mem, lazy_index: bool):
         value = np.array([p.int(-3, 3) for _ in range(len(df))])
         c = ds.copy()
         harness.code(f"c = adata.{dim}.copy()", f"c['new'] = np.array({value.tolist()!r})", "df = c.to_memory()")
-        with harness.rejects(strict=True) as r:
-            c["new"] = value
+        how = p.pick(["array", "array", "tuple", "nested tuple", "data array", "variable", "other dimension", "long tuple", "other name", "two dimensions", "index key",
+                      "same columns", "other columns"])
+        harness.feature("dataset2d set", how)
+        import xarray as xr
+
+        dim_name = c.index_dim
+        why_set = ("The lazy frame documents which values a new column accepts. A column that is stored along another dimension, or under "
+                   "another name, no longer lines up with the cells.")
+        if how in ("same columns", "other columns"):
+            names = list(c.columns)[::-1] if how == "same columns" else list(c.columns) + ["extra"]
+            harness.code(f"c.columns = {names!r}")
+            with harness.rejects(ValueError) as r, warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                c.columns = names
+            harness.check(r.ok == (how == "same columns") and sorted(map(str, c.columns)) == sorted(map(str, df.columns)),
+                          "Assigning the columns of the lazy frame renames a column or accepts new names", check="lazy frame columns setter",
+                          expected="the same columns; ValueError for new names", got=[r.ok, sorted(map(str, c.columns))], why=why_set)
+            return
+        forms = {
+            "array": lambda: value,
+            "tuple": lambda: (dim_name, value),
+            "nested tuple": lambda: ((dim_name,), value),
+            "data array": lambda: xr.DataArray(value, dims=[dim_name], coords={dim_name: c.ds[dim_name].values}, name=p.pick([None, "new"])),
+            "variable": lambda: xr.Variable([dim_name], value),
+            "other dimension": lambda: ("another", value),
+            "long tuple": lambda: ((dim_name, "another"), value),
+            "other name": lambda: xr.DataArray(value, dims=[dim_name], coords={dim_name: c.ds[dim_name].values}, name="older"),
+            "two dimensions": lambda: xr.DataArray(np.stack([value, value], axis=1), dims=[dim_name, "another"]),
+            "index key": lambda: value,
+        }
+        key = dim_name if how == "index key" else "new"
+        accepted = how in ("array", "tuple", "nested tuple", "data array", "variable")
+        harness.note("set form", how)
+        with harness.rejects(ValueError, KeyError) as r:
+            c[key] = forms[how]()
+        if not accepted:
+            harness.check(not r.ok, f"The lazy frame accepts a new column given as: {how}", check="lazy frame refuses a column",
+                          expected="ValueError or KeyError", got="the column is set", why=why_set)
+            return
+        harness.check(r.ok, f"The lazy frame refuses a new column given as: {how}", check="lazy frame accepts a column", expected="the column is set",
+                      got=repr(r.error), why=why_set)
         if r.ok:
             want = df.copy()
             want["new"] = value
@@ -250,6 +289,46 @@ def dataset2d(p, twin, mem, lazy_index: bool):
         want = adgen._norm_col(df[col])
         harness.check([str(x) for x in got] == [str(x) for x in want], "A column of the lazy frame differs from the DataFrame's column",
                       check="lazy frame column", expected=want, got=got, why=WHY)
+
+
+def awkward_axis(p):
+    """axis_len gives the length of an Awkward array along an axis, or None where the rows differ."""
+    from anndata.utils import axis_len
+
+    rows, width = p.int(1, 4), p.int(1, 3)
+    kind = p.pick(["regular", "ragged", "numpy", "record", "strings", "negative", "too deep"])
+    harness.feature("awkward axis", kind)
+    values = [[p.int(0, 9) for _ in range(width)] for _ in range(rows)]
+    if kind == "regular":
+        array, want = ak.to_regular(ak.Array(values), axis=1), width
+    elif kind == "ragged":
+        array, want = ak.Array([row[: 1 + (i % 2)] if width > 1 else row for i, row in enumerate(values)] + [[]]), None
+    elif kind == "numpy":
+        array, want = ak.from_numpy(np.array(values)), width
+    elif kind == "record":
+        array, want = ak.Array([{"a": row[0], "b": float(row[0])} for row in values]), 2
+    elif kind == "strings":
+        array, want = ak.Array(["".join("xyz"[v % 3] for v in row) for row in values]), TypeError
+    elif kind == "negative":
+        array, want = ak.Array(values), NotImplementedError
+    else:
+        array, want = ak.from_numpy(np.array(values)), TypeError
+    axis = -1 if kind == "negative" else 2 if kind == "too deep" else 1
+    harness.note("awkward array", dict(type=str(array.type), axis=axis))
+    harness.code(f"array = ak.Array({ak.to_list(array)!r})  # type: {array.type}", "from anndata.utils import axis_len",
+                 f"print(len(array), axis_len(array, {axis}))", imports=IMPORTS)
+    why = ("anndata uses this length to check that an Awkward array fits the cells and genes of the object. A wrong length "
+           "refuses a fitting array or accepts one that does not fit.")
+    harness.check(axis_len(array, 0) == len(array), "axis_len along axis 0 is not the number of rows", check="awkward axis 0", expected=len(array),
+                  got=axis_len(array, 0), why=why)
+    with harness.rejects(TypeError, NotImplementedError) as r:
+        got = axis_len(array, axis)
+    if isinstance(want, type):
+        harness.check(not r.ok and isinstance(r.error, want), "axis_len returns a length for an axis that an Awkward array does not have",
+                      check="awkward axis refused", expected=want.__name__, got=got if r.ok else repr(r.error), why=why)
+    else:
+        harness.check(r.ok and got == want, "axis_len gives another length than the rows of the Awkward array have", check="awkward axis length",
+                      expected=want, got=got if r.ok else repr(r.error), why=why)
 
 
 def write_files(p, twin, mem, lists):
@@ -272,6 +351,8 @@ def test_one_input(data: bytes) -> None:
     form = p.pick(["dask", "awkward", "lazy"])
     action = p.pick(["subset", "subset_twice", "copy", "transpose", "write", "concat", "frame", "vectors"])
     harness.feature("form", form, action)
+    if form == "awkward" and p.int(0, 3) == 0:
+        awkward_axis(p)
     count = 2 if action == "concat" else 1
     mems, twins, lists_all, lazy_index, handles = [], [], [], True, []
     for i in range(count):
