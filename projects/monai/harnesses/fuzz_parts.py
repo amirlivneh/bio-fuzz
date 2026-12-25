@@ -1165,6 +1165,282 @@ MODES.append("oldnets")
 RUN["oldnets"] = mode_oldnets
 
 
+def _downsample_part(p):
+    """``DownSample`` in every mode, ``SubpixelDownsample`` and ``MaxAvgPool`` against the plain PyTorch operations."""
+    import torch.nn.functional as F
+
+    from monai.networks.blocks.downsample import DownSample, MaxAvgPool, SubpixelDownsample
+    from monai.networks.utils import pixelshuffle
+
+    why = ("A down-sampling block halves an image by a convolution, a pooling or a reordering of its voxels. "
+           "Each mode must give the size and the values of the plain operation, or the network after it reads other features.")
+    dims = p.pick([2, 3, 1])
+    mode = p.pick(["conv", "convgroup", "maxpool", "avgpool", "pixelunshuffle", "maxavg", "subpixel"])
+    harness.feature("downsample", mode, dims)
+    conv = [F.conv1d, F.conv2d, F.conv3d][dims - 1]
+    pool = {"maxpool": [F.max_pool1d, F.max_pool2d, F.max_pool3d], "avgpool": [F.avg_pool1d, F.avg_pool2d, F.avg_pool3d]}
+    channels = p.int(1, 4)
+    out_channels = p.pick([None, channels, 2 * channels, p.int(1, 5)])
+    scale = p.pick([2, 2, 3, 1])
+    kernel = p.pick([None, None, 3, 2, 5])
+    side = [scale * p.int(1, 4) + (p.int(0, scale - 1) if mode not in ("pixelunshuffle", "subpixel") or p.int(0, 7) == 0 else 0) for _ in range(dims)]
+    x = values(p, (2, channels, *side))
+    torch.manual_seed(p.int(0, 99))
+    if mode == "maxavg":
+        padding = (kernel - 1) // 2 if kernel else 0
+        harness.code(f"block = MaxAvgPool({dims}, kernel_size={kernel or scale}, stride={scale}, padding={padding})", f"print(block(torch.rand(2, {channels}, *{side})).shape)",
+                     imports=["import torch", "from monai.networks.blocks.downsample import MaxAvgPool"])
+        with harness.rejects(RuntimeError) as r:  # PyTorch refuses a padding over half the kernel, and an image under the kernel
+            got = MaxAvgPool(dims, kernel_size=kernel or scale, stride=scale, padding=padding)(x)
+        if r.ok:
+            want = torch.cat([pool[k][dims - 1](x, kernel or scale, scale, padding) for k in ("maxpool", "avgpool")], dim=1)
+            check(close(got, want), "MaxAvgPool is not the maximum pooling followed by the average pooling", "downsample: max and average", list(want.shape), list(got.shape), why)
+        return
+    if mode == "subpixel":
+        own = p.pick(["default", "none", "missing channels", "bad scale"])
+        harness.note("subpixel", dict(spatial_dims=dims, in_channels=channels, out_channels=out_channels, scale_factor=scale, conv_block=own, image=side))
+        harness.code(f"block = SubpixelDownsample({dims}, {channels}, {out_channels}, scale_factor={scale})", f"print(block(torch.rand(2, {channels}, *{side})).shape)",
+                     imports=["import torch", "from monai.networks.blocks.downsample import SubpixelDownsample"])
+        fits = all(n % scale == 0 for n in side)
+        with harness.rejects(ValueError, strict=True) as r:
+            block = SubpixelDownsample(dims, None if own == "missing channels" else channels, out_channels, scale_factor=0 if own == "bad scale" else scale,
+                                       conv_block=None if own == "none" else "default")
+            got = block(x)
+        valid = own in ("default", "none") and fits
+        check(r.ok == valid, "SubpixelDownsample does not refuse exactly a size that the factor does not divide, a missing channel count, or a factor of zero",
+              "downsample: subpixel refusal", valid, r.ok, why)
+        if r.ok:
+            inner = x if own == "none" else conv(x, block.conv_block.weight, block.conv_block.bias, padding=1)
+            shape = [2, inner.shape[1] * scale ** dims] + [n // scale for n in side]
+            check(list(got.shape) == shape, "SubpixelDownsample returns another shape than channels times factor^dims and size over factor", "downsample: subpixel shape", shape, list(got.shape), why)
+            back = pixelshuffle(got, dims, scale)
+            check(close(back, inner, 1e-6), "pixelshuffle does not undo SubpixelDownsample", "downsample: subpixel round trip", "the values before the reordering", worst(back, inner), why)
+        return
+    pre = p.pick(["default", "default", None])
+    bias = p.bool()
+    no_channels = p.int(0, 11) == 0
+    harness.note("block", dict(spatial_dims=dims, in_channels=None if no_channels else channels, out_channels=out_channels, scale_factor=scale, kernel_size=kernel, mode=mode,
+                               pre_conv=pre, bias=bias, image=side))
+    harness.code(f"block = DownSample({dims}, {None if no_channels else channels}, {out_channels}, scale_factor={scale}, kernel_size={kernel}, mode={mode!r}, pre_conv={pre!r}, bias={bias})",
+                 f"print(block(torch.rand(2, {channels}, *{side})).shape)", imports=["import torch", "from monai.networks.blocks.downsample import DownSample"])
+    needs_channels = mode in ("conv", "convgroup") or (mode == "pixelunshuffle" and pre == "default") or (mode in ("maxpool", "avgpool") and pre == "default" and out_channels is not None)
+    fits = mode != "pixelunshuffle" or all(n % scale == 0 for n in side)
+    with harness.rejects(ValueError, RuntimeError) as r:
+        block = DownSample(dims, None if no_channels else channels, out_channels, scale_factor=scale, kernel_size=kernel, mode=mode, pre_conv=pre, bias=bias)
+        got = block(x)
+    k = kernel or scale
+    pad = (kernel - 1) // 2 if kernel else 0
+    sized = all(n + 2 * pad >= k for n in side) and (mode not in ("maxpool", "avgpool") or 2 * pad <= k)
+    sized = sized and all((n + 2 * pad - k) // scale + 1 >= 1 for n in side)
+    if not sized or (mode in ("maxpool", "avgpool") and pre is None and out_channels not in (None, channels)):
+        return  # an image under the kernel; or pooling without the 1x1 convolution, where the channel count is not checked
+    if no_channels and needs_channels:
+        check(not r.ok or (mode == "convgroup" and False), "DownSample builds a convolution without the number of input channels", "downsample: channels refusal", "ValueError", "a result", why)
+        return
+    if no_channels and mode == "convgroup":
+        return
+    if not r.ok and isinstance(r.error, RuntimeError):
+        return  # PyTorch refuses the size of the image for this kernel
+    check(r.ok == fits, "DownSample refuses a valid setting, or accepts a size that the factor does not divide", "downsample: refusal", fits, r.ok, why)
+    if not r.ok:
+        return
+    if mode == "conv":
+        want = conv(x, block.conv.weight, block.conv.bias, stride=scale, padding=pad)
+        want_channels = out_channels or channels
+    elif mode == "convgroup":
+        want_channels = out_channels or channels
+        want = conv(x, block.convgroup.weight, block.convgroup.bias, stride=scale, padding=pad, groups=channels if want_channels % channels == 0 else 1)
+    elif mode in ("maxpool", "avgpool"):
+        inner = conv(x, block.preconv.weight, block.preconv.bias) if hasattr(block, "preconv") else x
+        check(hasattr(block, "preconv") == (pre == "default" and out_channels != channels and not no_channels), "DownSample adds the 1x1 convolution in other cases than a change of channels",
+              "downsample: pooling convolution", pre == "default" and out_channels != channels, hasattr(block, "preconv"), why)
+        want = pool[mode][dims - 1](inner, k, scale, pad)
+        want_channels = inner.shape[1]
+    else:
+        inner = x if pre is None else conv(x, block.pixelunshuffle.conv_block.weight, block.pixelunshuffle.conv_block.bias, padding=1)
+        want = None
+        want_channels = inner.shape[1] * scale ** dims
+        back = pixelshuffle(got, dims, scale)
+        check(close(back, inner, 1e-6), "pixelshuffle does not undo the pixelunshuffle mode of DownSample", "downsample: unshuffle round trip", "the values before the reordering",
+              worst(back, inner), why)
+    check(got.shape[1] == want_channels, "DownSample returns another number of channels than its settings give", "downsample: channels", want_channels, got.shape[1], why)
+    if want is not None:
+        check(close(got, want, 1e-5), "DownSample differs from the plain PyTorch operation of its mode", "downsample: values", list(want.shape), [list(got.shape), worst(got, want)], why)
+    if mode in ("conv", "convgroup"):
+        has_bias = getattr(block, mode).bias is not None
+        check(has_bias == bias, "DownSample ignores the bias setting", "downsample: bias", bias, has_bias, why)
+
+
+class _LazyStandIn:
+    """Stands in for ``nvsubquadratic.lazy_config.LazyConfig``: it records the class and the settings."""
+
+    def __init__(self, cls):
+        self.cls, self.kw = cls, None
+
+    def __call__(self, **kw):
+        self.kw = kw
+        return self
+
+
+def _hyena_part(p):
+    """``HyenaMixer`` and ``HyenaTransformerBlock`` around a stand-in for the HyenaND operator of the ``nvsubquadratic`` package."""
+    import monai.networks.blocks.hyena as hyena
+
+    why = ("The Hyena blocks hand their settings to the HyenaND operator and wrap it like a transformer block. "
+           "A setting that lands in the wrong field trains another network than the configuration describes, and nothing reports it.")
+    dims = p.pick([2, 3, 3, 2, 3, 1])
+    dim = p.pick([4, 6, 8])
+    block = p.bool()
+    installed = p.int(0, 11) != 0
+    opts = dict(use_rope=p.bool(), apply_qk_norm=p.bool(), kernel_size=p.pick([3, 5, 1]), mlp_dim=p.pick([32, 8]), layers=p.int(1, 4), omega=float(p.pick([10, 30])),
+                l_cache=p.pick([32, 16]), attenuation=p.pick([0.95, 0.5]), padding=p.pick(["zero", "circular", "zero", "zero", "zero", "reflect"]), grid=p.pick(["single", "single", "single", "double", "triple"]),
+                chunked=p.int(0, 3) == 0, fft_short=p.bool(), chunks=p.pick([0, 0, 2]))
+    names = dict(kernel_size=("hyena_kernel_size", "short_conv_kernel_size"), mlp_dim=("hyena_kernel_mlp_dim", "kernel_mlp_hidden_dim"), layers=("hyena_kernel_layers", "kernel_num_layers"),
+                 omega=("hyena_omega_0", "kernel_omega_0"), l_cache=("hyena_l_cache", "kernel_l_cache"), attenuation=("hyena_mask_max_attenuation", "mask_max_attenuation"),
+                 padding=("hyena_fft_padding", "fft_padding"), grid=("hyena_grid_type", "grid_type"), chunked=("hyena_use_chunked_fft", "use_chunked_fftconv"),
+                 fft_short=("hyena_use_fft_short_conv", "use_fft_short_conv"), chunks=("hyena_short_conv_fft_chunks", "short_conv_fft_chunk_size"),
+                 use_rope=("use_rope", "use_rope"), apply_qk_norm=("apply_qk_norm", "apply_qk_norm"))
+    kwargs = {names[k][0 if block else 1]: v for k, v in opts.items()}
+    extra = dict(mlp_ratio=p.pick([4.0, 2.0]), use_checkpoint=p.bool(), drop_path=p.pick([0.0, 0.3])) if block else {}
+    cls = hyena.HyenaTransformerBlock if block else hyena.HyenaMixer
+    harness.note("block", dict(kind=cls.__name__, dim=dim, spatial_dims=dims, nvsubquadratic_installed=installed, **kwargs, **extra))
+    harness.code(f"block = {cls.__name__}(dim={dim}, spatial_dims={dims}, **settings)  # settings: see the block above; needs the nvsubquadratic package",
+                 f"print(block(torch.rand(1, {', '.join(['4'] * dims)}, {dim})).shape)", imports=["import torch", f"from monai.networks.blocks.hyena import {cls.__name__}"])
+    made = []
+    nn = torch.nn
+
+    class Operator(nn.Module):  # the real operator mixes q, k and v with long convolutions; this one keeps the shape and is easy to predict
+        def forward(self, q, k, v):
+            made.append((q.dtype, tuple(q.shape)))
+            return q * k + v
+
+    def instantiate(config):
+        made.append(config)
+        return Operator()
+
+    saved = {name: getattr(hyena, name) for name in ("_LazyConfig", "_instantiate", "_Hyena", "_CKConvND", "_SIRENKernelND", "_GaussianModulationND", "_has_nvsubq")}
+    hyena._LazyConfig, hyena._instantiate, hyena._has_nvsubq = _LazyStandIn, instantiate, installed
+    hyena._Hyena, hyena._CKConvND, hyena._SIRENKernelND, hyena._GaussianModulationND = "Hyena", "CKConvND", "SIRENKernelND", "GaussianModulationND"
+    try:
+        valid = (opts["padding"] in ("circular", "zero") and opts["grid"] in ("single", "double") and not (opts["padding"] == "circular" and opts["grid"] != "single")
+                 and not (opts["chunked"] and opts["padding"] != "zero") and dims in (2, 3))
+        torch.manual_seed(p.int(0, 99))
+        with harness.rejects(ValueError, ImportError, strict=True) as r:
+            net = cls(dim=dim, spatial_dims=dims, **kwargs, **extra)
+        check(r.ok == (valid and installed), "The Hyena block does not refuse exactly a missing package, a wrong padding or grid, or another number of dimensions than 2 or 3",
+              "hyena: refusal", valid and installed, r.ok, why)
+        if not r.ok:
+            check(installed or isinstance(r.error, ImportError), "The Hyena block without the nvsubquadratic package does not raise ImportError", "hyena: missing package", "ImportError",
+                  type(r.error).__name__, why)
+            return
+        config = made[0].kw
+        conv_cfg, short = config["global_conv_cfg"].kw, config["short_conv_cfg"]
+        short_cls = {(False, 2): nn.Conv2d, (False, 3): nn.Conv3d, (True, 2): hyena.DepthwiseFFTConv2d, (True, 3): hyena.DepthwiseFFTConv3d}[(opts["fft_short"], dims)]
+        want_short = dict(in_channels=3 * dim, out_channels=3 * dim, kernel_size=opts["kernel_size"], groups=3 * dim, padding=opts["kernel_size"] // 2, bias=False)
+        if opts["fft_short"] and opts["chunks"] > 0:
+            want_short["fft_chunk_size"] = opts["chunks"]
+        got = dict(data_dim=conv_cfg["data_dim"], hidden_dim=conv_cfg["hidden_dim"], grid_type=conv_cfg["grid_type"], fft_padding=conv_cfg["fft_padding"],
+                   chunked=conv_cfg["use_chunked_fftconv"], kernel=[conv_cfg["kernel_cfg"].kw[k] for k in ("data_dim", "out_dim", "mlp_hidden_dim", "num_layers", "omega_0", "L_cache")],
+                   mask=[conv_cfg["mask_cfg"].kw[k] for k in ("data_dim", "num_channels", "max_attenuation_at_limit")], short_class=short.cls.__name__, short=short.kw,
+                   qk_norm=config["qk_norm_cfg"] is not None, norm=config["pixelhyena_norm_cfg"].kw)
+        want = dict(data_dim=dims, hidden_dim=dim, grid_type=opts["grid"], fft_padding=opts["padding"], chunked=opts["chunked"],
+                    kernel=[dims, dim, opts["mlp_dim"], opts["layers"], opts["omega"], opts["l_cache"]], mask=[dims, dim, opts["attenuation"]], short_class=short_cls.__name__,
+                    short=want_short, qk_norm=opts["apply_qk_norm"], norm=dict(num_groups=1, num_channels=dim))
+        check(got == want, "The Hyena block hands other settings to the HyenaND operator than it was given", "hyena: settings", want, got, why)
+        net.eval()
+        mixer = net.mixer if block else net
+        x = values(p, (2, *[p.int(1, 4) for _ in range(dims)], dim))
+        with torch.no_grad():
+            out = net(x, torch.zeros(1)) if block and p.bool() else net(x)
+
+            def mixed(t):
+                q, k, v = torch.chunk(mixer.qkv_proj(t), 3, dim=-1)
+                return mixer.out_proj(q * k + v)
+
+            if block:
+                first = x + mixed(net.norm1(x))
+                expect = first + net.mlp(net.norm2(first))
+            else:
+                expect = mixed(x)
+        check(close(out, expect, 1e-5), "The Hyena block is not the projections around the operator" + (" inside the two residual steps of a transformer block" if block else ""),
+              "hyena: block values" if block else "hyena: mixer values", "worst difference 0", worst(out, expect), why)
+        seen = [m for m in made if isinstance(m, tuple)]
+        check(all(dtype == torch.float32 and shape == tuple(x.shape) for dtype, shape in seen), "The Hyena mixer gives the operator another shape or precision than 32-bit values of the input shape",
+              "hyena: operator input", [("float32", tuple(x.shape))], [(str(d), s) for d, s in seen], why)
+    finally:
+        for name, value in saved.items():
+            setattr(hyena, name, value)
+
+
+def _vae_loss_part(p):
+    """``SegResNetVAE`` in training: the loss is the regularization of the latent code plus the error of the rebuilt image."""
+    import torch.nn.functional as F
+
+    from monai.networks.nets import SegResNetVAE
+
+    why = ("SegResNetVAE adds a small autoencoder that rebuilds the input image, as a regularizer. "
+           "Its loss is the error of the rebuilt image plus a term that keeps the latent code near a standard normal distribution.")
+    dims = p.pick([2, 3])
+    estimate = p.bool()
+    std = p.pick([0.3, 1.0, 0.0])
+    side = [16 * p.int(1, 2) for _ in range(dims)]
+    wrong = p.int(0, 7) == 0
+    given = [n * 2 if i == 0 and wrong else n for i, n in enumerate(side)]
+    batch = p.int(1, 2)
+    settings = dict(input_image_size=given, vae_estimate_std=estimate, vae_default_std=std, vae_nz=p.pick([8, 16]), spatial_dims=dims, init_filters=8, in_channels=p.int(1, 2), out_channels=2,
+                    blocks_down=(1, 1, 1), blocks_up=(1, 1), upsample_mode=p.pick(["nontrainable", "deconv"]))
+    harness.note("network", dict(image=[batch, settings["in_channels"], *side], **settings))
+    harness.code(f"net = SegResNetVAE(**{settings}).train()", f"seg, loss = net(torch.rand({batch}, {settings['in_channels']}, *{side}))", "print(seg.shape, loss)",
+                 imports=["import torch", "from monai.networks.nets import SegResNetVAE"])
+    torch.manual_seed(p.int(0, 99))
+    net = SegResNetVAE(**settings)
+    x = values(p, (batch, settings["in_channels"], *side))
+    seed = p.int(0, 99)
+    net.train()
+    with harness.rejects(RuntimeError) as r, torch.no_grad(), warnings.catch_warnings():  # the refusal of a wrong size comes from a reshape, not from a message
+        warnings.simplefilter("ignore")
+        torch.manual_seed(seed)
+        seg, loss = net(x)
+    check(r.ok == (not wrong), "SegResNetVAE in training does not refuse exactly an image of another size than input_image_size", "vae loss: size refusal", not wrong, r.ok, why)
+    if not r.ok:
+        return
+    with torch.no_grad():
+        net.eval()
+        seg_eval, none = net(x)
+        code, _ = net.encode(x)
+        flat = net.vae_down(code).reshape(batch, -1)
+        mean = net.vae_fc1(flat)
+        torch.manual_seed(seed)
+        noise = torch.randn_like(mean)
+        if estimate:
+            sigma = F.softplus(net.vae_fc2(flat))
+            reg = 0.5 * (mean ** 2 + sigma ** 2 - torch.log(1e-8 + sigma ** 2) - 1).mean()
+        else:
+            sigma, reg = std, (mean ** 2).mean()
+        y = net.act_mod(net.vae_fc3(mean + sigma * noise)).reshape([batch, 16] + [n // 8 for n in side])
+        y = net.vae_fc_up_sample(y)
+        for up, layer in zip(net.up_samples, net.up_layers):
+            y = layer(up(y))
+        y = net.vae_conv_final(y)
+        want = reg + ((y - x) ** 2).mean()
+    check(none is None, "SegResNetVAE in evaluation returns a loss", "vae loss: none in evaluation", None, none, why)
+    check(close(seg, seg_eval, 1e-5), "The segmentation of SegResNetVAE differs between training and evaluation", "vae loss: segmentation", "worst difference 0", worst(seg, seg_eval), why)
+    check(tuple(y.shape) == tuple(x.shape), "The rebuilt image of SegResNetVAE has another shape than the input", "vae loss: rebuilt shape", tuple(x.shape), tuple(y.shape), why)
+    check(loss.ndim == 0 and close(loss, want, 1e-4), "The loss of SegResNetVAE is not the regularization plus the mean squared error of the rebuilt image", "vae loss: value",
+          float(want), float(loss), why)
+
+
+def mode_blocks(p):
+    """Blocks that no other mode builds: the down-sampling blocks, the Hyena blocks and the loss of SegResNetVAE."""
+    part = p.pick(["downsample", "hyena", "vae loss"])
+    harness.feature("blocks", part)
+    {"downsample": _downsample_part, "hyena": _hyena_part, "vae loss": _vae_loss_part}[part](p)
+
+
+MODES.append("blocks")
+RUN["blocks"] = mode_blocks
+
+
 def test_one_input(data: bytes) -> None:
     p = harness.Params(data)
     mode = p.pick(MODES)
