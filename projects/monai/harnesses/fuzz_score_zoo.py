@@ -11,6 +11,11 @@ works:
 3. Order of the batch does not matter: a loss with mean reduction, and a metric's aggregate, give
    the same value when the samples are shuffled.
 4. A metric fed the batch in two calls aggregates to the same value as when fed in one call.
+
+``MetricsReloaded`` is one more name: the wrappers ``MetricsReloadedBinary`` and
+``MetricsReloadedCategorical`` hand the data to the MetricsReloaded package. That package is not
+installed, so two small classes with its interface stand in for it. The target checks what the
+wrappers pass on, the shape and the values that come back, the reductions, and the refusals.
 """
 
 import warnings
@@ -128,7 +133,7 @@ METRICS = {
     "FIDMetric": ("vec", lambda p, c: dict()),
     "LossMetric": ("seg", lambda p, c: dict(loss_fn=L.DiceLoss(reduction="none"), reduction=p.pick(MRED), get_not_nans=p.bool())),
 }
-NAMES = list(LOSSES) + list(METRICS)
+NAMES = list(LOSSES) + list(METRICS) + ["MetricsReloaded"]
 WHOLE = {"ROCAUCMetric", "AveragePrecisionMetric", "MMDMetric", "FIDMetric"}  # one value from all samples
 
 
@@ -301,10 +306,153 @@ def metric_case(p, name):
             harness.check(close(whole, shuffled), f"{name} changes when the samples are put in another order", check=f"batch order ({name})", expected=whole[0], got=shuffled[0])
 
 
+class BinaryStandIn:
+    """The interface of ``MetricsReloaded.metrics.pairwise_measures.BinaryPairwiseMeasures`` that MONAI uses."""
+
+    calls: list = []
+
+    def __init__(self, pred, ref, axis=None, smooth_dr=0, **more):
+        type(self).calls.append({"pred": np.array(pred), "ref": np.array(ref), "axis": axis, "smooth_dr": smooth_dr, "more": more})
+        self.pred, self.ref, self.axis, self.smooth_dr = np.asarray(pred), np.asarray(ref), axis, smooth_dr
+        self.metrics = {"Dice Score": self.dsc, "Accuracy": self.accuracy}
+
+    def dsc(self):
+        both = (self.pred * self.ref).sum(axis=self.axis)
+        total = self.pred.sum(axis=self.axis) + self.ref.sum(axis=self.axis)
+        return np.where(total > 0, 2 * both / np.maximum(total, self.smooth_dr), np.nan)
+
+    def accuracy(self):
+        return (self.pred == self.ref).mean(axis=self.axis)
+
+
+class CategoricalStandIn:
+    """The interface of ``MultiClassPairwiseMeasures`` that MONAI uses: ``[batch, positions, classes]`` data."""
+
+    calls: list = []
+
+    def __init__(self, pred, ref, list_values, axis=None, smooth_dr=0, is_onehot=False, **more):
+        type(self).calls.append({"pred": np.array(pred), "ref": np.array(ref), "axis": axis, "smooth_dr": smooth_dr,
+                                 "list_values": list(list_values), "is_onehot": is_onehot, "more": more})
+        self.pred, self.ref = np.asarray(pred), np.asarray(ref)
+        self.metrics = {"Balanced Accuracy": self.balanced_accuracy, "Accuracy": self.accuracy}
+
+    def accuracy(self):
+        return (self.pred.argmax(-1) == self.ref.argmax(-1)).mean(axis=1)
+
+    def balanced_accuracy(self):
+        hit = (self.pred * self.ref).sum(axis=1)
+        have = self.ref.sum(axis=1)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.nanmean(np.where(have > 0, hit / have, np.nan), axis=1)
+
+
+def reloaded_case(p):
+    """``MetricsReloadedBinary`` and ``MetricsReloadedCategorical`` over stand-ins for the package."""
+    from monai.metrics import wrapper
+
+    binary = p.bool()
+    batch, spatial = p.int(1, 4), [p.int(1, 5) for _ in range(p.int(1, 3))]
+    classes = 1 if binary else p.int(2, 4)
+    labels_pred = np.array([p.int(0, max(classes - 1, 1)) for _ in range(batch * int(np.prod(spatial)))]).reshape(batch, *spatial)
+    labels_ref = np.array([p.int(0, max(classes - 1, 1)) for _ in range(batch * int(np.prod(spatial)))]).reshape(batch, *spatial)
+    if binary:
+        pred, ref = torch.tensor(labels_pred)[:, None].float(), torch.tensor(labels_ref)[:, None].float()
+    else:
+        pred = torch.nn.functional.one_hot(torch.tensor(labels_pred), classes).movedim(-1, 1).float()
+        ref = torch.nn.functional.one_hot(torch.tensor(labels_ref), classes).movedim(-1, 1).float()
+    metric_name = p.pick(["Dice Score", "Accuracy"] if binary else ["Balanced Accuracy", "Accuracy"])
+    reduction = p.pick(["none", "mean", "sum", "mean_batch", "sum_batch", "mean_channel", "sum_channel"])
+    background = p.int(0, 3) != 0
+    not_nans = p.bool()
+    odd = p.pick([None, None, None, None, "name", "dims", "channels"])
+    kw = dict(metric_name="No Such Score" if odd == "name" else metric_name, include_background=background, reduction=reduction, get_not_nans=not_nans)
+    if not binary:
+        kw["smooth_dr"] = p.pick([1e-5, 1e-3])
+    if odd == "dims":
+        pred, ref = pred.reshape(pred.shape[0], -1)[:, :1], ref.reshape(ref.shape[0], -1)[:, :1]
+    elif odd == "channels" and binary:
+        pred, ref = torch.cat([pred, 1 - pred], 1), torch.cat([ref, 1 - ref], 1)
+    cls = "MetricsReloadedBinary" if binary else "MetricsReloadedCategorical"
+    harness.note("metric", f"{cls}({shown(kw)})")
+    harness.note("prediction", f"shape {tuple(pred.shape)}, odd case {odd}")
+    harness.feature("metric", cls, metric_name)
+    harness.code(f"pred = torch.tensor({pred.tolist()!r})", f"ref = torch.tensor({ref.tolist()!r})",
+                 f"metric = monai.metrics.{cls}({shown(kw)})", "metric(y_pred=pred, y=ref)", "print(metric.aggregate())",
+                 imports=["import torch", "import monai.metrics"])
+    kept = (wrapper.BinaryPairwiseMeasures, wrapper.MultiClassPairwiseMeasures)
+    wrapper.BinaryPairwiseMeasures, wrapper.MultiClassPairwiseMeasures = BinaryStandIn, CategoricalStandIn
+    stand_in = BinaryStandIn if binary else CategoricalStandIn
+    stand_in.calls = []
+    # Without the background, a prediction of two channels keeps one: the binary wrapper takes that.
+    refused = odd in ("name", "dims") or (binary and odd == "channels" and background)
+    if binary and odd == "channels" and not background:
+        pred, ref = pred[:, 1:], ref[:, 1:]
+    try:
+        metric = getattr(M, cls)(**kw)
+        with harness.rejects(ValueError, strict=True) as r:
+            each = metric(y_pred=pred, y=ref)
+            out = metric.aggregate()
+    finally:
+        wrapper.BinaryPairwiseMeasures, wrapper.MultiClassPairwiseMeasures = kept
+    harness.check(r.ok != refused, f"{cls} {'accepts input that it documents as refused' if refused else 'refuses valid input'}",
+                  check=f"reloaded refusal ({cls})", expected="refused" if refused else "accepted",
+                  got=r.error if not r.ok else "accepted", priority=harness.LOW if refused else harness.HIGH)
+    if not r.ok or refused:
+        return
+    call = stand_in.calls[0]
+    used = classes if background or binary else classes - 1
+    harness.check(len(stand_in.calls) == 1 and call["smooth_dr"] == kw.get("smooth_dr", 1e-5) and not call["more"],
+                  f"{cls} does not pass its settings to the package once", check="reloaded settings", expected=(1, kw.get("smooth_dr", 1e-5)),
+                  got=(len(stand_in.calls), call["smooth_dr"], call["more"]))
+    if binary:
+        want = np.array(BinaryStandIn(pred.numpy(), ref.numpy(), axis=tuple(range(2, pred.ndim))).metrics[metric_name]())
+        harness.check(call["axis"] == tuple(range(2, pred.ndim)) and np.array_equal(call["pred"], pred.numpy()) and np.array_equal(call["ref"], ref.numpy()),
+                      "MetricsReloadedBinary hands other data or other axes to the package", check="reloaded binary data",
+                      expected=(tuple(range(2, pred.ndim)), tuple(pred.shape)), got=(call["axis"], call["pred"].shape))
+    else:
+        flat_pred = pred[:, classes - used:].reshape(batch, used, -1).permute(0, 2, 1).numpy()
+        flat_ref = ref[:, classes - used:].reshape(batch, used, -1).permute(0, 2, 1).numpy()
+        harness.check(call["axis"] == (1, 2) and call["is_onehot"] is True and call["list_values"] == list(range(used))
+                      and np.array_equal(call["pred"], flat_pred) and np.array_equal(call["ref"], flat_ref),
+                      "MetricsReloadedCategorical hands other data, classes or axes to the package", check="reloaded categorical data",
+                      expected=((1, 2), list(range(used)), flat_pred.shape), got=(call["axis"], call["list_values"], call["pred"].shape))
+        want = np.array(CategoricalStandIn(flat_pred, flat_ref, list(range(used))).metrics[metric_name]())[:, None]
+    harness.check(tuple(each.shape) == (batch, 1) and np.allclose(each.numpy(), want, equal_nan=True, atol=1e-6),
+                  f"{cls} returns other values than the package computes", check="reloaded values", expected=want, got=each.numpy())
+    value, count = out if not_nans else (out, None)
+    known = ~np.isnan(want)
+    zeroed = np.where(known, want, 0.0)
+    if reduction == "none":
+        model, model_count = zeroed, known.astype(float)
+    elif reduction in ("mean", "sum"):
+        per = np.where(known.sum(1) > 0, zeroed.sum(1) / np.maximum(known.sum(1), 1), 0.0) if reduction == "mean" else zeroed.sum(1)
+        ok = known.sum(1) > 0
+        model = (per[ok].mean() if ok.any() else 0.0) if reduction == "mean" else per.sum()
+        model_count = float(ok.sum())
+    elif reduction in ("mean_batch", "sum_batch"):
+        model_count = known.sum(0).astype(float)
+        model = np.where(model_count > 0, zeroed.sum(0) / np.maximum(model_count, 1), 0.0) if reduction == "mean_batch" else zeroed.sum(0)
+    else:
+        model_count = known.sum(1).astype(float)
+        model = np.where(model_count > 0, zeroed.sum(1) / np.maximum(model_count, 1), 0.0) if reduction == "mean_channel" else zeroed.sum(1)
+    got = np.nan_to_num(np.asarray(value.numpy(), dtype=float), nan=0.0) if reduction == "none" else np.asarray(value.numpy(), dtype=float)
+    if reduction == "mean":
+        got = got.reshape(())  # the mean comes back with one axis of length one
+    harness.check(np.shape(got) == np.shape(model) and np.allclose(got, model, atol=1e-5),
+                  f"{cls} with reduction {reduction!r} does not reduce the values of the package as documented",
+                  check=f"reloaded reduction ({reduction})", expected=model, got=value.numpy())
+    if count is not None:
+        harness.check(np.allclose(np.asarray(count.numpy(), dtype=float), model_count),
+                      f"{cls} counts other values as not NaN than the package returned", check=f"reloaded not_nans ({reduction})",
+                      expected=model_count, got=count.numpy(), priority=harness.MID)
+
+
 def test_one_input(data_: bytes) -> None:
     p = harness.Params(data_)
     name = p.pick(NAMES)
-    if name in LOSSES:
+    if name == "MetricsReloaded":
+        reloaded_case(p)
+    elif name in LOSSES:
         loss_case(p, name)
     else:
         metric_case(p, name)
