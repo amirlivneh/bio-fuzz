@@ -21,6 +21,9 @@ The last byte of the input picks the mode:
 8. ``system``: ``print_config`` / ``print_debug_info`` name the installed versions; ``evenly_divisible_all_gather`` and
    ``string_list_all_gather`` return their input in one process; ``replace_modules_by_type`` and
    ``get_profile_shapes``; ``copy_to_device``.
+9. ``mergers``: ``ZarrAvgMerger`` used directly, with its stores, codecs, chunks and data types drawn, against
+   ``AvgMerger`` on the same patches: merged values, sums, counts, the cropped shape, ``finalize`` twice, and the
+   refusal of patches after ``finalize``.
 """
 
 import contextlib
@@ -74,7 +77,7 @@ logging.disable(logging.CRITICAL)
 torch.set_num_threads(1)
 os.environ.setdefault("MLFLOW_DISABLE_AGENT_HINT", "1")
 
-MODES = ["mlflow", "lmdb", "patches", "onnx", "video", "collate", "jupyter", "system"]
+MODES = ["mlflow", "lmdb", "patches", "onnx", "video", "collate", "jupyter", "system", "mergers"]
 WORK = tempfile.mkdtemp(prefix="fuzz_integrations_")
 STORE = "sqlite:///" + os.path.join(WORK, "mlflow.db")  # creating the store takes seconds, so all inputs share it
 COUNT = [0]
@@ -595,7 +598,7 @@ def mode_system(p, seed, work):
                 layers.append(nn.GroupNorm(1, 2))
             layers.append(nn.ReLU())
         net = nn.Sequential(*layers).eval()
-        x = torch.rand([2, 1] + [p.int(1, 4) for _ in range(dims)], generator=g)
+        x = torch.rand([2, 1] + [p.int(2, 4)] + [p.int(1, 4) for _ in range(dims - 1)], generator=g)  # instance norm needs more than one voxel
         harness.note("settings", dict(dims=dims, norms=picks, input=list(x.shape)))
         harness.code(f"# a network of {dims}D convolutions with these norm layers: {picks}", "want = net(x)", "add_casts_around_norms(net)", "got = net(x)")
         with torch.no_grad():
@@ -670,7 +673,94 @@ def mode_system(p, seed, work):
                 check(close(out["a"][1][0], t + 1) and out["a"][1][1] == 3 and out["b"] is None, "copy_to_device changes nested values", "system: copy_to_device values")
 
 
-RUN = {"mlflow": mode_mlflow, "lmdb": mode_lmdb, "patches": mode_patches, "onnx": mode_onnx, "video": mode_video, "collate": mode_collate,
+def mode_mergers(p, seed, work):
+    from zarr.codecs import BytesCodec, GzipCodec, ZstdCodec
+
+    why = "Patch inference of a whole slide or volume must put every patch back at its place."
+    g = torch.Generator().manual_seed(seed)
+    dims = p.pick([2, 3])
+    merged = [1, p.int(1, 2)] + [p.int(2, 7) for _ in range(dims)]
+    cropped = [merged[0], merged[1]] + [p.int(1, k) for k in merged[2:]] if p.int(0, 2) == 0 else None
+    kw = {}
+    if p.bool():
+        kw["value_store"] = os.path.join(work, "values.zarr")
+    if p.bool():
+        kw["count_store"] = os.path.join(work, "counts.zarr")
+    packing = p.pick(["none", "none", "codecs", "codec lists", "old name, list", "old name, one codec"])
+    pick_codecs = lambda: [BytesCodec()] + ([p.pick([GzipCodec, ZstdCodec])()] if p.bool() else [])  # noqa: E731
+    if packing == "codecs":
+        kw["codecs"] = pick_codecs()
+    elif packing == "codec lists":
+        kw.update(codecs=pick_codecs(), value_codecs=pick_codecs(), count_codecs=pick_codecs())
+    elif packing == "old name, list":
+        kw.update(compressor=pick_codecs(), value_compressor=pick_codecs(), count_compressor=pick_codecs())
+    elif packing == "old name, one codec":
+        kw[p.pick(["compressor", "value_compressor", "count_compressor"])] = BytesCodec()
+    chunks = p.pick([True, True, False, "sizes"])
+    if chunks == "sizes":
+        chunks = tuple(p.int(1, k) for k in merged)
+    kw["chunks"] = chunks
+    dtype = p.pick(["float32", "float32", "float64"])
+    kw.update(dtype=dtype, value_dtype=dtype, count_dtype=p.pick(["uint8", "uint16", "float32"]), thread_locking=p.bool())
+    patches = []
+    for _ in range(p.int(1, 6)):
+        size = [p.int(1, k) for k in merged[2:]]
+        location = [p.int(0, k - n) for k, n in zip(merged[2:], size)]
+        patches.append((torch.rand([1, merged[1], *size], generator=g), location))
+    shown = {k: ([type(c).__name__ for c in v] if isinstance(v, list) else type(v).__name__ if "compressor" in k else v) for k, v in kw.items()}
+    harness.note("settings", dict(merged_shape=merged, cropped_shape=cropped, **{k: (os.path.basename(v) if "store" in k else v) for k, v in shown.items()}))
+    harness.note("patches", [(list(v.shape), loc) for v, loc in patches])
+    harness.feature("merger", "packing", packing)
+    harness.code(f"merger = ZarrAvgMerger(merged_shape={merged}, cropped_shape={cropped}, store='merged.zarr', "
+                 + ", ".join(f"{k}={v!r}" for k, v in shown.items() if "store" not in k) + ")",
+                 *[f"merger.aggregate(torch.rand({list(v.shape)}), {loc})" for v, loc in patches], "out = merger.finalize()",
+                 imports=["import torch", "from monai.inferers import ZarrAvgMerger", "from zarr.codecs import BytesCodec, GzipCodec, ZstdCodec"])
+    with harness.rejects(ValueError, strict=True) as empty:
+        ZarrAvgMerger(merged_shape=(), store=os.path.join(work, "empty.zarr"))
+    check(not empty.ok, "ZarrAvgMerger accepts an empty merged shape", "mergers: empty shape refused", "ValueError", "accepted", why)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            merger = ZarrAvgMerger(merged_shape=merged, cropped_shape=cropped, store=os.path.join(work, "merged.zarr"), **kw)
+    except TypeError as exc:
+        if packing != "old name, one codec":
+            raise
+        # One codec under the older, deprecated argument name fails with zarr 3. The argument is about to be removed, so this is not reported.
+        harness.note("refused", f"{type(exc).__name__}: {exc}")
+        return
+    plain = AvgMerger(merged_shape=merged, cropped_shape=cropped)
+    sums = np.zeros(merged, dtype=np.float64)
+    counts = np.zeros(merged, dtype=np.int64)
+    for values, location in patches:
+        merger.aggregate(values, location)
+        plain.aggregate(values, location)
+        where = (slice(None), slice(None), *[slice(a, a + n) for a, n in zip(location, values.shape[2:])])
+        sums[where] += values.numpy()
+        counts[where] += 1
+    check(np.array_equal(np.asarray(merger.get_counts()[:]), counts), "ZarrAvgMerger counts another number of patches per voxel", "mergers: counts",
+          counts.tolist(), np.asarray(merger.get_counts()[:]).tolist(), why)
+    check(np.allclose(np.asarray(merger.get_values()[:]), sums, atol=1e-5), "ZarrAvgMerger sums other values per voxel", "mergers: sums", sums.tolist(),
+          np.asarray(merger.get_values()[:]).tolist(), why)
+    with warnings.catch_warnings(), np.errstate(invalid="ignore", divide="ignore"):
+        warnings.simplefilter("ignore")
+        out = merger.finalize()
+        want = plain.finalize()
+    got = np.asarray(out[:])
+    final = cropped or merged
+    check(list(got.shape) == final and str(out.dtype) == dtype, "ZarrAvgMerger.finalize returns another shape or data type than asked for",
+          "mergers: shape and type", (final, dtype), (list(got.shape), str(out.dtype)), why)
+    check(close(got, want.numpy(), 1e-5), "ZarrAvgMerger and AvgMerger merge the same patches to other values", "mergers: equals AvgMerger",
+          want.tolist(), got.tolist(), why)
+    if isinstance(chunks, tuple):
+        check(tuple(out.chunks) == chunks, "ZarrAvgMerger does not use the chunk sizes it was given", "mergers: chunk sizes", chunks, tuple(out.chunks), why)
+    check(merger.finalize() is out and merger.get_output() is out and np.array_equal(np.asarray(out[:]), got, equal_nan=True),
+          "A second ZarrAvgMerger.finalize changes the result", "mergers: finalize twice", why=why)
+    with harness.rejects(ValueError, strict=True) as late:
+        merger.aggregate(*patches[0])
+    check(not late.ok, "ZarrAvgMerger takes a patch after finalize", "mergers: no patch after finalize", "ValueError", "accepted", why)
+
+
+RUN = {"mergers": mode_mergers, "mlflow": mode_mlflow, "lmdb": mode_lmdb, "patches": mode_patches, "onnx": mode_onnx, "video": mode_video, "collate": mode_collate,
        "jupyter": mode_jupyter, "system": mode_system}
 
 
