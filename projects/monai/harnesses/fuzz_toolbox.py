@@ -24,10 +24,17 @@ The last byte of the input picks the mode:
    weights, and small stand-ins for the networks that MONAI loads from a model hub): the loss of an image
    with itself is zero, the loss is symmetric and not negative, the inputs are not changed, and the
    documented refusals hold.
+7. ``odds``: small helpers: ``dev_collate`` against the default collate function, ``run_cmd``,
+   ``progress_bar``, ``evenly_divisible_all_gather`` in one process, and ``reorient_spatial_axes`` against
+   the orientation codes of the two affines.
 """
 
+import contextlib
+import io
+import logging
 import os
 import shutil
+import sys
 import tempfile
 import warnings
 
@@ -43,7 +50,12 @@ with harness.instrumented_imports("monai"):
     import tifffile
     import torch
 
+    import nibabel as nib
+
     from monai.data import MetaTensor, WSIReader
+    from monai.data.utils import dev_collate, reorient_spatial_axes
+    from monai.utils.dist import evenly_divisible_all_gather
+    from monai.utils.misc import progress_bar, run_cmd
     from monai.losses import PerceptualLoss
     from monai.transforms import (
         Flip,
@@ -82,7 +94,7 @@ with harness.instrumented_imports("monai"):
 
 warnings.filterwarnings("ignore")
 torch.set_num_threads(1)
-MODES = ["mpp", "docs", "distance", "geometry", "versions", "perceptual"]
+MODES = ["mpp", "docs", "distance", "geometry", "versions", "perceptual", "odds"]
 TMP = tempfile.mkdtemp(prefix="biofuzz-toolbox-")
 
 
@@ -586,7 +598,128 @@ def mode_perceptual(p):
           "unchanged tensors", "changed tensors", "A loss that changes its inputs corrupts every other loss and metric that reads the same batch.")
 
 
-RUN = {"mpp": mode_mpp, "docs": mode_docs, "distance": mode_distance, "geometry": mode_geometry, "versions": mode_versions, "perceptual": mode_perceptual}
+logging.getLogger("dev_collate").setLevel(logging.CRITICAL + 1)  # the function reports each step at the critical level
+
+
+def mode_odds(p):
+    part = p.pick(["collate", "collate", "command", "progress", "gather", "reorient", "reorient"])
+    harness.feature("odds", part)
+    rng = np.random.default_rng(p.int(0, 255))
+    if part == "collate":
+        count = p.int(1, 4)
+        kind = p.pick(["tensors", "arrays", "numbers", "texts", "dicts", "lists", "ragged tensors", "ragged lists", "objects"])
+        harness.note("collate", dict(kind=kind, count=count))
+        shape = (p.int(1, 3), p.int(1, 3))
+        if kind == "tensors":
+            batch = [torch.as_tensor(rng.random(shape)) for _ in range(count)]
+        elif kind == "arrays":
+            batch = [rng.random(shape) for _ in range(count)]
+        elif kind == "numbers":
+            batch = [float(i) for i in range(count)]
+        elif kind == "texts":
+            batch = [f"item {i}" for i in range(count)]
+        elif kind == "dicts":
+            batch = [{"image": torch.as_tensor(rng.random(shape)), "label": i, "name": f"n{i}"} for i in range(count)]
+        elif kind == "lists":
+            batch = [[torch.as_tensor(rng.random(shape)), torch.zeros(2)] for _ in range(count)]
+        elif kind == "ragged tensors":
+            batch = [torch.zeros(2, 2), torch.zeros(3, 2)]
+        elif kind == "ragged lists":
+            batch = [[torch.zeros(2)], [torch.zeros(2), torch.zeros(2)]]
+        else:
+            batch = [object(), object()]
+        with harness.rejects(strict=True) as r:
+            got = dev_collate(batch)
+        if not r.ok:
+            return
+        why = "dev_collate explains why a batch cannot be built. It must build the same batch as the default function when the batch is fine."
+        if kind in ("ragged tensors", "objects"):
+            check(got is None, "dev_collate returns a batch for items that cannot be stacked", "odds: dev_collate on a bad batch", None, type(got).__name__, why)
+        elif kind in ("tensors", "arrays"):
+            want = torch.stack([torch.as_tensor(b) for b in batch])
+            check(isinstance(got, torch.Tensor) and torch.equal(got, want), "dev_collate stacks tensors into another batch than torch.stack", "odds: dev_collate stacks", list(want.shape),
+                  list(got.shape) if isinstance(got, torch.Tensor) else type(got).__name__, why)
+        elif kind in ("numbers", "texts"):
+            check(got == batch, "dev_collate changes a batch of numbers or texts", "odds: dev_collate keeps plain values", batch, got, why)
+        elif kind == "dicts":
+            check(sorted(got) == ["image", "label", "name"] and torch.equal(got["image"], torch.stack([b["image"] for b in batch])) and got["name"] == [b["name"] for b in batch],
+                  "dev_collate builds another batch per key than the items hold", "odds: dev_collate per key", ["image", "label", "name"], sorted(got), why)
+        elif kind == "lists":
+            check(len(got) == 2 and torch.equal(got[0], torch.stack([b[0] for b in batch])), "dev_collate builds another batch per position than the items hold", "odds: dev_collate per position",
+                  2, len(got), why)
+        return
+    if part == "command":
+        code = p.pick([0, 0, 3])
+        text = "".join(p.pick("abc xyz") for _ in range(p.int(1, 8)))
+        command = [sys.executable, "-c", f"import sys; print({text!r}); sys.stderr.write('problem'); sys.exit({code})"]
+        check_flag = p.bool()
+        harness.note("run_cmd", dict(exit_code=code, check=check_flag, text=text))
+        with harness.rejects(RuntimeError) as r:
+            done = run_cmd(command, check=check_flag, capture_output=True, run_cmd_verbose=p.bool())
+        fails = bool(code and check_flag)
+        check(r.ok != fails, "run_cmd raises for a command that worked, or hides one that failed with check=True", "odds: run_cmd failure", not fails, r.ok)
+        if r.ok:
+            check(done.returncode == code and done.stdout.decode().strip() == text.strip(), "run_cmd returns another exit code or output than the command gave", "odds: run_cmd output",
+                  (code, text.strip()), (done.returncode, done.stdout.decode().strip()))
+        else:
+            check("problem" in str(r.error) and text.strip() in str(r.error), "The error of run_cmd lacks the output of the failed command", "odds: run_cmd error text", "problem", str(r.error)[:120])
+        return
+    if part == "progress":
+        count, length = p.int(1, 20), p.int(1, 40)
+        index = p.int(0, count)
+        described = p.pick([None, "load"])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            progress_bar(index, count, desc=described, bar_len=length, newline=p.bool())
+        text = out.getvalue()
+        filled = length * index // count
+        want = f"{index}/{count} " + (f"{described} " if described else "") + "[" + "=" * filled + " " * (length - filled) + "]"
+        check(text.startswith(want), "progress_bar prints another bar than the share of finished steps", "odds: progress bar", want, text[:80])
+        return
+    if part == "gather":
+        kind = p.pick(["vector", "matrix", "number", "list"])
+        value = {"vector": torch.arange(p.int(1, 5)), "matrix": torch.ones(p.int(1, 3), 2), "number": torch.tensor(1.5), "list": [1, 2]}[kind]
+        with harness.rejects(ValueError) as r:
+            got = evenly_divisible_all_gather(value, concat=p.bool())
+        check(r.ok == (kind != "list"), "evenly_divisible_all_gather accepts data that is not a tensor, or refuses a tensor", "odds: gather input", kind != "list", r.ok)
+        if r.ok:
+            check(isinstance(got, torch.Tensor) and torch.equal(got, value), "evenly_divisible_all_gather changes the data in a run with one process", "odds: gather in one process",
+                  value.tolist(), got.tolist() if isinstance(got, torch.Tensor) else type(got).__name__)
+        return
+    dims = p.pick([3, 3, 2])
+    shape = [p.int(1, 6) for _ in range(dims)]
+
+    def affine():
+        order = list(rng.permutation(dims))
+        matrix = np.zeros((dims + 1, dims + 1))
+        for row, column in enumerate(order):
+            matrix[row, column] = float(p.pick([1.0, -1.0, 2.0, -0.5]))
+        matrix[:dims, dims] = rng.integers(-5, 5, dims)
+        matrix[dims, dims] = 1.0
+        return matrix
+
+    start, target = affine(), affine()
+    as_tensor = p.bool()
+    harness.note("reorient", dict(shape=shape, start=start.tolist(), target=target.tolist(), tensor=as_tensor))
+    with harness.rejects(strict=True) as r:
+        transform, new_affine = reorient_spatial_axes(shape, torch.as_tensor(start) if as_tensor else start, target)
+    if not r.ok:
+        return
+    why = "Reorientation must end in the orientation of the target. A wrong axis or flip mirrors the anatomy."
+    check(isinstance(new_affine, torch.Tensor) == as_tensor, "reorient_spatial_axes returns another container type than the input affine", "odds: reorient container", as_tensor,
+          type(new_affine).__name__, why)
+    got_codes = nib.orientations.aff2axcodes(np.asarray(new_affine))
+    want_codes = nib.orientations.aff2axcodes(target)
+    check(got_codes == want_codes, "The affine after reorientation does not have the orientation of the target", "odds: reorient ends in the target orientation", want_codes, got_codes, why)
+    data = rng.random(shape)
+    moved = nib.orientations.apply_orientation(data, transform)
+    corner = np.array([0] * dims + [1.0])
+    index = np.argwhere(moved == data[(0,) * dims])[0]
+    check(np.allclose(np.asarray(new_affine) @ np.array([*index, 1.0]), start @ corner), "A voxel has another world position after reorientation", "odds: reorient keeps world positions",
+          (start @ corner).tolist(), (np.asarray(new_affine) @ np.array([*index, 1.0])).tolist(), why)
+
+
+RUN = {"mpp": mode_mpp, "docs": mode_docs, "distance": mode_distance, "geometry": mode_geometry, "versions": mode_versions, "perceptual": mode_perceptual, "odds": mode_odds}
 
 
 def test_one_input(data: bytes) -> None:
