@@ -45,6 +45,8 @@ from biofuzz import harness
 harness.no_jit_when_fuzzing("scanpy")
 with harness.instrumented_imports("scanpy"):
     import scanpy as sc
+    import scanpy.preprocessing._harmony._kernels  # noqa: F401 - loaded on first use otherwise, which is too late for coverage
+    import scanpy.preprocessing._harmony.core  # noqa: F401
     import scanpy.external as sce
     import scanpy.external.pp._magic as magic_wrapper
     import scanpy.external.tl._phenograph as phenograph_wrapper

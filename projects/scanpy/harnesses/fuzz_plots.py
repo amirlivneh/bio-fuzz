@@ -32,6 +32,7 @@ from biofuzz import harness
 harness.no_jit_when_fuzzing("scanpy")
 with harness.instrumented_imports("scanpy"):
     import scanpy as sc
+    import scanpy.plotting._v2  # noqa: F401 - loaded on first use otherwise, which is too late for coverage
 
 import scgen  # noqa: E402
 
