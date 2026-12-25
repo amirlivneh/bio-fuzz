@@ -528,7 +528,83 @@ def mode_compose(p):
               "Predictions are mapped back to the original image with the inverse.")
 
 
-RUN = {"mil": mode_mil, "localnet": mode_localnet, "navit": mode_navit, "tta": mode_tta, "oldkl": mode_oldkl, "png": mode_png, "compose": mode_compose}
+def mode_transchex(p):
+    """Transchex (chest X-ray image plus report text) with a small BERT and weights from a local file."""
+    import os
+
+    os.environ["HF_HUB_OFFLINE"] = "1"  # the weights come from a local folder: no request leaves the machine
+    try:
+        import transformers  # noqa: F401
+    except ImportError:
+        return
+    from monai.networks.nets import Transchex
+
+    patch = p.pick([2, 4])
+    grid = (p.int(1, 3), p.int(1, 3))
+    channels, classes = p.int(1, 3), p.int(1, 4)
+    hidden = p.pick([8, 16])
+    vocab, positions = p.pick([12, 30]), 16
+    layers = (p.int(0, 2), p.int(0, 2), p.int(0, 2))
+    kw = dict(in_channels=channels, img_size=(grid[0] * patch, grid[1] * patch), patch_size=(patch, patch), num_classes=classes, num_language_layers=layers[0],
+              num_vision_layers=layers[1], num_mixed_layers=layers[2], hidden_size=hidden, intermediate_size=2 * hidden, num_attention_heads=2, vocab_size=vocab,
+              max_position_embeddings=positions, num_hidden_layers=1)
+    seed = p.int(0, 99)
+    names = p.pick(["bert prefix and old names", "bert prefix", "plain"])
+    harness.note("transchex", dict(seed=seed, weight_names=names, **kw))
+    folder = tempfile.mkdtemp(dir=TMP)
+    torch.save({"placeholder": torch.zeros(1)}, os.path.join(folder, "pytorch_model.bin"))
+    harness.code(f"net = Transchex(path_or_repo_id='weights', **{kw!r}).eval()  # 'weights' holds pytorch_model.bin with embedding weights named in the layout: {names}",
+                 imports=["from monai.networks.nets import Transchex"])
+    refusal = p.pick([None, None, None, "drop_out", "img_size"])
+    if refusal:
+        bad = dict(kw, drop_out=p.pick([1.5, -0.1])) if refusal == "drop_out" else dict(kw, img_size=(grid[0] * patch + 1, grid[1] * patch))
+        with harness.rejects(ValueError, strict=True) as r:
+            Transchex(path_or_repo_id=folder, **bad)
+        check(not r.ok, f"Transchex accepts a wrong {refusal}", "transchex: wrong settings are refused", "ValueError", refusal)
+        return
+    torch.manual_seed(seed)
+    with harness.rejects(strict=True) as r:
+        template = Transchex(path_or_repo_id=folder, **kw)
+    if not r.ok:
+        return
+    generator = torch.Generator().manual_seed(seed)
+    stored = {}
+    for key, value in template.multimodal.state_dict().items():
+        if not key.startswith("embeddings.") or not value.dtype.is_floating_point:
+            continue
+        name = key if names == "plain" else "bert." + key
+        if names == "bert prefix and old names":  # checkpoints of the first BERT release call the LayerNorm weights gamma and beta
+            name = name.replace("LayerNorm.weight", "LayerNorm.gamma").replace("LayerNorm.bias", "LayerNorm.beta")
+        stored[name] = (key, torch.rand(value.shape, generator=generator))
+    torch.save({name: value for name, (_, value) in stored.items()}, os.path.join(folder, "pytorch_model.bin"))
+    with harness.rejects(strict=True) as r:
+        net = Transchex(path_or_repo_id=folder, **kw).eval()
+    if not r.ok:
+        return
+    why = "Transchex starts from published BERT weights. A weight that does not land in its layer leaves that layer random, and the model trains worse without an error."
+    loaded = net.multimodal.state_dict()
+    wrong = [name for name, (key, value) in stored.items() if not torch.equal(loaded[key], value)]
+    check(not wrong, "Transchex does not load a weight of the checkpoint file into the layer of that name", f"transchex: weights land in their layers ({names})", [], wrong, why)
+    batch, words = p.int(1, 3), p.int(1, positions)
+    ids = torch.randint(0, vocab, (batch, words), generator=generator)
+    types = torch.randint(0, 2, (batch, words), generator=generator)
+    image = torch.rand(batch, channels, *kw["img_size"], generator=generator)
+    with harness.rejects(strict=True) as r, torch.no_grad():
+        out = net(ids, types, image)
+        again = net(ids, types, image)
+        alone = net(ids[:1], types[:1], image[:1])
+    if not r.ok:
+        return
+    check(tuple(out.shape) == (batch, classes) and bool(torch.isfinite(out).all()), "Transchex returns another shape than one score per class, or a value that is not finite",
+          "transchex: output shape", (batch, classes), tuple(out.shape))
+    check(torch.equal(out, again), "Transchex in evaluation mode gives two results for one input", "transchex: repeats in evaluation mode", out.tolist(), again.tolist())
+    check(torch.allclose(alone, out[:1], atol=1e-4), "The Transchex result for one case changes with the other cases of the batch", "transchex: independent of the batch",
+          out[:1].tolist(), alone.tolist())
+    shutil.rmtree(folder, ignore_errors=True)
+
+
+MODES.append("transchex")
+RUN = {"mil": mode_mil, "localnet": mode_localnet, "navit": mode_navit, "tta": mode_tta, "oldkl": mode_oldkl, "png": mode_png, "compose": mode_compose, "transchex": mode_transchex}
 
 
 def test_one_input(data: bytes) -> None:

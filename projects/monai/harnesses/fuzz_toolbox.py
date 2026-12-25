@@ -43,6 +43,7 @@ import numpy as np
 
 with harness.instrumented_imports("monai"):
     import matplotlib
+    import monai.utils.nvtx  # noqa: F401  (instrumented here; used in profiling_ranges)
 
     matplotlib.use("Agg")
     from PIL import Image

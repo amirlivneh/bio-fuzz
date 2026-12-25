@@ -14,6 +14,8 @@ install:
   - pip install --no-build-isolation "monai @ git+https://github.com/Project-MONAI/MONAI@{commit}" nibabel scipy scikit-learn scikit-image einops torchvision
   # pytorch-ignite: the engines target (trainers, evaluators, handlers).
   - pip install pytorch-ignite
+  # transformers: the parts target (Transchex builds on BERT layers; its weights come from a local file).
+  - pip install transformers
   # Image file libraries: the readers target (DICOM, NRRD, MetaImage, TIFF, whole slides).
   # openslide-bin ships the OpenSlide library, so the OpenSlide backend of WSIReader runs too.
   - pip install itk pydicom pynrrd tifffile pillow openslide-python openslide-bin

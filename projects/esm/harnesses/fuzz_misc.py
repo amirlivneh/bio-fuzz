@@ -54,6 +54,7 @@ with harness.instrumented_imports("esm"):
         unbinpack,
     )
     from esm.models.esmfold2.hf_adapter import EsmFold2HFAdapter, translate_features
+    from esm.models.esmfold2 import fp8  # noqa: F401  (instrumented here; used in eight_bit)
     from esm.utils.types import FunctionAnnotation
 
 import esmgen  # noqa: E402
