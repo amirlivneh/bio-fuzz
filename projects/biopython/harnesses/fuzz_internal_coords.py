@@ -18,6 +18,9 @@ fuzzed sequence, edits them, and checks the conversions against each other. Mode
    formulas; ``rotaxis`` and ``m2rotaxis`` are inverses; ``rotmat`` turns one vector onto another;
    ``refmat`` mirrors; ``coord_space`` moves three atoms to the documented frame and back; the
    homogeneous rotation and translation matrices; spherical coordinates.
+3. ``settings``: a peptide read from a PDB file under class-level settings and less used calls: an
+   atom filter (``accept_atoms``), ``gly_Cbeta``, ``make_extended``, serial assembly, a rebuild of a
+   residue window, a longer ``MaxPeptideBond`` over a gap, and the order of ``AtomKey`` objects.
 """
 
 import contextlib
@@ -398,19 +401,201 @@ def mode_vectors(p):
             vectors.multi_coord_space(np.array([np.array([[*pts[0], 1.0], [*pts[1], 1.0], [*pts[2], 1.0]])]), 1, True)
 
 
+def _parsed_peptide(seq):
+    """A peptide with default geometry, written as a PDB file and read again: atoms first, internal coordinates not yet computed."""
+    built = read_PIC_seq(SeqRecord(Seq(seq), id="1abc", description="peptide"))
+    built.internal_to_atom_coordinates()
+    text = io.StringIO()
+    writer = PDBIO()
+    writer.set_structure(built)
+    writer.save(text)
+    return PDBParser(QUIET=True).get_structure("pep", io.StringIO(text.getvalue()))
+
+
+def _backbone_angles(chain):
+    out = {}
+    for res in chain:
+        for key in ("phi", "psi", "omega"):
+            value = res.internal_coord.get_angle(key) if res.internal_coord else None
+            if value is not None:
+                out[res.id[1], key] = float(value)
+    return out
+
+
+def _atom_map(chain):
+    return {(atom.get_parent().id[1], atom.get_id()): np.array(atom.coord, dtype=float) for atom in chain.get_atoms()}
+
+
+def mode_settings(p):
+    """Class-level settings and less used calls: the atom filter, glycine C-beta, the extended chain, serial assembly, a residue window, a longer peptide bond limit, atom key order."""
+    from Bio.PDB.internal_coords import AtomKey, IC_Chain
+
+    seq = "".join(p.pick(AMINO + "GG") for _ in range(p.int(3, 7)))
+    what = p.pick(["atom filter", "glycine C-beta", "extended", "serial", "window", "chain break", "atom keys"])
+    harness.note("sequence", seq)
+    harness.feature("setting", what)
+    start = ["built = read_PIC_seq(SeqRecord(Seq(%r), id='1abc', description='peptide'))" % seq, "built.internal_to_atom_coordinates()",
+             "text = io.StringIO(); writer = PDBIO(); writer.set_structure(built); writer.save(text)",
+             "chain = PDBParser(QUIET=True).get_structure('pep', io.StringIO(text.getvalue()))[0]['A']"]
+    with harness.rejects(strict=True) as r:
+        structure = _parsed_peptide(seq)
+        chain = structure[0]["A"]
+        chain.atom_to_internal_coordinates()
+        base_angles = _backbone_angles(chain)
+        base_atoms = _atom_map(chain)
+    if not r.ok:
+        return
+    n = len(seq)
+    if what == "atom filter":
+        kind = p.pick(["accept_backbone", "accept_mainchain"])
+        accepted = set(getattr(IC_Residue, kind))
+        harness.code(*start, f"IC_Residue.accept_atoms = IC_Residue.{kind}", "chain.atom_to_internal_coordinates()", "print(structure_rebuild_test(chain))", imports=IMPORTS)
+        old = IC_Residue.accept_atoms
+        IC_Residue.accept_atoms = getattr(IC_Residue, kind)
+        try:
+            with harness.rejects(strict=True) as r:
+                other = _parsed_peptide(seq)[0]["A"]
+                other.atom_to_internal_coordinates()
+                angles = _backbone_angles(other)
+                used = {ak.akl[3] for res in other for ak in (res.internal_coord.ak_set or ())}
+                report = structure_rebuild_test(other)
+        finally:
+            IC_Residue.accept_atoms = old
+        if not r.ok:
+            return
+        check(used <= accepted, "With an atom filter, internal coordinates still use atoms outside the filter", "settings: atom filter is applied", sorted(accepted), sorted(used - accepted))
+        check(set(angles) == set(base_angles) and all(angle_gap(angles[k], base_angles[k]) < 1e-6 for k in angles), "The atom filter changes phi, psi or omega of the backbone",
+              "settings: atom filter keeps the backbone angles", base_angles, angles)
+        kept = sum(1 for (_, name) in base_atoms if name in accepted)
+        check(report["aCoordMatchCount"] == kept, "A rebuild under an atom filter does not return every accepted atom at its place", "settings: atom filter rebuild", kept,
+              {k: v for k, v in report.items() if k != "report"})
+    elif what == "glycine C-beta":
+        harness.code(*start, "IC_Residue.gly_Cbeta = True", "chain.atom_to_internal_coordinates()", imports=IMPORTS)
+        IC_Residue.gly_Cbeta = True
+        try:
+            with harness.rejects(strict=True) as r:
+                other = _parsed_peptide(seq)[0]["A"]
+                other.atom_to_internal_coordinates()
+                angles = _backbone_angles(other)
+                with_cb = {res.id[1]: [d for d in res.internal_coord.dihedra.values() if any(ak.akl[3] == "CB" for ak in d.atomkeys)] for res in other if res.get_resname() == "GLY"}
+                values = [float(d.angle) for ds in with_cb.values() for d in ds]
+        finally:
+            IC_Residue.gly_Cbeta = False
+        if not r.ok:
+            return
+        check(all(len(ds) >= 1 for ds in with_cb.values()), "With gly_Cbeta on, a glycine gets no internal coordinates for a C-beta atom", "settings: glycine C-beta is added",
+              "a dihedral angle with CB for each glycine", {k: len(v) for k, v in with_cb.items()})
+        check(all(np.isfinite(v) and -180.0 <= v <= 180.0 for v in values), "The C-beta dihedral angle of a glycine is not an angle", "settings: glycine C-beta angle", "-180 to 180", values)
+        check(set(angles) == set(base_angles) and all(angle_gap(angles[k], base_angles[k]) < 1e-6 for k in angles), "gly_Cbeta changes phi, psi or omega of the backbone",
+              "settings: glycine C-beta keeps the backbone angles", base_angles, angles)
+    elif what == "extended":
+        harness.code(*start, "chain.atom_to_internal_coordinates()", "chain.internal_coord.make_extended()", "chain.internal_to_atom_coordinates()", "chain.atom_to_internal_coordinates()",
+                     imports=IMPORTS)
+        with harness.rejects(strict=True) as r:
+            lengths = {res.id[1]: [res.internal_coord.get_length(k) for k in LENGTHS] for res in chain}
+            chain.internal_coord.make_extended()
+            chain.internal_to_atom_coordinates()
+            chain.atom_to_internal_coordinates()
+            angles = _backbone_angles(chain)
+            after = {res.id[1]: [res.internal_coord.get_length(k) for k in LENGTHS] for res in chain}
+        if not r.ok:
+            return
+        wrong = {k: v for k, v in angles.items() if k[1] in ("phi", "psi") and angle_gap(v, 123.0 if k[1] == "psi" else -104.0) > 1e-2}
+        check(not wrong and set(angles) == set(base_angles), "make_extended does not set every phi to -104 and every psi to 123 degrees", "settings: extended chain", "phi -104, psi 123", wrong)
+        check(all(abs(a - b) < 1e-3 for k in lengths for a, b in zip(lengths[k], after[k]) if a is not None and b is not None), "make_extended changes bond lengths",
+              "settings: extended chain keeps bond lengths", lengths, after)
+    elif what == "serial":
+        ri, key, value = p.int(1, n), p.pick(["psi", "phi", "omega", "chi1"]), float(p.int(-179, 180))
+        harness.code(*start, "chain.atom_to_internal_coordinates()", f"chain[{ri}].internal_coord.set_angle({key!r}, {value})", "IC_Chain.ParallelAssembleResidues = False",
+                     "chain.internal_to_atom_coordinates()", imports=IMPORTS + ["from Bio.PDB.internal_coords import IC_Chain"])
+        with harness.rejects(strict=True) as r:
+            if chain[ri].internal_coord.get_angle(key) is None:
+                return
+            chain[ri].internal_coord.set_angle(key, value)
+            twin = copy.deepcopy(chain)
+            chain.internal_to_atom_coordinates()
+            IC_Chain.ParallelAssembleResidues = False
+            try:
+                twin.internal_to_atom_coordinates()
+            finally:
+                IC_Chain.ParallelAssembleResidues = True
+            a, b = _atom_map(chain), _atom_map(twin)
+        if not r.ok:
+            return
+        names = sorted(a)
+        gap = shape_distance(np.array([a[k] for k in names]), np.array([b[k] for k in names])) if sorted(b) == names else float("inf")
+        check(gap < 1e-2, "Serial assembly of the residues builds another shape than the default assembly", "settings: serial assembly", "RMSD under 0.01", gap)
+    elif what == "window":
+        first = p.int(1, n)
+        last = p.int(first, n)
+        harness.code(*start, "chain.atom_to_internal_coordinates()", f"chain.internal_to_atom_coordinates(start={first}, fin={last})", imports=IMPORTS)
+        with harness.rejects(strict=True) as r:
+            chain.internal_to_atom_coordinates(start=first, fin=last)
+            got = _atom_map(chain)
+        if not r.ok:
+            return
+        inside = sorted(k for k in base_atoms if first <= k[0] <= last)
+        check(sorted(got) == inside, "A rebuild of a residue window does not leave exactly the atoms of the window (the other residues are cleared, as the code documents)",
+              "settings: window atoms", [list(k) for k in inside][:40], [list(k) for k in sorted(got)][:40])
+        if sorted(got) == inside and len(inside) >= 3:
+            gap = shape_distance(np.array([got[k] for k in inside]), np.array([base_atoms[k] for k in inside]))
+            check(gap < 1e-2, "A rebuild of a residue window changes the shape of the window", "settings: window shape", "RMSD under 0.01", gap)
+    elif what == "chain break":
+        cut = p.int(2, n)
+        limit = p.pick([1.4, 100.0])
+        harness.code(*start, f"for res in list(chain)[{cut - 1}:]:", "    for atom in res: atom.coord = atom.coord + np.array([9.0, 0.0, 0.0], dtype='float32')",
+                     f"IC_Chain.MaxPeptideBond = {limit}", "chain.atom_to_internal_coordinates()", imports=IMPORTS + ["from Bio.PDB.internal_coords import IC_Chain"])
+        old = IC_Chain.MaxPeptideBond
+        IC_Chain.MaxPeptideBond = limit
+        try:
+            with harness.rejects(strict=True) as r:
+                other = _parsed_peptide(seq)[0]["A"]
+                for res in list(other)[cut - 1:]:
+                    for atom in res:
+                        atom.coord = atom.coord + np.array([9.0, 0.0, 0.0], dtype=np.float32)
+                other.atom_to_internal_coordinates()
+                links = {res.id[1]: len(res.internal_coord.rprev) for res in other}
+                report = structure_rebuild_test(other)
+        finally:
+            IC_Chain.MaxPeptideBond = old
+        if not r.ok:
+            return
+        want = {i: 0 if i == 1 or (i == cut and limit < 9.0) else 1 for i in range(1, n + 1)}
+        check(links == want, "The peptide bond limit does not decide where a chain is split", "settings: peptide bond limit", want, links)
+        check(report["pass"], "A chain with a gap does not survive the rebuild from internal coordinates", "settings: gap rebuild", "pass", {k: v for k, v in report.items() if k != "report"})
+    else:
+        keys = sorted(chain.internal_coord.atomArrayIndex)
+        harness.code(*start, "chain.atom_to_internal_coordinates()", "keys = sorted(chain.internal_coord.atomArrayIndex)", imports=IMPORTS)
+        order = {"N": 0, "CA": 1, "C": 2, "O": 3}
+        positions = [int(k.akl[0]) for k in keys]
+        check(positions == sorted(positions), "Sorted atom keys are not in residue order", "settings: atom keys by residue", sorted(positions), positions, priority=harness.MID)
+        for pos in set(positions):
+            names = [k.akl[3] for k in keys if int(k.akl[0]) == pos]
+            main = [nm for nm in names if nm in order]
+            check(main == sorted(main, key=order.get) and names[: len(main)] == main, "Sorted atom keys of a residue do not start with N, CA, C, O", "settings: atom keys backbone first",
+                  sorted(main, key=order.get), names, priority=harness.MID)
+        for _ in range(8):
+            a, b = keys[p.int(0, len(keys) - 1)], keys[p.int(0, len(keys) - 1)]
+            twin = AtomKey(str(a))
+            check((a < b) + (a > b) + (a == b) == 1 and (a <= b) == (not a > b) and (a >= b) == (not a < b) and (a != b) == (not a == b),
+                  "Two atom keys do not compare in exactly one way", "settings: atom key comparisons", "one of <, ==, >", [str(a), str(b), a < b, a == b, a > b], priority=harness.MID)
+            check(twin == a and hash(twin) == hash(a) and str(twin) == str(a), "An atom key built from its text is another key", "settings: atom key from text", str(a), str(twin),
+                  priority=harness.MID)
+
+
 def test_one_input(data: bytes) -> None:
     p = harness.Params(data)
-    mode = p.pick(["peptide", "peptide", "vectors"])
+    mode = p.pick(["peptide", "peptide", "vectors", "settings"])
     harness.feature("mode", mode)
     with contextlib.redirect_stdout(io.StringIO()):  # the PIC reader and the reports print as they go
-        (mode_vectors if mode == "vectors" else mode_peptide)(p)
+        {"vectors": mode_vectors, "peptide": mode_peptide, "settings": mode_settings}[mode](p)
 
 
 def seeds():
     short = [bytes([j * 31 % 256] * (8 + 6 * j)) + bytes([j % 9]) for j in range(18)]
     # Long inputs with mixed bytes: every option of a mode gets a seed, not only its default.
     mixed = [bytes((j * 53 + k * (2 * j + 7) + (k * k) % 11) % 256 for k in range(60 + 30 * j)) + bytes([j % 9]) for j in range(9)]
-    return [fill + bytes([i]) for i in range(3) for fill in short + mixed]
+    return [fill + bytes([i]) for i in range(4) for fill in short + mixed]
 
 
 if __name__ == "__main__":
