@@ -23,9 +23,15 @@ Every download reads a ``file://`` address inside the work folder. No request le
 9. ``nnunet_runner``: ``nnUNetV2Runner`` with stand-ins for the nnunetv2 package (nothing is trained):
    the folders and settings it prepares, the training command for each form of ``gpu_id``, and the
    commands that ``train_parallel_cmd`` spreads over the devices.
+10. ``nnunet_bundle``: the bundle helpers with stand-ins for nnunetv2: ``convert_nnunet_to_monai_bundle``
+    and ``convert_monai_bundle_to_nnunet`` move exactly the trained weights (last epoch, best key
+    metric) and files, ``get_network_from_nnunet_plans``, ``get_nnunet_trainer`` and the predictor
+    wrapper pass on the settings of the plans, the fold and the voxel spacing of the image.
 """
 
+import contextlib
 import hashlib
+import io
 import json
 import logging
 import os
@@ -817,9 +823,317 @@ def mode_nnunet_runner(p, seed, work):
         os.environ.update(kept_env)
 
 
+def _stand_in_modules(stand_ins):
+    """Put stand-in modules into ``sys.modules`` (parents included) and return what was there before."""
+    names = set()
+    for name in stand_ins:
+        parts = name.split(".")
+        names.update(".".join(parts[:k]) for k in range(1, len(parts) + 1))
+    kept = {name: sys.modules.get(name) for name in names}
+    for name in sorted(names):
+        module = types.ModuleType(name)
+        module.__file__, module.__path__, module.__version__ = "stand-in", ["stand-in"], "2.5"
+        module.__dict__.update(stand_ins.get(name, {}))
+        sys.modules[name] = module
+    return kept
+
+
+def _same_weights(a, b):
+    return list(a) == list(b) and all(torch.equal(a[k], b[k]) for k in a)
+
+
+def mode_nnunet_bundle(p, seed, work):
+    """Checkpoints move between the nnU-Net layout and the MONAI bundle layout. Stand-ins replace nnunetv2."""
+    why = ("These functions carry trained nnU-Net weights into a MONAI bundle and back. A wrong epoch, fold or weight tensor gives a model that "
+           "predicts with other weights than the ones that were trained.")
+    from monai.apps.nnunet import nnunet_bundle as nb
+
+    gen = torch.Generator().manual_seed(seed)
+    calls = {}
+
+    class Plans:
+        def __init__(self, plans):
+            self.plans = plans
+
+        def get_configuration(self, name):
+            return types.SimpleNamespace(name=name, **self.plans["configurations"][name])
+
+        def get_label_manager(self, dataset_json):
+            return types.SimpleNamespace(num_segmentation_heads=len(dataset_json["labels"]))
+
+    class Trainer:
+        @staticmethod
+        def build_network_architecture(class_name, init_kwargs, req_import, n_in, n_out, enable_deep_supervision=True):
+            calls["build"] = (class_name, dict(init_kwargs), list(req_import), n_in, n_out, enable_deep_supervision)
+            return torch.nn.Conv3d(n_in, n_out, 1)
+
+    class PlansTrainer:
+        @staticmethod
+        def build_network_architecture(plans_manager, configuration_manager, n_in, n_out, enable_deep_supervision=True):
+            calls["build"] = (configuration_manager.network_arch_class_name, dict(configuration_manager.network_arch_init_kwargs),
+                              list(configuration_manager.network_arch_init_kwargs_req_import), n_in, n_out, enable_deep_supervision)
+            return torch.nn.Conv3d(n_in, n_out, 1)
+
+    class Predictor:
+        def __init__(self, **kw):
+            calls["predictor"] = kw
+
+        def predict_from_list_of_npy_arrays(self, images, segs, properties, **kw):
+            calls["predict"] = (np.array(images), segs, properties, kw)
+            return [np.full(images.shape[1:], 2, dtype=np.int64)]
+
+    def from_plans(class_name, init_kwargs, req_import, n_in, n_out, allow_init=False, deep_supervision=False):
+        calls["plans_net"] = (class_name, dict(init_kwargs), list(req_import), n_in, n_out, allow_init, deep_supervision)
+        return torch.nn.Conv3d(n_in, n_out, 1)
+
+    def trainer_from_args(dataset, configuration, fold, trainer_name, plans, device=None):
+        calls["trainer"] = (dataset, configuration, fold, trainer_name, plans, device)
+        network = types.SimpleNamespace(_orig_mod=torch.nn.Conv3d(2, 3, 1))
+        return types.SimpleNamespace(network=network, disable_checkpointing=False, on_train_start=lambda: calls.__setitem__("started", True))
+
+    def load_json(path):
+        with open(path) as f:
+            return json.load(f)
+
+    trainers = {"nnUNetTrainer": Trainer, "nnUNetTrainer_5epochs": PlansTrainer}
+    stand_ins = {
+        "batchgenerators.utilities.file_and_folder_operations": dict(join=os.path.join, load_json=load_json),
+        "odict": dict(odict=dict),
+        "nnunetv2.run.run_training": dict(get_trainer_from_args=trainer_from_args, maybe_load_checkpoint=lambda t, c, v: calls.__setitem__("resume", (c, v))),
+        "nnunetv2.utilities.plans_handling.plans_handler": dict(PlansManager=Plans),
+        "nnunetv2.utilities.find_class_by_name": dict(recursive_find_python_class=lambda folder, name, module: trainers.get(name)),
+        "nnunetv2.utilities.label_handling.label_handling": dict(determine_num_input_channels=lambda pm, cm, dj: len(dj["channel_names"])),
+        "nnunetv2.utilities.get_network_from_plans": dict(get_network_from_plans=from_plans),
+        "nnunetv2.utilities.dataset_name_id_conversion": dict(maybe_convert_to_dataset_name=lambda number: f"Dataset{int(number):03d}_Demo"),
+        "nnunetv2.inference.predict_from_raw_data": dict(nnUNetPredictor=Predictor),
+        "nnunetv2.training.logging.nnunet_logger": dict(nnUNetLogger=lambda: types.SimpleNamespace(get_checkpoint=lambda: {"mean_fg_dice": [0.5]})),
+    }
+    kept_modules = _stand_in_modules(stand_ins)
+    kept_env = dict(os.environ)
+    kept_helpers = nb.join, nb.load_json
+    nb.join, nb.load_json = os.path.join, load_json
+    try:
+        part = p.pick(["to_bundle", "to_nnunet", "plans", "trainer", "wrapper"])
+        harness.feature("nnunet bundle", part)
+        number, fold = p.int(1, 999), p.int(0, 4)
+        n_in, n_out = p.int(1, 3), p.int(2, 4)
+        trainer = p.pick(["nnUNetTrainer", "nnUNetTrainer_5epochs"])
+        plans_name = p.pick(["nnUNetPlans", "nnUNetResEncUNetMPlans"])
+        configuration = p.pick(["3d_fullres", "2d", "3d_lowres"])
+        config = {"dataset_name_or_id": p.pick([number, str(number)])}
+        named = dict(trainer=p.bool(), plans=p.bool(), configuration=p.bool())
+        if named["trainer"]:
+            config["nnunet_trainer"] = trainer
+        if named["plans"]:
+            config["nnunet_plans"] = plans_name
+        used_trainer = trainer if named["trainer"] else "nnUNetTrainer"
+        used_plans = plans_name if named["plans"] else "nnUNetPlans"
+        results, pre, bundle = (os.path.join(work, x) for x in ("results", "pre", "bundle"))
+        os.environ.update(nnUNet_results=results, nnUNet_preprocessed=pre)
+        dataset = f"Dataset{number:03d}_Demo"
+        arch = {"network_arch_class_name": "torch.nn.Conv3d", "network_arch_init_kwargs": {"norm_op": "torch.nn.InstanceNorm3d", "kernel_size": 1},
+                "network_arch_init_kwargs_req_import": ["norm_op"]}
+        plans = {"plans_name": used_plans, "configurations": {c: dict(arch) for c in ("3d_fullres", "2d", "3d_lowres")}}
+        dataset_json = {"channel_names": {str(c): f"m{c}" for c in range(n_in)}, "labels": {"background": 0, **{f"c{k}": k for k in range(1, n_out)}}}
+
+        def weights():
+            return {"weight": torch.randn(n_out, n_in, 1, 1, 1, generator=gen), "bias": torch.randn(n_out, generator=gen)}
+
+        def write_json(path, value):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                json.dump(value, f)
+
+        harness.note("settings", dict(part=part, config=config, fold=fold, channels=n_in, classes=n_out))
+        if part == "to_bundle":
+            if named["configuration"]:
+                config["nnunet_configuration"] = configuration
+            used_configuration = configuration if named["configuration"] else "3d_fullres"
+            folder = os.path.join(results, dataset, f"{used_trainer}__{used_plans}__{used_configuration}")
+            os.makedirs(os.path.join(folder, f"fold_{fold}"))
+            final, best = weights(), weights()
+            init_args = {"configuration": used_configuration, "fold": fold}
+            for name, w in (("final", final), ("best", best)):
+                torch.save({"network_weights": w, "init_args": init_args, "trainer_name": used_trainer, "inference_allowed_mirroring_axes": (0, 1, 2),
+                            "optimizer_state": {"lr": 0.01}, "current_epoch": 7}, os.path.join(folder, f"fold_{fold}", f"checkpoint_{name}.pth"))
+            write_json(os.path.join(folder, "plans.json"), plans)
+            write_json(os.path.join(folder, "dataset.json"), dataset_json)
+            os.makedirs(os.path.join(bundle, "models"))
+            own_plans = p.bool()
+            if own_plans:
+                write_json(os.path.join(bundle, "models", "plans.json"), {"kept": True})
+            harness.code(f"convert_nnunet_to_monai_bundle({config!r}, 'bundle', fold={fold})", imports=["from monai.apps.nnunet.nnunet_bundle import convert_nnunet_to_monai_bundle"])
+            nb.convert_nnunet_to_monai_bundle(config, bundle, fold)
+            shared = torch.load(os.path.join(bundle, "models", "nnunet_checkpoint.pth"), weights_only=True)
+            want = {"inference_allowed_mirroring_axes": (0, 1, 2), "init_args": init_args, "trainer_name": used_trainer}
+            check({k: (tuple(v) if isinstance(v, (list, tuple)) else v) for k, v in shared.items()} == want,
+                  "convert_nnunet_to_monai_bundle writes other shared settings than the final nnU-Net checkpoint holds", "nnunet bundle: shared checkpoint", want, shared, why)
+            for name, w in (("model.pt", final), ("best_model.pt", best)):
+                got = torch.load(os.path.join(bundle, "models", f"fold_{fold}", name), weights_only=True)
+                check(list(got) == ["network_weights"] and _same_weights(got["network_weights"], w),
+                      f"convert_nnunet_to_monai_bundle writes other weights to {name} than the nnU-Net checkpoint holds", "nnunet bundle: weights to bundle",
+                      {k: v.flatten()[:3].tolist() for k, v in w.items()}, {k: v.flatten()[:3].tolist() for k, v in got.get("network_weights", {}).items()}, why)
+            check(load_json(os.path.join(bundle, "models", "plans.json")) == ({"kept": True} if own_plans else plans),
+                  "convert_nnunet_to_monai_bundle does not keep the bundle's own plans.json, or copies another file", "nnunet bundle: plans file",
+                  "kept" if own_plans else "copied", load_json(os.path.join(bundle, "models", "plans.json")), why)
+            check(load_json(os.path.join(bundle, "models", "dataset.json")) == dataset_json, "convert_nnunet_to_monai_bundle copies another dataset.json",
+                  "nnunet bundle: dataset file", dataset_json, load_json(os.path.join(bundle, "models", "dataset.json")), why)
+        elif part == "to_nnunet":
+            models = os.path.join(bundle, "models")
+            os.makedirs(os.path.join(models, f"fold_{fold}"))
+            epochs = sorted({p.int(1, 1200) for _ in range(p.int(1, 4))})
+            metrics = sorted({p.int(0, 9999) for _ in range(p.int(1, 4))})
+            by_epoch = {e: weights() for e in epochs}
+            by_metric = {m: weights() for m in metrics}
+            for e, w in by_epoch.items():
+                torch.save({"network_weights": w, "optimizer_state": {"epoch": e}}, os.path.join(models, f"fold_{fold}", f"checkpoint_epoch={e}.pt"))
+            for m, w in by_metric.items():
+                torch.save({"network_weights": w, "optimizer_state": {"metric": m}}, os.path.join(models, f"fold_{fold}", f"checkpoint_key_metric={m / 10000:.4f}.pt"))
+            torch.save({"init_args": {"configuration": "3d_fullres"}, "trainer_name": used_trainer, "inference_allowed_mirroring_axes": (0, 1)},
+                       os.path.join(models, "nnunet_checkpoint.pth"))
+            write_json(os.path.join(models, "plans.json"), plans)
+            write_json(os.path.join(models, "dataset.json"), dataset_json)
+            write_json(os.path.join(pre, dataset, "dataset_fingerprint.json"), {"spacings": [[1, 1, 1]]})
+            harness.note("checkpoints", dict(epochs=epochs, key_metrics=[m / 10000 for m in metrics]))
+            harness.code(f"convert_monai_bundle_to_nnunet({config!r}, 'bundle', fold={fold})", imports=["from monai.apps.nnunet.nnunet_bundle import convert_monai_bundle_to_nnunet"])
+            nb.convert_monai_bundle_to_nnunet(config, bundle, fold)
+            folder = os.path.join(results, dataset, f"{used_trainer}__{used_plans}__3d_fullres")
+            final = torch.load(os.path.join(folder, f"fold_{fold}", "checkpoint_final.pth"), weights_only=True)
+            best = torch.load(os.path.join(folder, f"fold_{fold}", "checkpoint_best.pth"), weights_only=True)
+            check(_same_weights(final["network_weights"], by_epoch[epochs[-1]]) and final["optimizer_state"] == {"epoch": epochs[-1]} and final["current_epoch"] == epochs[-1],
+                  "convert_monai_bundle_to_nnunet does not write the checkpoint of the last epoch as checkpoint_final", "nnunet bundle: last epoch", epochs[-1],
+                  dict(optimizer_state=final["optimizer_state"], current_epoch=final["current_epoch"]), why)
+            check(_same_weights(best["network_weights"], by_metric[metrics[-1]]) and best["optimizer_state"] == {"metric": metrics[-1]},
+                  "convert_monai_bundle_to_nnunet does not write the checkpoint with the best key metric as checkpoint_best", "nnunet bundle: best metric",
+                  metrics[-1] / 10000, best["optimizer_state"], why)
+            check(final["trainer_name"] == used_trainer and final["logging"] == {"mean_fg_dice": [0.5]} and final["_best_ema"] == 0 and final["grad_scaler_state"] is None,
+                  "convert_monai_bundle_to_nnunet writes other training state than documented", "nnunet bundle: training state", used_trainer,
+                  {k: final.get(k) for k in ("trainer_name", "logging", "_best_ema", "grad_scaler_state")}, why)
+            have = sorted(f for f in os.listdir(folder) if os.path.isfile(os.path.join(folder, f)))
+            check(have == ["dataset.json", "dataset_fingerprint.json", "nnunet_checkpoint.pth", "plans.json"], "convert_monai_bundle_to_nnunet does not copy the four model files",
+                  "nnunet bundle: files to nnunet", ["dataset.json", "dataset_fingerprint.json", "nnunet_checkpoint.pth", "plans.json"], have, why)
+            # the way back gives the bundle the same weights again
+            back = os.path.join(work, "back")
+            os.makedirs(os.path.join(back, "models"))
+            nb.convert_nnunet_to_monai_bundle(config, back, fold)
+            got = torch.load(os.path.join(back, "models", f"fold_{fold}", "model.pt"), weights_only=True)["network_weights"]
+            check(_same_weights(got, by_epoch[epochs[-1]]), "a bundle converted to nnU-Net and back holds other weights", "nnunet bundle: round trip",
+                  {k: v.flatten()[:3].tolist() for k, v in by_epoch[epochs[-1]].items()}, {k: v.flatten()[:3].tolist() for k, v in got.items()}, why)
+        elif part == "plans":
+            plans_file, dataset_file = os.path.join(work, "plans.json"), os.path.join(work, "dataset.json")
+            write_json(plans_file, plans)
+            write_json(dataset_file, dataset_json)
+            with_weights, key = p.bool(), p.pick(["model", "network_weights"])
+            saved = weights()
+            ckpt = None
+            if with_weights:
+                ckpt = os.path.join(work, "model.pt")
+                torch.save({key: saved}, ckpt)
+            harness.code(f"get_network_from_nnunet_plans('plans.json', 'dataset.json', {configuration!r}, model_ckpt={'model.pt' if ckpt else None!r}, model_key_in_ckpt={key!r})",
+                         imports=["from monai.apps.nnunet.nnunet_bundle import get_network_from_nnunet_plans"])
+            network = nb.get_network_from_nnunet_plans(plans_file, dataset_file, configuration, model_ckpt=ckpt, model_key_in_ckpt=key)
+            want = ("torch.nn.Conv3d", arch["network_arch_init_kwargs"], ["norm_op"], n_in, n_out, True, True)
+            check(calls.get("plans_net") == want, "get_network_from_nnunet_plans builds the network with other settings than the plans and the data set give",
+                  "nnunet bundle: network from plans", want, calls.get("plans_net"), why)
+            if with_weights:
+                check(_same_weights(dict(network.state_dict()), saved), "get_network_from_nnunet_plans does not load the weights of the given checkpoint",
+                      "nnunet bundle: plans weights", "the saved weights", "other weights", why)
+        elif part == "trainer":
+            fold_form = p.pick([fold, str(fold), "all", "x"])
+            resume, validate, no_ckpt, pretrained = p.int(0, 3) == 0, p.int(0, 3) == 0, p.bool(), p.bool()
+            saved = {"weight": torch.randn(3, 2, 1, 1, 1, generator=gen), "bias": torch.randn(3, generator=gen)}
+            ckpt = None
+            if pretrained:
+                ckpt = os.path.join(work, "pre.pt")
+                torch.save({p.pick(["network_weights", "other"]): saved}, ckpt)
+            holds = bool(ckpt) and "network_weights" in torch.load(ckpt, weights_only=True)
+            harness.note("trainer settings", dict(fold=fold_form, continue_training=resume, only_run_validation=validate, disable_checkpointing=no_ckpt, pretrained=holds))
+            harness.code(f"get_nnunet_trainer({config['dataset_name_or_id']!r}, {configuration!r}, {fold_form!r}, trainer_class_name={trainer!r}, plans_identifier={plans_name!r}, "
+                         f"continue_training={resume}, only_run_validation={validate}, disable_checkpointing={no_ckpt}, device='cpu')",
+                         imports=["from monai.apps.nnunet.nnunet_bundle import get_nnunet_trainer"])
+            refused = fold_form == "x" or (resume and validate)
+            with harness.rejects(ValueError, AssertionError, strict=False), contextlib.redirect_stdout(io.StringIO()):
+                made = nb.get_nnunet_trainer(config["dataset_name_or_id"], configuration, fold_form, trainer_class_name=trainer, plans_identifier=plans_name, continue_training=resume,
+                                             only_run_validation=validate, disable_checkpointing=no_ckpt, device="cpu", pretrained_model=ckpt)
+                check(not refused, "get_nnunet_trainer accepts a fold that is no number, or both resume flags at once", "nnunet bundle: trainer refusals", "an error", "a trainer", why)
+                want = (str(config["dataset_name_or_id"]), configuration, "all" if fold_form == "all" else fold, trainer, plans_name, torch.device("cpu"))
+                check(calls.get("trainer") == want, "get_nnunet_trainer asks nnU-Net for another trainer than its arguments name", "nnunet bundle: trainer arguments", want, calls.get("trainer"), why)
+                check(calls.get("resume") == (resume, validate) and calls.get("started") and made.disable_checkpointing == no_ckpt,
+                      "get_nnunet_trainer does not pass the resume flags on, does not start the trainer, or loses disable_checkpointing", "nnunet bundle: trainer state",
+                      dict(resume=(resume, validate), started=True, disable_checkpointing=no_ckpt),
+                      dict(resume=calls.get("resume"), started=calls.get("started"), disable_checkpointing=made.disable_checkpointing), why)
+                loaded = _same_weights(dict(made.network._orig_mod.state_dict()), saved)
+                check(loaded == holds, "get_nnunet_trainer does not load exactly a pretrained file that holds network_weights", "nnunet bundle: pretrained weights", holds, loaded, why)
+                return
+            check(refused, "get_nnunet_trainer refuses valid arguments", "nnunet bundle: trainer accepts", "a trainer", "an error", why)
+        else:
+            models = os.path.join(bundle, "models")
+            os.makedirs(os.path.join(models, f"fold_{fold}"))
+            write_json(os.path.join(models, "plans.json"), plans)
+            write_json(os.path.join(models, "dataset.json"), dataset_json)
+            mirror = p.pick([None, (0,), (0, 1, 2)])
+            shared = {"init_args": {"configuration": configuration}, "trainer_name": trainer}
+            if mirror is not None:
+                shared["inference_allowed_mirroring_axes"] = mirror
+            torch.save(shared, os.path.join(models, "nnunet_checkpoint.pth"))
+            layout = p.pick(["nested", "plain", "none"])
+            saved = weights()
+            if layout != "none":
+                torch.save({"network_weights": saved} if layout == "nested" else saved, os.path.join(models, f"fold_{fold}", "model.pt"))
+            harness.note("wrapper settings", dict(configuration=configuration, trainer=trainer, mirroring=mirror, model_file=layout))
+            harness.code(f"wrapper = get_nnunet_monai_predictor('bundle/models/fold_{fold}')", imports=["from monai.apps.nnunet.nnunet_bundle import get_nnunet_monai_predictor"])
+            wrapper = nb.get_nnunet_monai_predictor(os.path.join(models, f"fold_{fold}"))
+            pr = wrapper.predictor
+            want = ("torch.nn.Conv3d", arch["network_arch_init_kwargs"], ["norm_op"], n_in, n_out, False)
+            check(calls.get("build") == want, "ModelnnUNetWrapper builds the network with other settings than the plans give, or with deep supervision", "nnunet bundle: wrapper network",
+                  want, calls.get("build"), why)
+            got_mirror = None if pr.allowed_mirroring_axes is None else tuple(pr.allowed_mirroring_axes)
+            check(got_mirror == mirror and pr.trainer_name == trainer and pr.configuration_manager.name == configuration and pr.dataset_json == dataset_json
+                  and pr.label_manager.num_segmentation_heads == n_out, "ModelnnUNetWrapper gives the predictor other settings than the bundle files hold", "nnunet bundle: wrapper settings",
+                  dict(mirroring=mirror, trainer=trainer, configuration=configuration), dict(mirroring=got_mirror, trainer=pr.trainer_name, configuration=pr.configuration_manager.name), why)
+            want_n = 0 if layout == "none" else 1
+            check(len(pr.list_of_parameters) == want_n and (want_n == 0 or _same_weights(pr.list_of_parameters[0], saved)),
+                  "ModelnnUNetWrapper does not hand the weights of model.pt to the predictor", "nnunet bundle: wrapper weights", want_n, len(pr.list_of_parameters), why)
+            check(calls["predictor"].get("use_mirroring") is False and calls["predictor"].get("tile_step_size") == 0.5, "get_nnunet_monai_predictor builds the predictor with other options",
+                  "nnunet bundle: predictor options", dict(use_mirroring=False, tile_step_size=0.5), calls["predictor"], why)
+            size = [p.int(2, 5) for _ in range(3)]
+            image = torch.randn(1, n_in, *size, generator=gen)
+            form = p.pick(["pixdim", "affine", "bare", "tensor"])
+            steps = [p.int(1, 40) / 8 * p.pick([1, -1]) for _ in range(3)]
+            if form == "tensor":
+                with harness.rejects(TypeError):
+                    wrapper(image)
+                return
+            x = MetaTensor(image)
+            if form == "pixdim":
+                x.meta = {"pixdim": torch.tensor([[1.0] + [abs(s) for s in steps] + [0.0] * 4])}
+                x.meta.pop("affine", None)
+            elif form == "affine":
+                x.meta = {"affine": torch.diag(torch.tensor(steps + [1.0], dtype=torch.float64))}
+            else:
+                x.meta = {}
+            harness.note("input", dict(spacing_from=form, steps=steps, size=size))
+            out = wrapper(x)
+            want_spacing = [1.0, 1.0, 1.0] if form == "bare" else [abs(s) for s in steps]
+            images, segs, properties, options = calls["predict"]
+            check(np.allclose(properties["spacing"], want_spacing) and len(properties["spacing"]) == 3, "ModelnnUNetWrapper gives the predictor another voxel spacing than the image holds",
+                  "nnunet bundle: spacing", want_spacing, properties["spacing"], why)
+            check(np.array_equal(images, image[0].numpy()) and segs is None and options.get("save_probabilities") is False,
+                  "ModelnnUNetWrapper gives the predictor other voxels than the first image of the batch", "nnunet bundle: predictor input", list(image[0].shape), list(images.shape), why)
+            check(isinstance(out, MetaTensor) and tuple(out.shape) == (1, 1, *size) and bool((out == 2).all()),
+                  "ModelnnUNetWrapper does not return the prediction with a batch and a channel axis", "nnunet bundle: output", [1, 1, *size], list(out.shape), why)
+    finally:
+        nb.join, nb.load_json = kept_helpers
+        for name_, old in kept_modules.items():
+            sys.modules.pop(name_, None) if old is None else sys.modules.__setitem__(name_, old)
+        os.environ.clear()
+        os.environ.update(kept_env)
+
+
 MODES.append("tcia")
 MODES.append("nnunet")
 MODES.append("nnunet_runner")
+MODES.append("nnunet_bundle")
 RUN = {name: globals()["mode_" + name] for name in MODES}
 
 
