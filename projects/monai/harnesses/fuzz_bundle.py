@@ -20,7 +20,7 @@ the parser evaluates expressions), together with the value each item must have.
    lists exactly the missing required properties.
 5. ``bundle``: ``init_bundle`` writes a loadable bundle, ``verify_net_in_out`` accepts a network exactly
    when its channels match the metadata, ``verify_metadata`` accepts metadata exactly when it fits the
-   schema, ``ckpt_export`` writes a TorchScript model that computes what the network computes, and
+   schema, ``ckpt_export`` writes a TorchScript model and ``onnx_export`` an ONNX model that compute what the network computes, and
    ``load`` returns the saved weights.
 8. ``pythonic``: a ``PythonicWorkflow`` subclass reads a property from a set value, then the cached
    value, then the metadata, then its ``get_<name>`` method, which runs once until the next
@@ -32,10 +32,12 @@ the parser evaluates expressions), together with the value each item must have.
    ``_list_latest_versions``, ``_examine_monai_version`` and the component locator.
 """
 
+import contextlib
 import copy
 import datetime
 import fractions
 import functools
+import io
 import json
 import logging
 import math
@@ -700,7 +702,7 @@ def mode_bundle(p, work):
     for w in net.parameters():
         torch.nn.init.uniform_(w, -1, 1)
     root = os.path.join(work, "bundle")
-    step = p.int(0, 3)
+    step = p.int(0, 4)
     harness.feature("bundle step", step, kind)
     ckpt = None
     if p.bool():
@@ -754,6 +756,27 @@ def mode_bundle(p, work):
         check({k: got_meta.get(k) for k in meta} == meta, "The exported model does not carry the bundle's metadata", "bundle: exported metadata", meta, got_meta)
         check(json.loads(extra["inference.json"]) == inference, "The exported model does not carry the bundle's configuration", "bundle: exported configuration",
               inference, extra.get("inference.json"))
+    elif step == 4:
+        import onnx
+        import onnxruntime
+
+        out = os.path.join(work, "exported", "model.onnx")
+        os.makedirs(os.path.dirname(out))
+        trace = p.bool()
+        harness.code(f"onnx_export(net_id='network_def', filepath='model.onnx', ckpt_file='models/model.pt', meta_file=..., config_file=..., use_trace={trace}, input_shape={list(x.shape)})")
+        with harness.rejects(strict=True) as r:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):  # the exporter prints its progress
+                scripts.onnx_export(net_id="network_def", filepath=out, ckpt_file=os.path.join(root, "models", "model.pt"), meta_file=meta_file, config_file=conf_file,
+                                    use_trace=trace, input_shape=list(x.shape), bundle_root=root)
+        if not r.ok:
+            return
+        check(os.path.isfile(out), "onnx_export does not write the model file", "bundle: onnx_export file", out, sorted(os.listdir(os.path.dirname(out))))
+        model = onnx.load(out)
+        onnx.checker.check_model(model)
+        session = onnxruntime.InferenceSession(model.SerializeToString(), providers=["CPUExecutionProvider"])
+        got = torch.as_tensor(session.run(None, {session.get_inputs()[0].name: x.numpy()})[0])
+        check(got.shape == want_out.shape and torch.allclose(got, want_out, atol=1e-4), "The ONNX model written by onnx_export computes a different output than the network",
+              "bundle: onnx_export output", want_out, got)
     else:
         how = p.int(0, 2)
         if how == 0:  # the network is built from the bundle's own inference configuration
