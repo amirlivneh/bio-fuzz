@@ -11,6 +11,9 @@ assert len(result.paths) <= {most}, f"expected at most {most} paths, got {{len(r
 
 
 PROOFS = {
+    "lladser_pe: seed": """
+assert first == second, f"expected the same estimate twice, got {first} and {second}"
+""",
     "pair_align: max_paths": path_count,
     # Bounds and their "fuzzy" flags of each feature, in the order that the check uses.
     "reverse complement: intervals": ("features", """sorted(

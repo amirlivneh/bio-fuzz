@@ -13,6 +13,7 @@ build_native: python -m pip install --quiet setuptools cython numpy && python se
 known_issues: []
 # Seen while the checks were written (see docs/adding-a-project.md).
 known_when_written:
+  - {match: "^wrong result: lladser_pe: seed$", how: read, targets: [multiomics]}
   - {match: "^wrong result: (hky85: kappa|distance: substitutions per site)$", how: read, targets: [substitution]}
   - {match: "^ValueError in .*sequence/_substitution.py:__init__", how: local run, targets: [substitution]}
   - {match: "^wrong result: reasons: (scheme after a filter or merge|encode_missing)$", how: read, targets: [sample_stats]}
