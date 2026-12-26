@@ -50,6 +50,7 @@ known_issues:
     targets: [codon]
 # Bugs that were known when their test was written: the issue says so (docs/adding-a-project.md).
 known_when_written:
+  - {match: "^wrong result: phylip: no made-up sequences$", how: local run, targets: [align_files]}
   - {match: "^wrong result: flexibility windows$", how: local run, targets: [sequtils]}
   - {match: "^wrong result: flexibility window count$", how: local run, targets: [sequtils]}
   - {match: "^wrong result: six frames letter counts$", how: local run, targets: [sequtils]}

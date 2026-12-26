@@ -68,7 +68,7 @@ input, or a bug that only empty, tiny or contrived input shows. These causes wer
 
 | Cause | How to avoid it |
 | --- | --- |
-| The file is damaged in a way that no program writes: control bytes, numbers of 20 digits, counts larger than the file | Skip it before the check. See `plausible` and `complete_blast` in `projects/biopython/harnesses/filefuzz.py` |
+| The file is damaged in a way that no program writes: control bytes, numbers of 20 digits | Skip it before the check. See `plausible` and `complete_blast` in `projects/biopython/harnesses/filefuzz.py`. A count larger than the file is different: test that the reader neither hangs nor makes up data, and accept every error (`read_promise`) |
 | The error comes from reading the damaged input, inside a block that tests what happens afterwards | Read the whole input first, inside `harness.rejects()`, and test only what was accepted |
 | Seeds are cut in the middle, so no seed is a complete file | Shorten test files by whole records |
 | The value is outside the documented range, or a required option is missing | Draw only values that the documentation allows |

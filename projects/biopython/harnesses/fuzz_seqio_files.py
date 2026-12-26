@@ -108,7 +108,8 @@ def test_one_input(data: bytes) -> None:
     if got is None:
         return
     fmt, opt, body = got
-    if not filefuzz.plausible(fmt, body):
+    promise = filefuzz.promises_too_much(fmt, body)
+    if not promise and not filefuzz.plausible(fmt, body):
         return
     filefuzz.forget_parser_state()
     harness.feature("format", fmt)
@@ -116,6 +117,10 @@ def test_one_input(data: bytes) -> None:
     harness.note("file", body[:300])
     harness.attach("input.bin", filefuzz.text(body))
     harness.code(f"records = list(SeqIO.parse('input.bin', {fmt!r}))", imports=["from Bio import SeqIO"])
+    if promise:
+        with harness.rejects():  # only a hang or a crash of Python is a finding
+            parse(fmt, body)
+        return
     with harness.rejects() as r:
         records = parse(fmt, body)
     if not r.ok or not records:

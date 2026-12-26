@@ -38,6 +38,10 @@ def text(body: bytes) -> str:
 # A parser that is slow, or fails with an unclear error, on bytes that no program writes has no defect
 # that a user can meet. These functions tell such files from files with realistic damage (a file that
 # was cut short, a missing field, a changed value), which every harness still tests.
+#
+# A file that promises more than it holds is the exception. The right answer is an error, and a reader that
+# runs forever or makes up data has a defect: Biopython fixed one in its sequential PHYLIP reader. So
+# these files are read too (see `read_promise`), but an unclear error on them is not a finding.
 
 BINARY = ("abi", "abi-trim", "affy-cel", "bgzf", "gck", "nib", "sff", "sff-trim", "snapgene", "twobit", "xdna", "bigbed", "bigmaf", "bigpsl")
 CONTROL = re.compile(rb"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -48,19 +52,44 @@ LONG_NUMBER = re.compile(rb"(?<![\w.])[+-]?\d{19,}(?![\w])")  # more than 64 bit
 def plausible(fmt, body: bytes) -> bool:
     """False for a file with damage that no real file has: see the comment above."""
     name = (fmt[-1] if isinstance(fmt, tuple) else str(fmt)).lower()
-    if name in ("abi", "abi-trim"):
-        return plausible_abi(body)
-    if name == "twobit":
-        return plausible_twobit(body)
+    if promises_too_much(fmt, body):
+        return False
     if name in BINARY:
         return True
     if CONTROL.search(body) or (LONG_NUMBER.search(body) and not name.startswith(DIGITS_AS_LETTERS)):
         return False
     if name.startswith(("cif-", "pdb-")) and re.search(rb"(?<![\w.])-?\d{7,}(?![\w.])", body):
         return False  # a residue number: the reader writes an X for every residue that the numbers skip
-    if name.startswith("phylip"):
-        return plausible_phylip(body)
     return True
+
+
+def promises_too_much(fmt, body: bytes) -> bool:
+    """True when the file says that it holds far more than it has room for."""
+    name = (fmt[-1] if isinstance(fmt, tuple) else str(fmt)).lower()
+    if name in ("abi", "abi-trim"):
+        return not plausible_abi(body)
+    if name == "twobit":
+        return not plausible_twobit(body)
+    return name.startswith("phylip") and not plausible_phylip(body)
+
+
+def read_promise(fmt, body: bytes, read) -> None:
+    """Read a file that promises too much with ``read()``. Every error is fine; a hang or made-up rows are not."""
+    with harness.rejects() as r:
+        rows = read()
+    if r.ok:
+        check_rows(fmt, body, rows)
+
+
+def check_rows(fmt, body: bytes, rows: int) -> None:
+    """A PHYLIP file has a line for each of its sequences, so a reader cannot return more sequences than lines."""
+    name = (fmt[-1] if isinstance(fmt, tuple) else str(fmt)).lower()
+    if not name.startswith("phylip"):
+        return
+    lines = max(sum(1 for ln in text(body).splitlines() if ln.strip()) - 1, 0)  # without the first line
+    harness.check(rows <= lines, "The PHYLIP reader returns more sequences than the file has", check="phylip: no made-up sequences",
+                  expected=f"an error, or at most {lines} sequences", got=f"{rows} sequences", priority=harness.MID,
+                  why="A file that was cut short looks complete: the missing sequences come back empty, without an error.")
 
 
 def plausible_phylip(body: bytes) -> bool:

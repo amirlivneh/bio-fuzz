@@ -117,7 +117,8 @@ def test_one_input(data: bytes) -> None:
     if got is None:
         return
     (kind, fmt), opt, body = got
-    if not filefuzz.plausible(fmt, body):
+    promise = filefuzz.promises_too_much(fmt, body)
+    if not promise and not filefuzz.plausible(fmt, body):
         return
     filefuzz.forget_parser_state()
     harness.feature("format", kind, fmt)
@@ -125,10 +126,14 @@ def test_one_input(data: bytes) -> None:
     harness.note("file", body[:300])
     harness.attach("input.bin", filefuzz.text(body))
     harness.code(f"alignments = list({kind}.parse('input.bin', {fmt!r}))", "print(alignments[0])", imports=["from Bio import Align, AlignIO"])
+    if promise:
+        filefuzz.read_promise(fmt, body, lambda: sum(len(a) for a in parse(kind, fmt, body)))
+        return
     with harness.rejects() as r:
         alignments = parse(kind, fmt, body)
     if not r.ok or not alignments:
         return
+    filefuzz.check_rows(fmt, body, sum(len(a) for a in alignments))
     harness.feature("parsed", kind, fmt, min(len(alignments), 3))
     for aln in alignments:
         (use_new if kind == "Align" else use_old)(aln, opt)

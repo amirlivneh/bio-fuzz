@@ -46,7 +46,7 @@ Never set or remove `triage: human-verified`: it says that a person confirmed th
 5. Decide. When you are not sure, leave the issue open with `triage: unverified` and say what is missing.
 
 Do not call an issue invalid because the error is easy to avoid, or because upstream has not answered. A hang or a
-silent wrong result on a file that was cut short is valid. An unclear error message for a file that no program writes
+silent wrong result on a file that was cut short, or that promises more data than it holds, is valid. An unclear error message for a file that no program writes
 is not.
 
 ## Fix the harness
