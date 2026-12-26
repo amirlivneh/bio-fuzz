@@ -71,10 +71,10 @@ def check_depths(tree, tips):
     want = walk(tree.root, 0.0, 0, {})
     scale = 1e-9 * max(1.0, *(d for d, _ in want.values()), first)
     got, steps = tree.depths(), tree.depths(unit_branch_lengths=True)
-    base = steps[tree.root]
-    harness.check(all(abs(got[c] - first - d) <= scale and steps[c] - base == k for c, (d, k) in want.items()), "depths() differs from the branch lengths or the "
+    base = steps[tree.root]  # Biopython starts both counts at the root's own length, so the steps are decimals: 2.05 - 0.05 is not exactly 2
+    harness.check(all(abs(got[c] - first - d) <= scale and abs(steps[c] - base - k) < 1e-6 for c, (d, k) in want.items()), "depths() differs from the branch lengths or the "
                   "number of branches between the root and a node", check="depths from the root", expected=[want[t] for t in tips[:6]],
-                  got=[(got[t], steps[t]) for t in tips[:6]], why=WHY)
+                  got=[(got[t] - first, steps[t] - base) for t in tips[:6]], why=WHY)
     if tree.is_terminal() or len(want) > 80 or any(c.branch_length is None for c in tree.find_clades() if c is not tree.root):
         return
     with harness.rejects() as r:
