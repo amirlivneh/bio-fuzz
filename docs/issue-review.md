@@ -7,7 +7,7 @@ that the same kind is not filed again. This page is its playbook.
 
 ## Which issues to review
 
-Review every open issue with the label `triage: needs-triage`, in every project. An issue without that label has been
+Review every open issue with the label `triage: unverified`, in every project. An issue without that label has been
 reviewed. When a day brings more issues than one session can check with care, take the highest priority first and
 leave the label on the others.
 
@@ -15,7 +15,7 @@ leave the label on the others.
 
 | Verdict | Meaning | What to do |
 | --- | --- | --- |
-| Valid | Ordinary input gives a wrong result, a crash, a hang or a misleading failure | Replace `triage: needs-triage` with `triage: confirmed` and leave the issue open |
+| Valid | Ordinary input gives a wrong result, a crash, a hang or a misleading failure | Replace `triage: unverified` with `triage: llm-verified` and leave the issue open |
 | Valid but minor | The code is wrong, but only rare, tiny, empty or contrived input shows it | Fix the harness, then close the issue as *not planned* |
 | Not valid | The project is right, or bio-fuzz made a mistake | Fix the harness, then close the issue as *not planned* |
 | Duplicate | One upstream fix would solve this issue and another open issue | Fix the cause of the second issue, then close the newer one as *not planned* with the comment "Duplicate of #N" |
@@ -28,6 +28,10 @@ The name of a wrong result often covers more than one bug, for example "indexing
 harness fix makes the saved input pass, add the label `harness-fixed` to the closed issue. The next failure of that
 check then opens a new issue. Do not add it for a crash, or when the saved input still fails.
 
+Never set or remove `triage: human-verified`: it says that a person confirmed the bug. When an issue has it, remove
+`triage: unverified` and do not review the issue again. When later evidence shows that an issue with
+`triage: llm-verified` is minor or not valid, remove that label and handle the issue as the table says.
+
 ## How to decide
 
 1. Replay the saved input alone on the development branch: `biofuzz reproduce projects/<project> <target> <input file>`.
@@ -38,7 +42,7 @@ check then opens a new issue. Do not add it for a crash, or when the saved input
    settings, real sequences or structures. For a file parser, cut a real file short or remove a field.
    Count how often it fails (for example "6 of 50 runs"), not only whether it can fail.
 4. For a wrong number, compute the reference in a second way: another library, float64, or by hand.
-5. Decide. When you are not sure, leave the issue open with `triage: needs-triage` and say what is missing.
+5. Decide. When you are not sure, leave the issue open with `triage: unverified` and say what is missing.
 
 Do not call an issue invalid because the error is easy to avoid, or because upstream has not answered. A hang or a
 silent wrong result on a file that was cut short is valid. An unclear error message for a file that no program writes
@@ -75,7 +79,7 @@ at its source. Where the bug key separates two forms of one error, change `biofu
 Look at the issues that closed as *completed* in the last days. When upstream did not change the function, run the
 script in the issue. Reopen the issue if the script still fails.
 
-An issue with the label `triage: confirmed` does not close by itself. When its saved input passes, it gets the label
+An issue with the label `triage: llm-verified` or `triage: human-verified` does not close by itself. When its saved input passes, it gets the label
 `no-longer-reproduces` and stays open. Run the script in each such issue. When the script passes because upstream
 changed the code, close the issue as *completed*. When it still fails, only the harness changed: leave the issue open.
 The next hit of the bug saves a new input.

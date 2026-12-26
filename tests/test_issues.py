@@ -2,6 +2,8 @@
 
 import copy
 
+import pytest
+
 from biofuzz.issues import LABEL, STALE_LABEL, file_issues, mark_reproduction, open_issue_inputs, title
 
 
@@ -62,7 +64,7 @@ def test_opens_one_readable_issue_with_priority_then_only_updates():
     done = file_issues(_report(), gh, run_url="https://ci/1", log=quiet)
     assert len(done["new"]) == 1 and len(gh.issues) == 1
     issue = gh.issues[0]
-    assert issue["labels"] == [LABEL, "project: monai", "priority: high", "triage: needs-triage", "found: cannot tell"]
+    assert issue["labels"] == [LABEL, "project: monai", "priority: high", "triage: unverified", "found: cannot tell"]
     assert {"priority: high", "priority: mid", "priority: low"} <= gh.labels
     assert issue["title"] == "[monai/spatial] Lazy resampling gives different voxels than eager execution"
     body = issue["body"]
@@ -77,7 +79,7 @@ def test_opens_one_readable_issue_with_priority_then_only_updates():
     body = gh.issues[0]["body"]
     assert "Last seen: [run](https://ci/2)" in body and "First seen: [run](https://ci/1)" in body
     assert "- Hits: 8" in body
-    assert gh.issues[0]["labels"] == [LABEL, "project: monai", "priority: high", "triage: needs-triage", "found: cannot tell"]
+    assert gh.issues[0]["labels"] == [LABEL, "project: monai", "priority: high", "triage: unverified", "found: cannot tell"]
 
 
 def test_reopens_completed_and_skips_not_planned():
@@ -284,10 +286,11 @@ def test_a_new_hit_replaces_a_saved_input_that_stopped_failing():
     assert mark_reproduction(gh, issue, False, "c2", log=quiet) != "closed as fixed"
 
 
-def test_a_confirmed_issue_stays_open_when_its_saved_input_passes():
+@pytest.mark.parametrize("label", ["triage: llm-verified", "triage: human-verified"])
+def test_a_verified_issue_stays_open_when_its_saved_input_passes(label):
     gh = FakeGitHub()
     file_issues(_report(), gh, log=quiet)
-    gh.issues[0]["labels"] = ["triage: confirmed"]
+    gh.issues[0]["labels"] = [label]
     for expected in ("fixed?", "still fixed?", "still fixed?", "still fixed?"):
         [(issue, _)] = open_issue_inputs(gh, "monai")
         assert mark_reproduction(gh, issue, reproduces=False, where="commit x", log=quiet) == expected

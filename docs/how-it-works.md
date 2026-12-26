@@ -110,7 +110,7 @@ closed as *completed* is reopened if the bug comes back; *not planned* stops tra
 fuzzing, every run also replays the saved input of each open issue at the new upstream commit, and
 labels issues whose input stopped failing `no-longer-reproduces` (with one comment). After three
 such runs in a row the issue is closed as fixed; one failing run resets the count. An issue labelled
-`triage: confirmed` stays open until a person or the daily review has run its script. So does fuzzing that hits the bug with another input, which then replaces the saved one: a
+`triage: llm-verified` or `triage: human-verified` stays open until a person or the daily review has run its script. So does fuzzing that hits the bug with another input, which then replaces the saved one: a
 changed harness can read the old bytes differently. The same replay moves an issue to a finer signature when the signature format gains
 detail (e.g. the message class) or a hang moves to a steadier frame, so the bug is not filed twice. The priority label is set once, so a priority changed by hand is kept.
 
@@ -246,8 +246,13 @@ can also say that:
 
 `biofuzz bisect --issue` accepts the number of a closed issue too.
 
-New issues start as `triage: needs-triage`; move them by hand to `triage: confirmed` (such an issue never closes by itself),
-`upstream-candidate`, `reported-upstream` or `fixed-upstream`. Another label is
+New issues start as `triage: unverified`. Two labels say who found that the bug is real:
+
+* `triage: llm-verified`: the [daily review](issue-review.md), which an LLM does, judged it a real defect.
+* `triage: human-verified`: a person confirmed it. Only a person sets this label.
+
+An issue with either label never closes by itself. The issue links in the README show only these issues. By hand,
+an issue can also move to `upstream-candidate`, `reported-upstream` or `fixed-upstream`; keep the verified label then. Another label is
 `validation-error`.
 
 ## No traces on upstream pages

@@ -8,7 +8,7 @@ key are kept as hidden markers in the issue body, so later runs find the issue a
 * closed as completed: the bug is back, so the issue is reopened with a comment (*regressed*).
 * closed as not planned: left alone (*ignored*).
 * no issue: one is opened (*new*), labelled ``fuzz-finding``, ``project: <name>``,
-  ``priority: high|mid|low`` and ``triage: needs-triage``. Priority follows the evidence (kind of
+  ``priority: high|mid|low`` and ``triage: unverified``. Priority follows the evidence (kind of
   failure, whether the project rejected the input on purpose, whether default settings suffice,
   later whether a release is affected and whether it is a regression). A priority changed by
   hand is kept: bio-fuzz only moves a priority label it set itself.
@@ -16,8 +16,8 @@ key are kept as hidden markers in the issue body, so later runs find the issue a
 Every issue carries an *Upstream status* block that answers what a maintainer asks first: which
 releases are affected, since when, and whether default settings are enough. ``biofuzz readiness`` (see
 :mod:`biofuzz.readiness`) keeps that block current.
-Triage moves by hand through the ``triage:`` labels: needs-triage, confirmed,
-upstream-candidate, reported-upstream, fixed-upstream.
+Triage moves through the ``triage:`` labels: unverified, then llm-verified (set by the daily review) or
+human-verified (set by a person only), upstream-candidate, reported-upstream, fixed-upstream.
 
 Issues are only filed in the repository given with ``--repo`` (this one), never upstream.
 """
@@ -39,12 +39,16 @@ from . import bugs, links, search
 
 LABEL = "fuzz-finding"
 STALE_LABEL = "no-longer-reproduces"
-CONFIRMED_LABEL = "triage: confirmed"
+UNVERIFIED_LABEL = "triage: unverified"
+LLM_VERIFIED_LABEL = "triage: llm-verified"
+HUMAN_VERIFIED_LABEL = "triage: human-verified"
+VERIFIED_LABELS = {LLM_VERIFIED_LABEL, HUMAN_VERIFIED_LABEL}
 HARNESS_FIXED_LABEL = "harness-fixed"
 PRIORITY_LABELS = {"high": "b60205", "mid": "fbca04", "low": "c2e0c6"}
 TRIAGE_LABELS = {
-    "needs-triage": "Not looked at by a person yet",
-    "confirmed": "A person confirmed it is a real defect",
+    "unverified": "Not checked by an LLM or a person yet",
+    "llm-verified": "An LLM judged it a real defect; no person has confirmed it",
+    "human-verified": "A person confirmed it is a real defect",
     "upstream-candidate": "Worth reporting upstream",
     "reported-upstream": "Reported upstream (link in a comment)",
     "fixed-upstream": "Fixed upstream",
@@ -536,7 +540,7 @@ def file_issues(report: dict, api: Api, run_url: str = "", dry_run: bool = False
             how, found_label = "\n".join(search.section(*about)), [search.LABELS[search.verdict(*about)[0]][0]]
             log(f"  {search.verdict(*about)[1]}")
             if not dry_run:
-                labels = [LABEL, f"project: {project}", f"priority: {priority(f)}", "triage: needs-triage",
+                labels = [LABEL, f"project: {project}", f"priority: {priority(f)}", UNVERIFIED_LABEL,
                           *evidence_labels(f), *found_label]
                 text = body(report, f, run_url, how_found=how, lookalikes=tracker.lookalikes(project, f))
                 new = api("POST", "issues", {"title": title(project, f), "body": add_variants(text, f["target"], f.get("variants") or {}),
@@ -622,7 +626,7 @@ def mark_reproduction(api: Api, issue: dict, reproduces: bool, where: str, dry_r
     completed (``file_issues`` reopens it if fuzzing hits the bug again). One failing run removes
     the label and resets the count.
 
-    An issue that a person confirmed stays open: a harness change can turn its saved input into another
+    An issue that an LLM or a person verified stays open: a harness change can turn its saved input into another
     scenario, which passes although the bug is still there. The daily review runs its script instead.
     """
     labels = {lbl["name"] if isinstance(lbl, dict) else lbl for lbl in issue.get("labels", [])}
@@ -649,11 +653,11 @@ def mark_reproduction(api: Api, issue: dict, reproduces: bool, where: str, dry_r
                 api("DELETE", f"issues/{num}/labels/{urllib.parse.quote(STALE_LABEL)}", None)
             return "reproduces again"
         return "reproduces"
-    confirmed = CONFIRMED_LABEL in labels
-    if confirmed and STALE_LABEL in labels:
+    verified = bool(VERIFIED_LABELS & labels)
+    if verified and STALE_LABEL in labels:
         return "still fixed?"
     passes += 1
-    if passes >= CLOSE_AFTER_PASSES and not confirmed:
+    if passes >= CLOSE_AFTER_PASSES and not verified:
         log(f"#{num} passed {passes} runs in a row; closing as fixed (last at {where})")
         if not dry_run:
             api("POST", f"issues/{num}/comments", {"body": f"The saved input has not failed for {passes} fuzzing runs in a "
@@ -669,7 +673,7 @@ def mark_reproduction(api: Api, issue: dict, reproduces: bool, where: str, dry_r
         log(f"#{num} no longer reproduces at {where}")
         if not dry_run:
             api("POST", f"issues/{num}/labels", {"labels": [STALE_LABEL]})
-            then = ("This issue is confirmed, so it stays open until its script has been run again." if confirmed else
+            then = ("This issue is verified, so it stays open until its script has been run again." if verified else
                     f"bio-fuzz closes this issue as fixed if that holds for {CLOSE_AFTER_PASSES} fuzzing runs in a row, "
                     "and reopens it if the bug comes back.")
             api("POST", f"issues/{num}/comments", {"body": f"The saved input no longer fails at {where}. {then}"})
@@ -752,7 +756,7 @@ def close_duplicates(api: Api, project: str = "", pause: float = 0, limit: int =
     """Close every open issue whose bug has another open issue. Returns [(closed, kept)].
 
     Jobs that fuzz two targets at once can both file a bug, and issues from before the bug keys were filed per
-    message. An issue that a person has triaged is kept before others, then the oldest."""
+    message. An issue that a person verified is kept before others, then one that is not unverified, then the oldest."""
     groups: dict[str, list[dict]] = {}
     for issue in _list_issues(api, state="open"):
         key = issue_key(issue)
@@ -761,7 +765,8 @@ def close_duplicates(api: Api, project: str = "", pause: float = 0, limit: int =
     done = []
     for group in groups.values():
         kept: list[dict] = []
-        for issue in sorted(group, key=lambda i: ("triage: needs-triage" in _label_names(i), i["number"])):
+        for issue in sorted(group, key=lambda i: (HUMAN_VERIFIED_LABEL not in _label_names(i),
+                                                    UNVERIFIED_LABEL in _label_names(i), i["number"])):
             same = [k for k in kept if not different_bugs(k, issue)]
             original = max(same, key=lambda k: bugs.likeness(issue_signature(k), issue_signature(issue)), default=None)
             if original is None:
