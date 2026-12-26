@@ -135,6 +135,11 @@ def agree(m, op):
                       expected=sorted(numbers), got=found, why="chain[number] then fails or returns another residue.", priority=harness.HIGH)
 
 
+def foreign_atoms(s):
+    """True when an atom with alternate positions shows a position of another structure: the one that it was copied from."""
+    return any(a.is_disordered() == 2 and all(a.disordered_get() is not x for x in a.child_dict.values()) for a in s.get_atoms())
+
+
 def saved(m):
     """The PDB file of the structure holds every position of every atom."""
     out = io.StringIO()
@@ -149,6 +154,9 @@ def saved(m):
         harness.code("out = io.StringIO()", "writer = PDBIO()", f"writer.set_structure({m.name})", "writer.save(out)",
                      "found = sorted([ln[21], int(ln[22:26]), ln[17:20], ln[12:16].strip(), ln[16], [float(ln[k:k + 8]) for k in (30, 38, 46)]] "
                      "for ln in out.getvalue().splitlines() if ln.startswith('ATOM'))")
+        # A change to such an atom goes to the other structure. `agree` reports this bug, and here it gets the same name.
+        harness.check(not foreign_atoms(m.s) or m.moved and has(m, "a mixed residue"), "Atoms have wrong coordinates after a change to a copy (alternate positions)",
+                      check="copy: coordinates (alternate positions)", expected=want, got=got, why=WHY, priority=harness.HIGH)
     harness.check(got == want, f"The saved PDB file holds other atoms than the edited structure{kind}", check=f"saved file{kind}", expected=want, got=got, why=WHY,
                   priority=harness.HIGH)
 

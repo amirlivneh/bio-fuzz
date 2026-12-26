@@ -401,6 +401,9 @@ def fuzz_reactions(flags: int, mode_byte: int, rxns: list[str]) -> None:
                  f"ref = plain(tuple(make_mol(s, keep_h, add_h) for s in pairs[{order[0]}]))",
                  imports=["from chemprop.data.datapoints import LazyReactionDatapoint", "from chemprop.data.datasets import CuikmolmakerReactionDataset"])
     one, ref = cuik_ds[order[0]], plain_ds[order[0]]
+    # The wrong bond values change from call to call, so the checks above can pass by chance. They are the same bug here.
+    if one.mg.E.shape == ref.mg.E.shape and np.array_equal(one.mg.edge_index, ref.mg.edge_index):
+        _compare_rows("reaction dataset item", "bond", ref.mg.E, one.mg.E, bond_blocks, lambda r: f"directed bond {r} of the reaction")
     harness.check(np.allclose(one.mg.V, ref.mg.V, atol=1e-6) and np.allclose(one.mg.E, ref.mg.E, atol=1e-6)
                   and np.array_equal(one.mg.edge_index, ref.mg.edge_index),
                   "CuikmolmakerReactionDataset[i] holds another graph than ReactionDataset[i]",
