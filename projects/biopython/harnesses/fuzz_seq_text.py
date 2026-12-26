@@ -18,12 +18,19 @@
 3. ``lazy``: a sequence may keep its letters in a file and load them on demand. Biopython offers a
    base class for such storage, with the methods of ``bytes``. Each of those methods, and each
    ``Seq`` method on top of such storage, must give the result that the loaded letters give.
+
+Some inputs also read UniProt XML entries that this target writes, and compare every name, note,
+site, reference and database link with what it wrote.
 """
+
+import io
 
 from biofuzz import harness
 
 with harness.instrumented_imports("Bio"):
     from Bio.Seq import MutableSeq, Seq, SequenceDataAbstractBaseClass, UndefinedSequenceError
+    from Bio.SeqFeature import UnknownPosition
+    from Bio.SeqIO.UniprotIO import UniprotIterator
 
 WHY = ("Sequences are cut, joined and searched in every analysis. A text method that differs from Python's, or an unknown region that "
        "turns into letters, gives wrong sequences with no error.")
@@ -421,11 +428,129 @@ def mode_lazy(p):
     check(got == want, f"A Seq over letters that load on demand gives another result for {name} than a Seq of the same letters", f"lazy: Seq method {name} equals a plain Seq", want, got)
 
 
+AMINO = "ACDEFGHIKLMNPQRSTVWY"
+UNIPROT_WHY = "UniProt entries carry the known sites, isoforms, partners and literature of a protein. A site at another position, or a note that is lost, misleads the experiment that is planned from it."
+
+
+def uniprot_entry(p):
+    """One or two UniProt XML entries, written here in the layout of UniProt: the record holds each site at its position and each note, name and reference."""
+    entries, wants = [], []
+    for number in range(p.int(1, 2)):
+        length = p.int(30, 120)
+        letters = "".join(AMINO[(i * i + 3 * i + number) % 20] for i in range(length))
+        accession = f"P0000{number + 1}"
+        lines, want, refs = [], {}, [f"Swiss-Prot:{accession}", f"Swiss-Prot:TEST{number}_HUMAN", "NCBI Taxonomy:9606"]
+        lines += [f'<entry dataset="Swiss-Prot" created="1988-08-01" modified="2020-02-26" version="{p.int(1, 200)}">', f"<accession>{accession}</accession>", f"<name>TEST{number}_HUMAN</name>",
+                  "<protein><recommendedName><fullName>Test protein &amp; factor</fullName><shortName>TP</shortName></recommendedName></protein>",
+                  '<gene><name type="primary">TST1</name><name type="synonym">TSTA</name></gene>',
+                  '<organism><name type="scientific">Homo sapiens</name><name type="common">Human</name><dbReference type="NCBI Taxonomy" id="9606"/><lineage><taxon>Eukaryota</taxon><taxon>Homo</taxon></lineage></organism>']
+        want.update(gene_name_primary="TST1", gene_name_synonym=["TSTA"], organism="Homo sapiens (Human)", taxonomy=["Eukaryota", "Homo"], recommendedName_fullName=["Test protein & factor"])
+        if p.bool():
+            place = p.pick(["mitochondrion", "plasmid", "chloroplast"])
+            lines.append(f'<geneLocation type="{place}"/>')
+            want["geneLocation"] = [place]
+        journals = []
+        for k in range(p.int(0, 2)):
+            first = p.int(1, 900)
+            lines.append(f'<reference key="{k + 1}"><citation type="journal article" date="1999" name="J. Test" volume="{k + 7}" first="{first}" last="{first + 9}"><title>Title {k}</title>'
+                         f'<authorList><person name="Doe J."/><person name="Roe R."/></authorList><dbReference type="PubMed" id="{1000 + k}"/></citation>'
+                         "<scope>NUCLEOTIDE SEQUENCE</scope><source><tissue>Brain</tissue></source></reference>")
+            journals.append((f"J. Test {k + 7}:{first}-{first + 9}(1999)", f"Title {k}", "Doe J., Roe R.", str(1000 + k)))
+            refs.append(f"PubMed:{1000 + k}")
+        for kind in sorted({p.pick(["function", "interaction", "alternative products", "mass spectrometry", "online information", "subcellular location", "tissue specificity"]) for _ in range(p.int(0, 4))}):
+            key = "comment_" + kind.replace(" ", "")
+            if kind == "interaction":
+                partners = [f"EBI-{p.int(1, 99)}" for _ in range(2)]
+                lines.append(f'<comment type="interaction"><interactant intactId="{partners[0]}"><id>P1</id></interactant><interactant intactId="{partners[1]}"><id>P2</id></interactant></comment>')
+                want["comment_interaction_intactId"] = list(dict.fromkeys(partners))
+            elif kind == "alternative products":
+                count = p.int(1, 3)
+                lines.append('<comment type="alternative products"><event type="alternative splicing"/>'
+                             + "".join(f"<isoform><id>{accession}-{i + 1}</id><name>{i + 1}</name></isoform>" for i in range(count)) + "</comment>")
+                want[key + "_isoform"] = [f"{accession}-{i + 1}" for i in range(count)]
+            elif kind == "mass spectrometry":
+                a = p.int(1, length - 1)
+                b = p.int(a + 1, length)
+                where = p.pick(["range", "range", "none"])
+                location = f'<location><begin position="{a}"/><end position="{b}"/></location>' if where == "range" else ""
+                lines.append(f'<comment type="mass spectrometry" mass="{1000 + a}.5" method="MALDI">{location}</comment>')
+                want[key] = [f"{a - 1}..{b}:{1000 + a}.5|MALDI" if where == "range" else f"undefined:{1000 + a}.5|MALDI"]
+            elif kind == "online information":
+                lines.append('<comment type="online information" name="Atlas"><link uri="http://atlas.example.org/TST1"/><text>Entry</text></comment>')
+                want[key] = ["Atlas@http://atlas.example.org/TST1"]
+            elif kind == "subcellular location":
+                lines.append('<comment type="subcellular location"><subcellularLocation><location>Nucleus</location><topology>Single-pass</topology></subcellularLocation></comment>')
+                want.update({key + "_location": ["Nucleus"], key + "_topology": ["Single-pass"]})
+            else:
+                lines.append(f'<comment type="{kind}"><text>Known {kind} &lt; 5 kDa.</text></comment>')
+                want[key] = [f"Known {kind} < 5 kDa."]
+        if p.bool():
+            half = length // 2
+            lines.append(f'<dbReference type="PDB" id="1ABC"><property type="method" value="X-ray"/><property type="resolution" value="2.28 A"/><property type="chains" value="A/C=1-{half}, B={half + 1}-{length}"/></dbReference>')
+            refs.append("PDB:1ABC")
+        words = [w for w in ("3D-structure", "Kinase", "Membrane") if p.bool()]
+        lines += [f'<keyword id="KW-{i}">{w}</keyword>' for i, w in enumerate(words)]
+        if words:
+            want["keywords"] = words
+        sites = []
+        for _ in range(p.int(0, 4)):
+            form = p.pick(["position", "range", "less than", "greater than", "uncertain", "unknown"])
+            a = p.int(2, length - 2)
+            b = p.int(a + 1, length)
+            begin, end = f'<begin position="{a}"/>', f'<end position="{b}"/>'
+            start, stop = ("ExactPosition", a - 1), ("ExactPosition", b)
+            if form == "position":
+                sites.append(("modified residue", start, ("ExactPosition", a)))
+                lines.append(f'<feature type="modified residue" description="Phosphoserine"><location><position position="{a}"/></location></feature>')
+                continue
+            if form == "less than":
+                begin, start = f'<begin position="{a}" status="less than"/>', ("BeforePosition", a - 1)
+            elif form == "greater than":
+                end, stop = f'<end position="{b}" status="greater than"/>', ("AfterPosition", b)
+            elif form == "uncertain":
+                begin, start = f'<begin position="{a}" status="uncertain"/>', ("UncertainPosition", a - 1)
+            elif form == "unknown":
+                begin, start = '<begin status="unknown"/>', ("UnknownPosition", None)
+            sites.append(("domain", start, stop))
+            lines.append(f'<feature type="domain" description="SH3"><location>{begin}{end}</location></feature>')
+        wrapped = "\n".join(letters[i:i + 60] for i in range(0, length, 60))
+        lines += [f'<sequence length="{length}" mass="{110 * length}" checksum="ABC" modified="1988-08-01" version="1">\n{wrapped}\n</sequence>', "</entry>"]
+        want.update(sequence_length=length, sequence_mass=110 * length)
+        entries.append("\n".join(lines))
+        wants.append((accession, letters, want, journals, sites, sorted(set(refs))))
+    text = '<?xml version="1.0" encoding="UTF-8"?>\n<uniprot xmlns="http://uniprot.org/uniprot">\n' + "\n".join(entries) + "\n</uniprot>\n"
+    raw = p.bool()
+    harness.feature("uniprot", len(entries), raw)
+    harness.note("UniProt XML", text, limit=3000)
+    harness.code(f"text = {text!r}", f"records = list(UniprotIterator(io.BytesIO(text.encode()), return_raw_comments={raw}))", "for record in records:",
+                 "    print(record.id, record.seq, record.dbxrefs, record.annotations, [(f.type, f.location) for f in record.features])", imports=["import io", "from Bio.SeqIO.UniprotIO import UniprotIterator"])
+
+    def same(cond, summary, name, expected, got):
+        harness.check(bool(cond), summary, check=f"uniprot: {name}", expected=expected, got=got, why=UNIPROT_WHY, priority=harness.MID)
+
+    with harness.rejects(strict=True) as r:
+        records = list(UniprotIterator(io.BytesIO(text.encode()), return_raw_comments=raw))
+    if not r.ok:
+        return
+    same([rec.id for rec in records] == [w[0] for w in wants], "A UniProt XML file gives other entries than it holds", "entries", [w[0] for w in wants], [rec.id for rec in records])
+    for rec, (_accession, letters, want, journals, sites, refs) in zip(records, wants):
+        same(str(rec.seq) == letters, "The sequence of a UniProt XML entry changes", "sequence", letters, str(rec.seq))
+        got = {k: rec.annotations.get(k) for k in want}
+        same(got == want, "A name or note of a UniProt XML entry is lost or changed", "names and notes", {k: v for k, v in want.items() if got[k] != v}, {k: v for k, v in got.items() if want[k] != v})
+        found = [(f.type, *((type(x).__name__, None if isinstance(x, UnknownPosition) else int(x)) for x in (f.location.start, f.location.end))) for f in rec.features]
+        same(found == sites, "A site of a UniProt XML entry is at another position", "sites", sites, found)
+        papers = [(x.journal, x.title, x.authors, x.pubmed_id) for x in rec.annotations.get("references", [])]
+        same(papers == journals, "A reference of a UniProt XML entry is lost or changed", "references", journals, papers)
+        same(rec.dbxrefs == refs, "The database links of a UniProt XML entry are not the ones in the file", "database links", refs, rec.dbxrefs)
+
+
 def test_one_input(data: bytes) -> None:
     p = harness.Params(data)
     mode = p.pick(["text", "partial", "lazy"])
     harness.feature("mode", mode)
     {"text": mode_text, "partial": mode_partial, "lazy": mode_lazy}[mode](p)
+    if p.remaining() and p.int(0, 3) == 3:  # after all other draws, so that saved inputs decode as before
+        uniprot_entry(p)
 
 
 def seeds():

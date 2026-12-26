@@ -122,6 +122,8 @@ assert {f["expected"]} in report.getvalue(), f"expected the enzyme {f["expected"
 
 
 PROOFS = {
+    **{f"symmetry copy: {name} moves the atoms back": '\nassert distance < 1, f"expected atoms that land on the chain, got a distance of {distance:.2f} Angstrom at a reported RMSD of {sup.get_rms():.3f}"\n'
+       for name in ("QCPSuperimposer", "SVDSuperimposer")},
     "kcluster error is set": '\nassert error < 1e300, f"expected the sum of the distances to the centers, got {error}"\n',
     "cut positions valid": lambda f: f"""
 cuts = {printed(f, 0)[0]}

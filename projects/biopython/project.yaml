@@ -59,4 +59,5 @@ known_when_written:
   - {match: "^wrong result: kcluster error is set$", how: local run, targets: [cluster]}
   - {match: "^wrong result: globalmd finds an alignment$", how: local run, targets: [pairwise2]}
   - {match: "^wrong result: midpoint root$", how: local run, targets: [phylo]}
+  - {match: "^wrong result: symmetry copy: QCPSuperimposer moves the atoms back$", how: local run, targets: [structure_tools]}
   - {match: "^wrong result: GC123 equals direct count \\(RNA\\)$", how: reported, targets: [sequtils]}

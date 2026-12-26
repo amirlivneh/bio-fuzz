@@ -1220,6 +1220,78 @@ def mode_radii(p):
     check(not refusal.ok, "The radius table accepts a radius type that does not exist", "radii: type refused", "ValueError", "a radius", LOW)
 
 
+# --- symmetry copies and PQR files, after every mode ---------------------------------------------------------------------
+
+
+def trace(p):
+    """C-alpha positions of a protein chain of ordinary size: steps of 3.8 Angstrom that wind and turn, three decimals as in a PDB file."""
+    n, seed = p.int(20, 150), p.int(0, 65535)
+    steps = np.random.default_rng(seed).normal(size=(n, 3))
+    steps = 3.8 * steps / np.linalg.norm(steps, axis=1)[:, None]
+    return np.round(np.cumsum(steps, axis=0) + [10.0, 20.0, 5.0], 3), n, seed
+
+
+def symmetry_copy(p):
+    """A chain and its copy from a crystal symmetry operation: superposition must bring every atom back, and the RMSD must be the one of the moved atoms."""
+    coords, n, seed = trace(p)
+    axis, degrees = p.pick(["x", "y", "z"]), p.pick([180, 180, 90, 120, 60])
+    shift = [p.int(-60000, 60000) / 1000 for _ in range(3)]
+    noise = p.pick([0.0, 0.0, 0.5])
+    name = p.pick(["QCPSuperimposer", "QCPSuperimposer", "SVDSuperimposer"])
+    c, s = {180: (-1.0, 0.0), 90: (0.0, 1.0), 120: (-0.5, 3**0.5 / 2), 60: (0.5, 3**0.5 / 2)}[degrees]
+    i, j = {"x": (1, 2), "y": (2, 0), "z": (0, 1)}[axis]
+    turn = np.eye(3)
+    turn[i, i], turn[i, j], turn[j, i], turn[j, j] = c, -s, s, c
+    moved = np.round(coords @ turn.T + shift + noise * np.random.default_rng(seed + 1).normal(size=(n, 3)), 3)
+    harness.feature("symmetry copy", name, axis, degrees, noise)
+    harness.note("symmetry copy", dict(atoms=n, axis=axis, degrees=degrees, shift=shift, noise=noise, method=name))
+    module = "Bio.PDB.qcprot" if name == "QCPSuperimposer" else "Bio.SVDSuperimposer"
+    harness.code(f"steps = np.random.default_rng({seed}).normal(size=({n}, 3))", "steps = 3.8 * steps / np.linalg.norm(steps, axis=1)[:, None]",
+                 "chain = np.round(np.cumsum(steps, axis=0) + [10.0, 20.0, 5.0], 3)", f"turn = np.array({turn.tolist()!r})  # {degrees} degrees about {axis}",
+                 f"copy = np.round(chain @ turn.T + {shift!r} + {noise} * np.random.default_rng({seed + 1}).normal(size=({n}, 3)), 3)", f"sup = {name}()", "sup.set(chain, copy)", "sup.run()",
+                 "rotation, translation = sup.get_rotran()", "moved_back = copy @ rotation + translation", "distance = float(np.sqrt(((moved_back - chain) ** 2).sum(axis=1).mean()))",
+                 "print('reported RMSD', sup.get_rms(), 'RMSD of the moved atoms', distance)", imports=["import numpy as np", f"from {module} import {name}"])
+    sup = {"QCPSuperimposer": QCPSuperimposer, "SVDSuperimposer": SVDSuperimposer}[name]()
+    with harness.rejects(strict=True) as r:
+        sup.set(coords, moved)
+        sup.run()
+        rotation, translation = sup.get_rotran()
+        reported = float(sup.get_rms())
+    if not r.ok:
+        return
+    distance = float(np.sqrt(((moved @ rotation + translation - coords) ** 2).sum(axis=1).mean()))
+    allowed = 0.01 if noise == 0 else 1.0  # rounding moves an atom by less than 0.001; the noise has 0.5 per axis, so an RMSD near 0.87
+    check(distance <= allowed, f"{name} does not bring a rotated copy of a chain back onto the chain", f"symmetry copy: {name} moves the atoms back", f"at most {allowed}", distance,
+          why="Superposition compares structures and builds models from templates. With the wrong rotation the atoms land far away, though the reported RMSD is small.")
+    check(abs(distance - reported) <= 0.01, f"{name} reports another RMSD than the atoms have after its own rotation", f"symmetry copy: {name} RMSD fits its rotation", distance, reported)
+
+
+def pqr_file(p):
+    """A structure with charges and radii, written as PQR for an electrostatics program and read back."""
+    atoms = build_atoms(p, max_residues=6, hetero=p.bool())
+    structure = to_structure(atoms, "pqr")
+    want = []
+    for k, atom in enumerate(structure.get_atoms()):
+        atom.pqr_charge, atom.radius = p.int(-9999, 9999) / 10000, p.int(5000, 25000) / 10000
+        want.append((atom.get_full_id()[2:], atom.pqr_charge, atom.radius, [round(float(x), 3) for x in atom.coord]))
+    harness.feature("pqr", len(want) > 20)
+    harness.note("PQR atoms", len(want))
+    harness.code("# structure: a small protein whose atoms have the attributes pqr_charge and radius", "io_ = PDBIO(is_pqr=True)", "io_.set_structure(structure)", "handle = io.StringIO()", "io_.save(handle)",
+                 "back = PDBParser(is_pqr=True, QUIET=True).get_structure('pqr', io.StringIO(handle.getvalue()))", "print([(a.id, a.pqr_charge, a.radius, a.coord) for a in back.get_atoms()])",
+                 imports=["import io", "from Bio.PDB import PDBIO, PDBParser"])
+    handle = io.StringIO()
+    with harness.rejects(strict=True) as r:
+        writer = PDBIO(is_pqr=True)
+        writer.set_structure(structure)
+        writer.save(handle)
+        back = PDBParser(is_pqr=True, QUIET=True).get_structure("pqr", io.StringIO(handle.getvalue()))
+    if not r.ok:
+        return
+    got = [(a.get_full_id()[2:], a.pqr_charge, a.radius, [round(float(x), 3) for x in a.coord]) for a in back.get_atoms()]
+    check(got == want, "An atom, a charge or a radius changes when a structure is written as PQR and read back", "pqr: round trip", [w for w, g in zip(want, got) if w != g][:3] or len(want),
+          [g for w, g in zip(want, got) if w != g][:3] or len(got), why="Electrostatics programs compute with the charges and radii in this file.", priority=MID)
+
+
 MODES = [mode_bcif, mode_mmtf, mode_depth, mode_dssp, mode_naccess, mode_psea, mode_fragments, mode_align, mode_entity, mode_mmcif, mode_pdbml, mode_radii]
 
 
@@ -1229,6 +1301,8 @@ def test_one_input(data: bytes) -> None:
     harness.feature("mode", mode.__name__[5:])
     harness.note("mode", mode.__name__[5:])
     mode(p)
+    if p.remaining() and p.int(0, 3) == 3:  # after all other draws, so that saved inputs decode as before
+        p.pick([symmetry_copy, pqr_file])(p)
 
 
 def seeds():
