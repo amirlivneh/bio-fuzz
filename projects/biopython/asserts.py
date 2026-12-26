@@ -239,6 +239,7 @@ assert np.allclose(m, again, atol=1e-4), f"expected the rotation {m.round(3).tol
 assert abs(size - 1) < 1e-6, f"expected a determinant of 1, got {size}"
 """,
     "mapall: *": lambda f: {"fails": "ValueError"} if "ValueError" in f["got"] else ("found", "found"),
+    "strictly_equals: other *": lambda f: "\nassert not found, f'expected False, got {found}'\n",
     # These need a database or a program that the harness stands in for.
     "jaspar: *": KEEP,
     "scop database: *": KEEP,

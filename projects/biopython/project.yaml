@@ -71,4 +71,9 @@ known_when_written:
   - {match: "^wrong result: other ids after (del|a copy)$", how: read, targets: [search_results]}
   - {match: "^wrong result: vectors: (m2rotaxis of a half turn|rotmat is a rotation \\(opposite vectors\\))$", how: read, targets: [internal_coords]}
   - {match: "^wrong result: mapall: lifted rows \\(reverse strand\\)$", how: read, targets: [alignment_ops]}
+  - {match: "^wrong result: copy: coordinates \\(alternate positions\\)$", how: read, targets: [structure_edit]}
+  - {match: "^wrong result: rename a chain: chain of an atom$", how: read, targets: [structure_edit]}
+  - {match: "^wrong result: renumber: residue numbers \\(mixed residue\\)$", how: read, targets: [structure_edit]}
+  - {match: "^wrong result: saved file after a move \\(mixed residue\\)$", how: local run, targets: [structure_edit]}
+  - {match: "^wrong result: strictly_equals: other element$", how: read, targets: [structure_edit]}
   - {match: "^wrong result: GC123 equals direct count \\(RNA\\)$", how: reported, targets: [sequtils]}
