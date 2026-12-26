@@ -77,3 +77,10 @@ known_when_written:
   - {match: "^wrong result: saved file after a move \\(mixed residue\\)$", how: local run, targets: [structure_edit]}
   - {match: "^wrong result: strictly_equals: other element$", how: read, targets: [structure_edit]}
   - {match: "^wrong result: GC123 equals direct count \\(RNA\\)$", how: reported, targets: [sequtils]}
+  - {match: "^wrong result: search after a change$", how: read, targets: [options]}
+  - {match: "^wrong result: split of a batch$", how: read, targets: [options]}
+  - {match: "^wrong result: filter of an empty result$", how: read, targets: [options]}
+  - {match: "^wrong result: do_not_cut of a result$", how: read, targets: [options]}
+  - {match: "^wrong result: nexus tree: preterminal$", how: read, targets: [options]}
+  - {match: "^wrong result: nexus tree: comments written$", how: read, targets: [options]}
+  - {match: "^wrong result: score distribution of a motif$", how: read, targets: [options]}

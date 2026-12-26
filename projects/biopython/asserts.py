@@ -240,6 +240,9 @@ assert abs(size - 1) < 1e-6, f"expected a determinant of 1, got {size}"
 """,
     "mapall: *": lambda f: {"fails": "ValueError"} if "ValueError" in f["got"] else ("found", "found"),
     "strictly_equals: other *": lambda f: "\nassert not found, f'expected False, got {found}'\n",
+    # options
+    "nexus tree: comments written": "\nassert '[&c=1]' in written, f'expected the comments of the nodes, got {written}'\n",
+    "score distribution of a motif": {"fails": "AttributeError"},
     # These need a database or a program that the harness stands in for.
     "jaspar: *": KEEP,
     "scop database: *": KEEP,
