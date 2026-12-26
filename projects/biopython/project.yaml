@@ -85,3 +85,5 @@ known_when_written:
   - {match: "^wrong result: nexus tree: comments written$", how: read, targets: [options]}
   - {match: "^wrong result: score distribution of a motif$", how: read, targets: [options]}
   - {match: "^wrong result: motif search: short piece$", how: local run, targets: [settings]}
+  - {match: "^wrong result: nexml: depths$", how: read, targets: [tree_files]}
+  - {match: "^wrong result: cdao: tree address$", how: read, targets: [tree_files]}
