@@ -30,4 +30,8 @@ targets:
   integration: {timeout: 60}  # Harmony and scrublet on plain Python while fuzzing
   plots: {timeout: 60}  # dendrograms, layouts and doublet scores behind the figures
   trajectory: {timeout: 60}  # UMAP from PAGA positions
+  graph_choice: {timeout: 60}  # UMAP and force-directed layouts
 known_issues: []
+# Seen while the checks were written (see docs/adding-a-project.md).
+known_when_written:
+  - {match: "attempt to get argmax of an empty sequence", how: local run, targets: [graph_choice]}
