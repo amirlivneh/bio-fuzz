@@ -124,7 +124,7 @@ def mode_train(p, seed, work):
         evaluator.add_event_handler(Events.COMPLETED, lambda e: runs.append(e.state.metrics.get("dice")))
         # With decollate=False the output is one dictionary, not a list of them; the default readers expect the list.
         read_loss = (lambda out: out[0]["loss"]) if decollate else (lambda out: out["loss"])
-        logger = H.MetricLogger(evaluator=evaluator, loss_transform=lambda out: read_loss(out).item())
+        logger = H.MetricLogger(evaluator=evaluator, loss_transform=lambda out: float(read_loss(out)))
         hs = [H.StatsHandler(name=None, output_transform=read_loss), logger,
               H.LrScheduleHandler(torch.optim.lr_scheduler.StepLR(opt, step_size=step, gamma=gamma), print_lr=p.bool()),
               H.ValidationHandler(interval=interval, validator=evaluator, epoch_level=epoch_level, exec_at_start=at_start),

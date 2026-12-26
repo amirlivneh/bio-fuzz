@@ -118,6 +118,25 @@ def test_assertion_raised_by_a_library_the_target_called_is_a_target_crash(tmp_p
     assert kind == "crash" and not validation and prio == harness.MID
 
 
+def test_a_library_called_with_wrong_arguments_is_not_a_refusal(tmp_path, monkeypatch):
+    """``json.dumps(x, sort=True)`` inside the project is its mistake; a value that JSON cannot store is a refusal."""
+    pkg = tmp_path / "site-packages" / "proj_calls"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text(
+        "import json\n"
+        "def wrong_call(x):\n    return json.dumps(x, sort=True)\n"
+        "def refused(x):\n    return json.dumps(x)\n")
+    monkeypatch.syspath_prepend(str(pkg.parent))
+    monkeypatch.setattr(harness, "_PACKAGES", ["proj_calls"])
+    import proj_calls
+
+    with harness.rejects(strict=True) as r:
+        proj_calls.refused({1, 2})
+    assert not r.ok
+    with pytest.raises(TypeError), harness.rejects(strict=True):
+        proj_calls.wrong_call([1])
+
+
 def test_minimize_returns_settings_to_defaults_and_shrinks(tmp_path, monkeypatch, capsys):
     def target(data: bytes) -> None:
         p = harness.Params(data)

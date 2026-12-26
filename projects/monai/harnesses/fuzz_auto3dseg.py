@@ -371,6 +371,15 @@ def mode_analyzer(p, seed, work):
             json.dump(datalist, f)
     harness.note("data list", "a JSON file" if as_file else "a dictionary")
     out = os.path.join(work, "stats." + fmt)
+    if fmt == "json":
+        harness.code(
+            "folder = tempfile.mkdtemp()",
+            "nib.save(nib.Nifti1Image(np.random.rand(8, 8, 8), np.eye(4)), f'{folder}/image.nii.gz')",
+            "nib.save(nib.Nifti1Image(np.ones((8, 8, 8), np.uint8), np.eye(4)), f'{folder}/label.nii.gz')",
+            "cases = {'training': [{'image': 'image.nii.gz', 'label': 'label.nii.gz'}], 'testing': []}",
+            "DataAnalyzer(cases, folder, output_path=f'{folder}/stats.json', device='cpu', worker=0, fmt='json').get_all_case_stats()",
+            imports=["import tempfile", "import nibabel as nib", "import numpy as np", "from monai.apps.auto3dseg import DataAnalyzer"],
+        )
     with harness.rejects(strict=True) as r:
         analyzer = DataAnalyzer(os.path.join(work, "datalist.json") if as_file else datalist, work, output_path=out, device="cpu", worker=0, fmt=fmt,
                                 label_key="label" if has_label else None, **kwargs)

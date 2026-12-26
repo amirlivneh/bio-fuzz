@@ -292,11 +292,16 @@ class rejects(contextlib.AbstractContextManager):
         return True
 
 
+# Python's own words for a call with the wrong arguments.
+_WRONG_CALL = re.compile(r"\bgot (an unexpected keyword argument|multiple values for argument)|\bmissing \d+ required |\btakes .*positional arguments? but")
+
+
 def is_refusal(exc: BaseException) -> bool:
     """True when the project, or a library it called, refused the input on purpose.
 
     That is: the innermost frame is a ``raise`` statement of the project, or it is outside the
-    project (the project passed the input on and the library said no).
+    project (the project passed the input on and the library said no). A library that says that it
+    was called with the wrong arguments did not refuse the input: the project made a mistake.
     """
     seen = set()
     while exc.__cause__ is not None and id(exc) not in seen:
@@ -307,6 +312,8 @@ def is_refusal(exc: BaseException) -> bool:
         return True
     f = frames[-1]
     if not _is_target_frame(f.filename):
+        if isinstance(exc, TypeError) and _WRONG_CALL.search(str(exc)):
+            return False  # the project called the library with arguments that it does not have
         return any(_is_target_frame(x.filename) for x in frames)  # a library under the project; not the harness itself
     return (f.line or "").strip().startswith("raise ") and bool(str(exc).strip())
 
