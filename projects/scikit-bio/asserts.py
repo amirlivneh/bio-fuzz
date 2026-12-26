@@ -16,6 +16,9 @@ def blast_column(name):
 
 
 PROOFS = {
+    "input: sparse AnnData": {"fails": "TypeError"},
+    "table_output: pcoa_biplot": {"fails": "AttributeError"},
+    "table_output: permdisp": {"fails": "AttributeError"},
     "blast columns: BTOP": blast_column("btop"),
     "blast columns: title": blast_column("stitle"),
     "lladser_pe: seed": """
