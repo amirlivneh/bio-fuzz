@@ -163,6 +163,8 @@ PROOFS = {
     "phyloxml: seqrecord names": phyloxml_names,
     **{f"symmetry copy: {name} moves the atoms back": '\nassert distance < 1, f"expected atoms that land on the chain, got a distance of {distance:.2f} Angstrom at a reported RMSD of {sup.get_rms():.3f}"\n'
        for name in ("QCPSuperimposer", "SVDSuperimposer")},
+    "snapgene: letters of a feature *": lambda f: f'\nassert letters == {f["expected"]}, f"expected {{{f["expected"]}!r}}, got {{letters!r}}"\n',
+    "twobit: part*": lambda f: f'\nassert part == {f["expected"]}, f"expected {{{f["expected"]}!r}}, got {{part!r}}"\n',
     "csv: sample of each plate": """
 expected = [line.split(",")[1] for line in text.splitlines() if line.startswith("Strain Name")]
 assert samples == expected, f"expected the strains {expected}, got {samples}"

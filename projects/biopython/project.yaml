@@ -62,4 +62,8 @@ known_when_written:
   - {match: "^wrong result: midpoint root$", how: local run, targets: [phylo]}
   - {match: "^wrong result: symmetry copy: QCPSuperimposer moves the atoms back$", how: local run, targets: [structure_tools]}
   - {match: "^wrong result: csv: (sample of each plate|lost fields)$", how: local run, targets: [plates]}
+  - {match: "^wrong result: snapgene: letters of a feature across the origin \\(reverse\\)$", how: read, targets: [fields]}
+  - {match: "^wrong result: twobit: part with a step$", how: local run, targets: [fields]}
+  - {match: "^RuntimeError in .*TwoBitIO.py:__getitem__", how: local run, targets: [fields]}
+  - {match: "^ValueError in .*Align/sam.py:(_read_next_alignment|<genexpr>)", how: read, targets: [fields]}
   - {match: "^wrong result: GC123 equals direct count \\(RNA\\)$", how: reported, targets: [sequtils]}
