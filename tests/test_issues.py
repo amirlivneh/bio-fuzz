@@ -311,3 +311,16 @@ def test_a_closed_issue_with_a_fixed_harness_does_not_hide_the_next_bug():
     gh.issues[0].update(state="closed", state_reason="not_planned", labels=["fuzz-finding", "harness-fixed"])
     done = file_issues(_report(), gh, log=quiet)
     assert len(done["new"]) == 1 and [i["state"] for i in gh.issues] == ["closed", "open"]
+
+
+def test_the_duplicate_cleanup_leaves_an_issue_that_looks_fixed():
+    from biofuzz.issues import close_duplicates
+
+    gh = FakeGitHub()
+    for func in ("_find_gap_open", "_recover_alignments"):
+        file_issues(_report(kind="hang", signature=f"hang in Bio/pairwise2.py:{func}", priority="low"), gh, log=quiet)
+    gh.issues[1]["body"] = gh.issues[1]["body"].replace("_recover_alignments", "_find_gap_open")
+    gh.issues[1]["labels"].append(STALE_LABEL)
+    assert close_duplicates(gh, log=quiet) == []
+    gh.issues[1]["labels"].remove(STALE_LABEL)
+    assert close_duplicates(gh, log=quiet) == [(2, 1)]

@@ -67,6 +67,7 @@ _ORDER = ["low", "mid", "high"]
 BEHAVIOR_CHANGE = "behavior change: "  # how the signature of such a finding starts
 CLOSE_AFTER_PASSES = 3  # passing runs in a row before an issue is closed as fixed
 _PASSES_RE = re.compile(r"<!-- biofuzz-passes: (\d+) -->")
+NOT_FIXED_RE = re.compile(r"<!-- biofuzz-not-fixed: ([0-9a-f]{40}) -->\n?")  # biofuzz.fixed looked at this commit in vain
 FIND_FIX = "<!-- biofuzz-find-fix -->"  # closed as fixed; biofuzz.fixed replaces it by what fixed it
 _FOUND_RE = re.compile(r"^### How it was found\n.*?(?=^(?:### |<!-- ))", re.DOTALL | re.MULTILINE)
 _FIXED_RE = re.compile(r"<!-- biofuzz-fixed:start -->.*?<!-- biofuzz-fixed:end -->", re.DOTALL)
@@ -786,9 +787,14 @@ def close_duplicates(api: Api, project: str = "", pause: float = 0, limit: int =
     """Close every open issue whose bug has another open issue. Returns [(closed, kept)].
 
     Jobs that fuzz two targets at once can both file a bug, and issues from before the bug keys were filed per
-    message. An issue that a person verified is kept before others, then one that is not unverified, then the oldest."""
+    message. An issue that a person verified is kept before others, then one that is not unverified, then the oldest.
+
+    An issue whose input stopped failing is left out: verify-issues closes it as fixed when that holds, and closing it
+    here would lose what fixed it."""
     groups: dict[str, list[dict]] = {}
     for issue in _list_issues(api, state="open"):
+        if STALE_LABEL in _label_names(issue) and not VERIFIED_LABELS & set(_label_names(issue)):
+            continue
         key = issue_key(issue)
         if key and (not project or key.split("|", 1)[0] == project):
             groups.setdefault(key, []).append(issue)
@@ -839,8 +845,10 @@ def bisect_block(lines: list[str], fingerprint: str) -> str:
                       "<!-- biofuzz-bisect:end -->"])
 
 
-def update_fixed(api: Api, issue: dict, lines: list[str], dry_run: bool = False, log=print) -> None:
-    """Write the *Fixed by* section into a closed issue. One that was reopened meanwhile is left alone."""
+def update_fixed(api: Api, issue: dict, lines: list[str], dry_run: bool = False, log=print, complete: bool = False) -> None:
+    """Write the *Fixed by* section into a closed issue. One that was reopened meanwhile is left alone.
+
+    ``complete`` also changes the reason of the closing from *not planned* to *completed*."""
     num = issue["number"]
     now = issue if dry_run else api("GET", f"issues/{num}", None) or issue
     if now["state"] != "closed":
@@ -851,10 +859,21 @@ def update_fixed(api: Api, issue: dict, lines: list[str], dry_run: bool = False,
         "\n### What goes wrong", "\n" + block + "\n\n### What goes wrong", 1)
     if new == old:  # another layout
         new = block + "\n\n" + old if not _FIXED_RE.search(old) else old
-    log(f"#{num}: \"Fixed by\" written")
+    new = NOT_FIXED_RE.sub("", new)
+    log(f"#{num}: \"Fixed by\" written" + (", closed as completed" if complete else ""))
+    reason = {"state": "closed", "state_reason": "completed"} if complete else {}
     if not dry_run:
-        api("PATCH", f"issues/{num}", {"body": new})
-    issue["body"] = new
+        api("PATCH", f"issues/{num}", {"body": new, **reason})
+    issue.update({"body": new, **reason})
+
+
+def mark_not_fixed(api: Api, issue: dict, commit: str, dry_run: bool = False) -> None:
+    """Remember in an issue closed as not planned that ``commit`` does not fix it, so that only later changes are searched."""
+    if dry_run:
+        return
+    body = f"<!-- biofuzz-not-fixed: {commit} -->\n" + NOT_FIXED_RE.sub("", issue.get("body") or "")
+    api("PATCH", f"issues/{issue['number']}", {"body": body})
+    issue["body"] = body
 
 
 def bisect_fingerprint(issue: dict) -> str:

@@ -11,10 +11,17 @@ today either, these are tried one after the other, and the issue says which one 
 * the dependencies of the day of the last failure: a new release of one of them fixed it;
 * bio-fuzz itself as it was in that run: a check changed, so the project was not at fault or is not checked;
 * neither brings the failure back: it does not depend on the saved input alone, and no commit is named.
+
+Today's harness can refuse an input that the harness of that run still tested. So before a dependency or a check
+is named, the project's commits are also searched with the harness of that run.
+
+An issue closed as *not planned*, as a duplicate or by the review, can be fixed upstream too. Such an issue is
+searched when upstream changed a file that it names, and becomes *completed* only when a commit fixed it.
 """
 
 from __future__ import annotations
 
+import base64
 import datetime
 import re
 import subprocess
@@ -28,6 +35,7 @@ from .bisect import DIFFERS, FAILS, PASSES, REFUSES, UNKNOWN, Answer, Dependenci
 from .project import Project, load_project
 
 HERE = Path(__file__).resolve().parent.parent  # bio-fuzz's own repository
+CLOSED_SHARE = 4  # at most 1/4 of the time goes to issues closed as not planned
 TRIES = 3  # replays before "it does not fail" is believed of the commit that did fail
 
 
@@ -67,8 +75,10 @@ def still_fails(judge: Judge, commit: str, python: Path | None = None) -> bool:
     return any(judge.replay(commit, python).state == PASSES for _ in range(TRIES))
 
 
-def find(history: History, make_deps, judge: FixJudge, dev: str, seen: str, date: str, own: str = "") -> Fix:
-    """``make_deps`` returns the Dependencies; ``own`` is the bio-fuzz commit that saw the last failure."""
+def find(history: History, make_deps, judge: FixJudge, dev: str, seen: str, date: str, own: str = "", only_commits: bool = False) -> Fix:
+    """``make_deps`` returns the Dependencies; ``own`` is the bio-fuzz commit that saw the last failure.
+
+    ``only_commits``: do not look for a dependency or a changed check when no commit of the project fixed it."""
     first = judge(dev)  # first, because the first replay sets what later ones are compared with
     if first.state != FAILS:
         return Fix("none", Result("no-failure", why=first.why, kind=first.state))
@@ -77,6 +87,17 @@ def find(history: History, make_deps, judge: FixJudge, dev: str, seen: str, date
         return Fix("elsewhere", seen=seen)
     if history.tree(seen) != history.tree(dev) and still_fails(judge, seen):
         return Fix("commit", bisect.search(history, judge, dev, base=seen), seen, date)
+    project = own_project(history, own) if own and history.tree(seen) != history.tree(dev) else None
+    if project and judge.target in project.targets:
+        then = FixJudge(history, judge.python, judge.target, judge.signature, judge.data, judge.upstream, judge.deadline)
+        then.project, then.constants = project, then.constants.with_suffix(".own.json")
+        passes = then(dev).state == FAILS and still_fails(then, seen)
+        result = bisect.search(history, then, dev, base=seen) if passes else None
+        judge.replays += then.replays
+        if result:
+            return Fix("commit", replace(result, setting=f"the checks of bio-fuzz of the last failure (`{own[:10]}`)"), seen, date)
+    if only_commits:
+        return Fix("unstable", seen=seen, date=date)
     also = []
     if date:
         deps = make_deps()
@@ -102,6 +123,16 @@ def find(history: History, make_deps, judge: FixJudge, dev: str, seen: str, date
 
 def _own_git(*args: str) -> str:
     return subprocess.run(["git", "-C", str(HERE), *args], capture_output=True, text=True).stdout.strip()
+
+
+def own_project(history: History, own: str) -> Project | None:
+    """The project with the harnesses of the bio-fuzz commit ``own``."""
+    inside, root = history.project.path.relative_to(HERE), history.root / "own" / own
+    if not root.exists():
+        root.mkdir(parents=True)
+        subprocess.run(["bash", "-o", "pipefail", "-c", 'git -C "$1" archive "$2" -- "$3" | tar -x -C "$4"', "_",
+                        str(HERE), own, str(inside), str(root)], capture_output=True)
+    return load_project(root / inside) if (root / inside / "project.yaml").exists() else None
 
 
 def own_change(history: History, judge: Judge, seen: str, own: str) -> str | None:
@@ -205,18 +236,59 @@ def closed_issues(api, project: Project, only: list[int] | None) -> list[tuple[d
             and (i["number"] in only if only else issues.FIND_FIX in i["body"])]
 
 
+def _signature(issue: dict) -> str:
+    """project|target|signature, also of a duplicate, whose marker was taken away."""
+    m = issues._DUPLICATE_RE.search(issue.get("body") or "")
+    return issues.issue_signature(issue) or (m.group(2) if m else "")
+
+
+def not_planned_issues(api, project: Project, history: History, dev: str, only: list[int] | None) -> list[tuple[dict, bytes]]:
+    """Issues closed as not planned that a later upstream commit may have fixed.
+
+    That is: upstream changed a file that the issue names, or the issue is a duplicate of one that is fixed. A wrong
+    result without a traceback names no file, so it is searched only by hand (``only``)."""
+    listed = issues._list_issues(api, state="closed")
+    fixed = {i["number"] for i in listed if i.get("state_reason") == "completed"}
+    changed: dict[str, list[str]] = {}
+    out = []
+    for issue in listed:
+        text = issue.get("body") or ""
+        parts, saved = _signature(issue).split("|", 2), issues._INPUT_RE.search(text)
+        if (issue.get("state_reason") not in ("not_planned", "duplicate") or only and issue["number"] not in only or not saved
+                or len(parts) < 3 or parts[0] != project.name or parts[2].startswith(issues.BEHAVIOR_CHANGE)
+                or issues.HARNESS_FIXED_LABEL in issues._label_names(issue)):  # the check was wrong, not the project
+            continue
+        base = failed_at(issue)
+        if base not in changed:
+            names = history.git("diff", "--name-only", base, dev, "--", *history.paths, check=False).split() if base else []
+            changed[base] = [n.removeprefix("src/") for n in names]
+        original = issues._DUPLICATE_RE.search(text)
+        if changed[base] and (only or original and int(original.group(1)) in fixed or any(n in text for n in changed[base])):
+            out.append((issue, base64.b64decode(saved.group(1))))
+    return out
+
+
+def failed_at(issue: dict) -> str:
+    """The latest upstream commit known to have the bug."""
+    m = issues.NOT_FIXED_RE.search(issue.get("body") or "")
+    return m.group(1) if m else last_seen(issue.get("body") or "")[0]
+
+
 def run(project: Project, api, dev: str, root: Path, python: Path, seconds: float = 5400, only: list[int] | None = None,
         shard: str = "", dry_run: bool = False, log=print) -> dict[int, Fix]:
     """Write *Fixed by* into every issue that waits for it, until the time is up."""
     deadline, done = time.time() + seconds, {}
+    history = History(project, root / project.name, python, log=log)
     todo = closed_issues(api, project, only)
+    rest = not_planned_issues(api, project, history, dev, only)
+    not_planned = {i["number"] for i, _ in rest}
+    todo += rest
     if shard:
         i, n = (int(x) for x in shard.split("/"))
         todo = [x for x in todo if x[0]["number"] % n == i % n]
     if not todo:
         return done
-    log(f"{project.name}: {len(todo)} closed issues to search")
-    history = History(project, root / project.name, python, log=log)
+    log(f"{project.name}: {len(todo)} closed issues to search, {len(todo) - sum(i['number'] in not_planned for i, _ in todo)} of them closed as fixed")
     upstream = history.upstream(dev)
     deps: list[Dependencies] = []
 
@@ -225,9 +297,11 @@ def run(project: Project, api, dev: str, root: Path, python: Path, seconds: floa
             deps.append(Dependencies(history, python, dev, history.root / "deps", log=log))
         return deps[0]
 
+    started_all = time.time()
     for issue, data in todo:
-        _, target, signature = issues.issue_signature(issue).split("|", 2)
+        _, target, signature = _signature(issue).split("|", 2)
         number, started = issue["number"], time.time()
+        rejected = number in not_planned
         try:
             if signature.startswith(issues.BEHAVIOR_CHANGE):
                 fix, replays = Fix("versions"), 0
@@ -237,8 +311,10 @@ def run(project: Project, api, dev: str, root: Path, python: Path, seconds: floa
             else:
                 seen, run_id = last_seen(issue["body"])
                 info = _run_info(api, run_id, log)
-                judge = FixJudge(history, python, target, signature, data, str(upstream), deadline)
-                fix = find(history, make_deps, judge, dev, seen, (info.get("created_at") or "")[:10], info.get("head_sha") or "")
+                until = started_all + seconds / CLOSED_SHARE if rejected and not only else deadline
+                judge = FixJudge(history, python, target, signature, data, str(upstream), min(until, deadline))
+                fix = find(history, make_deps, judge, dev, failed_at(issue) if rejected else seen,
+                           (info.get("created_at") or "")[:10], info.get("head_sha") or "", only_commits=rejected)
                 replays = judge.replays
         except bisect.OutOfTime:
             log(f"#{number}: no time left; the next run searches it")
@@ -247,12 +323,16 @@ def run(project: Project, api, dev: str, root: Path, python: Path, seconds: floa
             log(f"#{number}: the search failed: {type(e).__name__}: {e}")
             continue
         done[number] = fix
+        if rejected and (fix.cause != "commit" or fix.result.status in ("unstable", "oldest")):
+            log(f"#{number}: closed as not planned, and no commit up to {dev[:10]} fixed it")
+            issues.mark_not_fixed(api, issue, dev, dry_run=dry_run)
+            continue
         if fix.cause == "none":  # fuzzing reopens the issue if it finds the bug again
             log(f"#{number}: the input does not pass at {dev[:10]}: {fix.result.kind} {fix.result.why}")
             continue
         lines = lines_for(project, history, fix, dev)
         log(f"#{number}: {fix.cause} ({replays} replays, {time.time() - started:.0f} s)\n  " + "\n  ".join(lines))
-        issues.update_fixed(api, issue, lines, dry_run=dry_run, log=log)
+        issues.update_fixed(api, issue, lines, dry_run=dry_run, log=log, complete=rejected)
     return done
 
 

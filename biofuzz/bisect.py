@@ -317,6 +317,7 @@ class Judge:
     def __init__(self, history: History, python: Path, target: str, signature: str, data: bytes, upstream: str = "",
                  deadline: float = float("inf")):
         self.history, self.python, self.target = history, python, target
+        self.project = history.project  # its harnesses; biofuzz.fixed also takes those of an older bio-fuzz
         self.signature, self.data, self.upstream, self.deadline = signature, data, upstream, deadline
         self.reference: dict | None = None
         self.defaults = ""  # the development branch's default arguments, see biofuzz.shim
@@ -344,7 +345,7 @@ class Judge:
                    "PYTHONSAFEPATH": "1", "BIOFUZZ_UPSTREAM": self.upstream, "BIOFUZZ_DEFAULTS": self.defaults,
                    "BIOFUZZ_CONSTANTS": str(self.constants),
                    "BIOFUZZ_OLD_NAMES": json.dumps(self.history.project.renamed_parameters)}
-            result = readiness.replay(python, self.history.project, self.target, self.data,
+            result = readiness.replay(python, self.project, self.target, self.data,
                                       runner=["-m", "biofuzz.shim", str(out)], extra_env=env,
                                       patient=not self.signature.startswith("hang"))
             try:

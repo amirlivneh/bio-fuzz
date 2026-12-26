@@ -135,3 +135,48 @@ def test_a_changed_check_of_bio_fuzz_is_named(tmp_path, monkeypatch):
     judge = fixed.FixJudge(history, Path(sys.executable), "t", "wrong result: x", b"")
     fix = fixed.find(history, None, judge, dev, dev, "", ids[0])
     assert (fix.cause, fix.own) == ("check", ids[2])
+
+
+def _add_target(project):
+    project.harness_dir.mkdir(parents=True)
+    (project.harness_dir / "fuzz_t.py").touch()
+
+
+def test_the_harness_of_the_last_failure_finds_a_fix_that_todays_harness_hides(make, monkeypatch):
+    history, ids, judge = make("bug", "bug", "fine")
+    old = Project(name="demo", path=history.project.path / "old", repo="", packages=["demo"])
+    _add_target(old)
+    monkeypatch.setattr(fixed, "own_project", lambda history, own: old)
+    real = bisect.Judge.replay
+    monkeypatch.setattr(bisect.Judge, "replay", lambda self, commit, python=None: real(self, commit) if self.project is old else Answer(PASSES))
+    fix = fixed.find(history, None, judge, ids[-1], ids[0], "", "a" * 40)
+    assert (fix.cause, fix.result.commit) == ("commit", ids[2])
+
+
+def _closed(number, seen, body="File demo/__init__.py", marker="biofuzz-signature: demo|t|x", labels=()):
+    text = f"<!-- {marker} -->\n<!-- biofuzz-input: eA== -->\n\n### What goes wrong\n\n{body}\n- Last seen: x/commit/{seen}\n"
+    return {"number": number, "state": "closed", "state_reason": "not_planned", "body": text, "labels": [{"name": n} for n in labels]}
+
+
+@pytest.mark.parametrize("last,reason", [("fine", "completed"), ("bug", "not_planned")])
+def test_an_issue_closed_as_not_planned_is_completed_when_a_commit_fixed_it(make, tmp_path, monkeypatch, last, reason):
+    history, ids, _ = make("bug", last)
+    _add_target(history.project)
+    monkeypatch.setattr(fixed, "History", lambda *a, **kw: history)
+    listed = [_closed(1, ids[0]), _closed(2, ids[0], marker="biofuzz-duplicate-of: #1 demo|t|x"), _closed(3, ids[0], body="no file"),
+              _closed(4, ids[0], labels=["harness-fixed"]), _closed(5, ids[1])]
+
+    def api(method, path, body=None):
+        if path.startswith("issues?"):
+            return listed
+        if method == "PATCH":
+            next(i for i in listed if path == f"issues/{i['number']}").update(body)
+        return None
+
+    def search():
+        return sorted(fixed.run(history.project, api, ids[-1], tmp_path, Path("python"), log=lambda *_: None))
+
+    assert search() == [1, 2]
+    assert [i["state_reason"] for i in listed] == [reason, reason] + ["not_planned"] * 3
+    assert ("### Fixed by" in listed[1]["body"]) == (last == "fine")
+    assert search() == []  # not again before upstream changes

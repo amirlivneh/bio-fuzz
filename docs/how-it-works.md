@@ -252,6 +252,13 @@ can also say that:
   passes with today's;
 * no commit is named: the input does not fail every time on the commit of the last failure either.
 
+Today's harness can refuse an input that an older harness tested. The search then uses the harness of the last failure.
+
+An issue closed as *not planned*, as a duplicate or by the review, can be fixed upstream too. When upstream changes a
+file that such an issue names, or fixes the issue that it duplicates, the same job searches it. If a commit fixed it, the
+issue changes to *completed* and names the commit. Otherwise nothing visible changes. An issue with the label
+`harness-fixed` is not searched, and a wrong result, which names no file, only by hand.
+
 `biofuzz bisect --issue` accepts the number of a closed issue too.
 
 New issues start as `triage: unverified`. Two labels say who found that the bug is real:

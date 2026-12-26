@@ -22,7 +22,8 @@ leave the label on the others.
 
 bio-fuzz never opens or reopens an issue for a bug whose issue was closed as *not planned*. So closing keeps this bug
 away, and the harness fix keeps its relatives away. Close as *not planned* only, never as *completed*: a completed
-issue opens again at the next hit.
+issue opens again at the next hit. The exception is a bug that an upstream commit fixed: close it as *completed*. The
+`bisect` job corrects most issues where this was missed ([how](how-it-works.md#which-commit-fixed-the-bug)).
 
 The name of a wrong result often covers more than one bug, for example "indexing equals NumPy indexing". When the
 harness fix makes the saved input pass, add the label `harness-fixed` to the closed issue. The next failure of that
