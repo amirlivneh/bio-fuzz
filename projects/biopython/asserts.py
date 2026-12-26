@@ -252,4 +252,6 @@ assert abs(size - 1) < 1e-6, f"expected a determinant of 1, got {size}"
     "pdb: *": KEEP,
     "entrez: *": KEEP,
     "blast: polling ends": KEEP,
+    # settings
+    "motif search: short piece": {"fails": "ValueError"},
 }

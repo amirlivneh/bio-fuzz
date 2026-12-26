@@ -84,3 +84,4 @@ known_when_written:
   - {match: "^wrong result: nexus tree: preterminal$", how: read, targets: [options]}
   - {match: "^wrong result: nexus tree: comments written$", how: read, targets: [options]}
   - {match: "^wrong result: score distribution of a motif$", how: read, targets: [options]}
+  - {match: "^wrong result: motif search: short piece$", how: local run, targets: [settings]}
