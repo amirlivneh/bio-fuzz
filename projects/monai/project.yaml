@@ -64,4 +64,6 @@ known_when_written:
   - {match: "^wrong result: likelihood: latent ranges$", how: read, targets: [settings]}
   - {match: "trilinear mode needs ND input", how: local run, targets: [settings]}
   - {match: "'builtin_function_or_method' object has no attribute 'tolist'", how: local run, targets: [settings]}
+  - {match: "^wrong result: extent: center$", how: read, targets: [functions]}
+  - {match: "^wrong result: weighted crop: every window$", how: read, targets: [functions]}
 known_issues: []
