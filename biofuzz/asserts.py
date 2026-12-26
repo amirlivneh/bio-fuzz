@@ -366,6 +366,7 @@ def load(project_dir: Path) -> dict[str, Proof]:
       check got. The comparison with the expected value is written here;
     * a text: the last lines of the script, with an ``assert`` of the correct behavior. For values that are no plain data;
     * ``{"script": text, "then": proof}``: another script, when the lines of the harness do not run alone;
+      With ``"tries": 5`` the new script gets five runs to fail, for a bug that does not show in every run;
     * ``{"fails": "NameError"}``: the script stays, because it already ends with this error (a regular expression);
     * ``KEEP``: leave the script alone, because it needs a server or a program;
     * a function of the finding that returns one of these, or None when it does not know this case.
@@ -454,7 +455,9 @@ def add(finding: dict, proofs: dict[str, Proof] | None = None, checkout: Path | 
         pair = _scripts(script, proof, finding)
         if pair:
             new, twin = pair
-            end = outcome(new, files, checkout)
+            for _ in range(proof.get("tries", 1) if isinstance(proof, dict) else 1):
+                if (end := outcome(new, files, checkout)) != "passed":
+                    break
             if end != "AssertionError" and not _reported(end, finding):
                 return f"kept: with an assert the script ends with {end}"
             if twin and (end := outcome(twin, files, checkout)) != "passed":

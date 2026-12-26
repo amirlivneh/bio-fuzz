@@ -27,7 +27,79 @@ assert "(" in str(query), f"expected the parentheses of the query in its text, g
 """}
 
 
+def written_and_read(read, value):
+    """The content of a file after it is written and read again."""
+    return f"""
+import io
+
+buffer = io.StringIO()
+file.write(buffer)
+again = {read.format("io.StringIO(buffer.getvalue())")}
+expected, got = {value.format("file")}, {value.format("again")}
+assert got == expected, f"expected {{expected}}, got {{got}}"
+"""
+
+
+def genbank_delete(f):
+    i = re.search(r"^del file\[(\d+)\]", f["reproducer"], re.MULTILINE).group(1)
+    return f"""
+expected = fields[:{i}] + fields[{i} + 1 :]
+left = [file[i] for i in range(len(file))]
+assert left == expected, f"expected {{expected}}, got {{left}}"
+"""
+
+
+def gff_record(condition, expected):
+    """The script puts record number i in its own place."""
+    def proof(f):
+        i = re.search(r"^file\[(\d+)\] = record", f["reproducer"], re.MULTILINE).group(1)
+        return f"""
+try:
+    again = file[{i}]
+except Exception as error:
+    again = error
+assert {condition}, f"expected {expected}, got {{again!r}}"
+"""
+    return proof
+
+
+def accepted_model(f):
+    return f"""
+try:
+    pdbx.get_structure(file, model={f["got"]})
+except ValueError:
+    pass
+else:
+    assert False, "expected a ValueError for model {f["got"]}, got a structure"
+"""
+
+
+FASTQ = "[(name, sequence, scores.tolist()) for name, (sequence, scores) in {}.items()]"
+GFF_FIELDS = ["seqid", "source", "type", "start", "end", "strand", "phase", "attributes"]
+
 PROOFS = {
+    # seq_files
+    "FASTA records round trip": written_and_read("fasta.FastaFile.read({})", "list({}.items())"),
+    "FASTQ records round trip": written_and_read("fastq.FastqFile.read({}, offset=33)", FASTQ),
+    "GenBank fields round trip": written_and_read("gb.GenBankFile.read({})", "[{0}[i] for i in range(len({0}))]"),
+    "GFF3 records round trip": written_and_read("gff.GFFFile.read({})", "list({})"),
+    "ClustalW alignments round trip": ("rows", "again.get_gapped_sequences()", """import io
+buffer = io.StringIO()
+new.write(buffer)
+again = clustal.get_alignment(clustal.ClustalFile.read(io.StringIO(buffer.getvalue())))"""),
+    "FASTA delete": ("records", "[list(record) for record in file.items()]"),
+    "GenBank delete": genbank_delete,
+    "GFF3 record can be read again": gff_record("not isinstance(again, Exception)", "{record}"),
+    "GFF3 record replaced by itself": gff_record(
+        f"all(str(getattr(again, k)).strip() == str(getattr(record, k)).strip() for k in {GFF_FIELDS})", "{record}"),
+    # struct_extras
+    "cif fields: model accepted": accepted_model,
+    "stacks: repeat type": """
+try:
+    struc.repeat(stack.coord, stack.coord[None])  # an array of coordinates is no structure
+except TypeError:
+    pass
+""",
     # interfaces: the checks need PyMOL's scene
     "pymol: where": ("out", "out"),
     "pymol: *": KEEP,

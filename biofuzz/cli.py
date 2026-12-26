@@ -243,7 +243,10 @@ def cmd_refresh_scripts(a) -> int:
         target, sig = issues.issue_signature(issue).split("|", 2)[1:]
         if target not in project.targets or not sig.startswith("wrong result") or a.issue and issue["number"] not in a.issue:
             continue
-        _, finding = _replay_alone(project, target, data)
+        for _ in range(8 if a.issue else 1):  # a bug can show in some runs only
+            _, finding = _replay_alone(project, target, data)
+            if finding and finding.get("signature") == sig:
+                break
         if not finding or finding.get("signature") != sig:
             state = "left alone: its input gives another result now"
         else:

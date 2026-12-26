@@ -74,6 +74,14 @@ Then prevent the next one. Where the harness checks one result in several ways, 
 input, or give the related checks one `check` name. Where a broken value fails later in many places, check it once
 at its source. Where the bug key separates two forms of one error, change `biofuzz/bugs.py` and add a test.
 
+## Give each script an assert
+
+For each wrong result that stays open, look for the line "This script has no `assert`". It means that the script does
+not show the value that the check compared. Add the missing step to `harness.code` in the harness, or say how to
+compute the value in `projects/<name>/asserts.py` ([how](adding-a-project.md)). Cover the other checks of the same file
+too. After the push, start the `refresh-scripts` workflow with these issue numbers. Keep the `print` only when the
+script needs a server, a program or a download.
+
 ## Issues that closed as fixed
 
 Look at the issues that closed as *completed* in the last days. When upstream did not change the function, run the

@@ -92,6 +92,7 @@ def test_one_input(data: bytes) -> None:
             (fasta.get_a3m_alignments if fmt == "a3m" else fasta.get_alignment)(file)
         if items and all(v.strip() for _, v in items):
             name = items[option % len(items)][0]
+            harness.code(f"del file[{name!r}]")
             del file[name]
             left = [x for x in items if x[0] != name]
             harness.check(list(file.items()) == left, "Deleting a FASTA record changes other records", check="FASTA delete", expected=left, got=list(file.items()), why=WHY)
@@ -106,7 +107,8 @@ def test_one_input(data: bytes) -> None:
     elif fmt in ("genbank", "genpept"):
         genbank(file, option, "gp" if fmt == "genpept" else "gb")
     elif fmt == "multi":
-        for f in file[:4]:
+        for k, f in enumerate(file[:4]):
+            harness.code(f"file = list(gb.MultiFile.read(open('input.{fmt}', encoding='latin-1')))[{k}]")
             genbank(f, option, "gp")
     elif fmt == "gff":
         items = list(file)
@@ -115,6 +117,7 @@ def test_one_input(data: bytes) -> None:
             gff.get_annotation(file)
         if items:
             i = option % len(items)
+            harness.code(f"record = file[{i}]", f"file[{i}] = record")
             with harness.rejects() as r:
                 file[i] = items[i]
             if r.ok:
@@ -133,6 +136,7 @@ def test_one_input(data: bytes) -> None:
             with harness.rejects() as r:
                 alignment = clustal.get_alignment(file)
             if r.ok:
+                harness.code("alignment = clustal.get_alignment(file)", "new = clustal.ClustalFile()", "clustal.set_alignment(new, alignment, list(file))")
                 new = clustal.ClustalFile()
                 clustal.set_alignment(new, alignment, [k for k, _ in items])
                 got = clustal.get_alignment(clustal.ClustalFile.read(io.StringIO(text_of(new))))
@@ -165,6 +169,7 @@ def genbank(file, option, kind):
             get(file)
     if fields:
         i = option % len(fields)
+        harness.code("fields = [file[i] for i in range(len(file))]", f"del file[{i}]")
         del file[i]
         left = [file[j] for j in range(len(file))]
         harness.check(left == fields[:i] + fields[i + 1:], "Deleting a GenBank field changes other fields", check="GenBank delete", expected=[f.name for f in fields[:i] + fields[i + 1:]],

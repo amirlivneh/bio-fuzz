@@ -394,6 +394,11 @@ def fuzz_reactions(flags: int, mode_byte: int, rxns: list[str]) -> None:
     got_batch = collate_cuik_batch(cuik_ds.__getitems__(order))
     _compare_graph("reaction dataset", want_batch.bmg, got_batch.bmg, atom_blocks, bond_blocks, len(order))
     _compare_batches("reaction", want_batch, got_batch, order)
+    harness.code("lazy = [LazyReactionDatapoint(r, p, _keep_h=keep_h, _add_h=add_h, y=np.array([0.0])) for r, p in pairs]",
+                 "dataset = CuikmolmakerReactionDataset(lazy, CuikmolmakerCGRFeaturizer(mode, rxn_mode, keep_h=keep_h, add_h=add_h))",
+                 f"one = dataset[{order[0]}].mg",
+                 f"ref = plain(tuple(make_mol(s, keep_h, add_h) for s in pairs[{order[0]}]))",
+                 imports=["from chemprop.data.datapoints import LazyReactionDatapoint", "from chemprop.data.datasets import CuikmolmakerReactionDataset"])
     one, ref = cuik_ds[order[0]], plain_ds[order[0]]
     harness.check(np.allclose(one.mg.V, ref.mg.V, atol=1e-6) and np.allclose(one.mg.E, ref.mg.E, atol=1e-6)
                   and np.array_equal(one.mg.edge_index, ref.mg.edge_index),

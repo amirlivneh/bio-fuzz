@@ -148,7 +148,7 @@ def sparse_ds(p):
             got = ds[key]
         if r.ok:
             g = adgen._dense(got)
-            if g.ndim == 1:
+            if g.ndim < 2:  # SciPy gives a number for two integers too
                 g = g.reshape(want.shape) if g.size == want.size else g
             harness.check(adgen.same_array(want, g), f"Indexing a {fmt.upper()} sparse_dataset differs from indexing the matrix in memory",
                           check="sparse_dataset indexing", expected=f"shape {want.shape}: {want.tolist()}", got=f"shape {g.shape}: {g.tolist()}",
@@ -169,7 +169,7 @@ def backed(p):
         adata.write_h5ad(path)
     if not r.ok:
         return
-    harness.code(f"adata.write_h5ad({path!r})", f"b = ad.read_h5ad({path!r}, backed='r')")
+    harness.code("adata.write_h5ad('b.h5ad')", "b = ad.read_h5ad('b.h5ad', backed='r')")
     b = ad.read_h5ad(path, backed="r")
     X = adgen._dense(adata.X)
     try:
@@ -233,7 +233,7 @@ def backed(p):
                 harness.check(adgen.same_array(X, df.to_numpy()), "to_df of a backed AnnData differs from X", check="backed to_df")
         else:
             out = os.path.join(TMP, "copy.h5ad")
-            harness.code(f"b.write_h5ad({out!r})", f"back = ad.read_h5ad({out!r})")
+            harness.code("b.write_h5ad('copy.h5ad')", "back = ad.read_h5ad('copy.h5ad')")
             with harness.rejects(strict=True) as r:
                 b.write_h5ad(out)
             if r.ok:

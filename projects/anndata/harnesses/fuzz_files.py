@@ -458,6 +458,11 @@ def _walk_h5(f):
     return sorted(out)
 
 
+def _replacing(name: str, value: str) -> list[str]:
+    """The code that puts other values in the place of a dataset, with the same attributes."""
+    return [f"attrs = dict(f[{name!r}].attrs)", f"del f[{name!r}]", f"f[{name!r}] = {value}", f"f[{name!r}].attrs.update(attrs)"]
+
+
 def damaged(p, adata):
     if any("/" in str(k) for k in adata.uns):
         return
@@ -467,7 +472,7 @@ def damaged(p, adata):
         adata.write_h5ad(path) if fmt == "h5ad" else adata.write_zarr(path)
     if not r.ok:
         return
-    done = []
+    done, lines = [], []  # what was damaged, and the code that does it
     f = h5py.File(path, "r+") if fmt == "h5ad" else zarr.open_group(path, mode="r+", use_consolidated=False)
     try:
         if fmt == "h5ad":
@@ -483,23 +488,30 @@ def damaged(p, adata):
             node = f[name] if name else f
             how = p.pick(["delete", "type", "version", "drop_attr", "shape", "rename", "replace", "codes"])
             attrs = node.attrs
+            where = f"f[{name or '/'!r}].attrs"
             if how == "delete" and name:
                 del f[name]
+                lines.append(f"del f[{name!r}]")
                 names = [x for x in names if x != name and not x.startswith(name + "/")]
             elif how == "type" and "encoding-type" in attrs:
                 attrs["encoding-type"] = p.pick(["array", "csr_matrix", "csc_matrix", "dataframe", "dict", "categorical", "string", "string-array",
                                                  "nullable-integer", "numeric-scalar", "anndata", "raw", "awkward-array", "nonsense"])
+                lines.append(f"{where}['encoding-type'] = {str(attrs['encoding-type'])!r}")
             elif how == "version" and "encoding-version" in attrs:
                 attrs["encoding-version"] = p.pick(["0.1.0", "0.2.0", "0.3.0", "9.9.9", ""])
+                lines.append(f"{where}['encoding-version'] = {str(attrs['encoding-version'])!r}")
             elif how == "drop_attr" and len(list(attrs)):
                 key = p.pick(sorted(attrs))
                 del attrs[key]
                 how = f"drop_attr {key}"
+                lines.append(f"del {where}[{key!r}]")
             elif how == "shape" and "shape" in attrs:
                 attrs["shape"] = [int(x) + p.pick([-1, 1, 7]) for x in attrs["shape"]]
+                lines.append(f"{where}['shape'] = {[int(x) for x in attrs['shape']]}")
             elif how == "rename" and name and fmt == "h5ad":
                 new = name + "_moved"
                 f.move(name, new)
+                lines.append(f"f.move({name!r}, {new!r})")
                 names = [x for x in names if x != name and not x.startswith(name + "/")]
             elif how == "replace" and name and fmt == "h5ad" and isinstance(node, h5py.Dataset):
                 a = dict(attrs)
@@ -507,6 +519,7 @@ def damaged(p, adata):
                 f[name] = np.ones(p.int(0, 4), dtype=p.pick(["int64", "float32", "bool"]))
                 for k, v in a.items():
                     f[name].attrs[k] = v
+                lines += _replacing(name, f"np.ones({len(f[name])}, dtype={str(f[name].dtype)!r})")
             elif how == "codes" and name.endswith("codes") and fmt == "h5ad":
                 a = dict(attrs)
                 vals = node[()]
@@ -514,6 +527,7 @@ def damaged(p, adata):
                 f[name] = (vals.astype("int64") + p.pick([1, 50, -5])).astype(vals.dtype)
                 for k, v in a.items():
                     f[name].attrs[k] = v
+                lines += _replacing(name, f"np.array({f[name][()].tolist()}, dtype={str(vals.dtype)!r})")
             else:
                 continue
             done.append(f"{how}: {name or '/'}")
@@ -523,8 +537,12 @@ def damaged(p, adata):
     if not done:
         return
     harness.note("damage", done)
-    harness.code(f"# the object is written to damaged.{fmt}, then damaged: {done!r}", f"back = ad.read_{fmt}('damaged.{fmt}')")
     reader = p.pick(["plain", "plain", "backed", "lazy"])
+    opened = "h5py.File('damaged.h5ad', 'r+')" if fmt == "h5ad" else "zarr.open_group('damaged.zarr', mode='r+', use_consolidated=False)"
+    source = ("h5py.File('damaged.h5ad')" if fmt == "h5ad" else "'damaged.zarr'") if reader == "lazy" else f"'damaged.{fmt}'"
+    harness.code(f"adata.write_{fmt}('damaged.{fmt}')", f"f = {opened}", *lines, *(["f.close()"] if fmt == "h5ad" else []),
+                 f"back = ad.experimental.read_lazy({source}).to_memory()" if reader == "lazy" else
+                 f"back = ad.read_{fmt}({source}{", backed='r'" if reader == 'backed' and fmt == 'h5ad' else ''})", imports=["import h5py"])
     harness.feature("damaged", fmt, reader)
     handle = None
     with harness.rejects() as r:

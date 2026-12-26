@@ -33,11 +33,20 @@ assert np.array_equal(got, expected, equal_nan=True), f"expected {{expected.toli
 """
 
 
-def lazy_concat(f):
-    first = re.match(r"(obs|var): columns (\[.*?\]) became \[", shown(f, "got"))
-    return first and f"""
-columns = list(out.{first[1]}.columns)
+def frame_columns(name):
+    """The check found other columns in ``obs`` or ``var`` of this object."""
+    def proof(f):
+        first = re.match(r"(obs|var): columns (\[.*?\]) became \[", shown(f, "got"))
+        return first and f"""
+columns = list({name}.{first[1]}.columns)
 assert columns == {first[2]}, f"expected columns {first[2]}, got {{columns}}"
+"""
+    return proof
+
+
+def misaligned_matrix(f):
+    return shown(f, "got").startswith("X (") and """
+assert back.X is None or back.X.shape == back.shape, f"expected an error or a matrix of shape {back.shape}, got one of shape {back.X.shape}"
 """
 
 
@@ -92,8 +101,12 @@ PROOFS = {
     "a file keeps its data after a refused write": raw_of("found"),
     "* keeps its raw*": raw_of("adata"),
     # arrays
-    "concat": lazy_concat,
+    "concat": frame_columns("out"),
     "lazy frame shape": lazy_shape,
+    # backed
+    "backed view": ("values", "(v.X.toarray() if sp.issparse(v.X) else np.asarray(v.X)).tolist()"),
     # files
+    "A partial write (use=...)": frame_columns("back"),
+    "damaged file gives aligned object": misaligned_matrix,
     "read_hdf names": hdf_names,
 }

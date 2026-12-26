@@ -61,3 +61,10 @@ def test_an_open_issue_gets_the_new_script_and_nothing_else_changes():
     new = {"reproducer": "assert f(1) == 2\n", "asserts": True}
     assert update_script(api, issue, new, log=lambda *_: None) == "updated"
     assert issue["body"] == text.replace("print(f(1))", "assert f(1) == 2") and len(sent) == 2
+
+
+def test_a_bug_that_shows_in_some_runs_gets_several_tries(monkeypatch):
+    ends = iter(["passed", "passed", "AssertionError"])
+    monkeypatch.setattr(asserts, "outcome", lambda *_: next(ends))
+    f = wrong("f()\n", [1], [2])
+    assert asserts.add(f, {"f": {"script": "f()\n", "then": "assert f() == 1", "tries": 5}}) == "assert added"
