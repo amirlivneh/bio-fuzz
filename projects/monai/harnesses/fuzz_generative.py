@@ -258,6 +258,8 @@ def mode_latent(p, seed, work, latent=True):
         with harness.rejects(strict=True) as r:
             with torch.no_grad():
                 sch.set_timesteps(p.pick([2, 4]))
+                if mode == "concat" and s["control"] and not latent and sch.prediction_type == "v_prediction":
+                    sch.prediction_type = "epsilon"  # both types repeat the statement that fails for concatenated conditioning: one bug, one issue
                 torch.manual_seed(s["seed"])
                 kw = dict(resample_latent_likelihoods=resample, resample_interpolation_mode=interp) if latent else {}
                 like = inf.get_likelihood(inputs=s["x"], diffusion_model=model, scheduler=sch, save_intermediates=True, conditioning=cond, mode=mode, verbose=False,

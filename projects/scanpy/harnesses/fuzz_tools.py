@@ -433,7 +433,13 @@ def outputs(p, adata):
                       got=sorted(set(store.keys()) - (before[0] if kind == "obs" else before[1])), why=why)
         extra = (places()[0] - before[0] - {"mine"}) | (places()[1] - before[1] - {"mine"})
         harness.check(not extra, f"sc.tl.{tool}(out=...) also writes its result at another place", check=f"out writes one result ({tool})", expected=[], got=sorted(extra), why=why)
-        if "mine" in store and value is not None and tool != "umap":  # UMAP is not reproducible for one seed (a known finding)
+        repeats = True
+        if tool == "tsne" and value is not None:  # equal cells make t-SNE differ from run to run
+            with harness.rejects(strict=True) as r:
+                repeats = np.allclose(np.asarray(call(out=True), dtype=float), np.asarray(value, dtype=float), equal_nan=True, atol=1e-5)
+            if not r.ok:
+                return
+        if "mine" in store and value is not None and tool != "umap" and repeats:  # UMAP is not reproducible for one seed (a known finding)
             got, want = np.asarray(store["mine"]), np.asarray(value)
             same = got.shape == want.shape and (np.allclose(got.astype(float), want.astype(float), equal_nan=True, atol=1e-5) if got.dtype.kind in "fiu" else list(got) == list(want))
             harness.check(same, f"sc.tl.{tool} stores another result with out=A.{kind}[...] than it returns with out=True", check=f"out=True equals the stored result ({tool})",

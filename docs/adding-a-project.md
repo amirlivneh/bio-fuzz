@@ -82,6 +82,10 @@ input, or a bug that only empty, tiny or contrived input shows. These causes wer
 | The reference is wrong or uses another convention | Check the reference on published or hand-computed values first |
 | Values depend on the order of a set, the time, a version string or random numbers | Sort them, remove them, or set the seed |
 | An optional dependency is missing | Add it to `install`, or skip the function |
+| The expected value comes from the first model of a stack, but the call covers all models | Compute it from everything that the call covers |
+| A sparse matrix is made dense, so its zeros no longer mean "not stored" | Build the dense input directly, for example with all pairwise distances |
+| Two runs with one seed differ, because the algorithm is not reproducible for equal rows | Repeat the call, and compare only when the repeat agrees |
+| One bug fails on several lines, or with another error for each input | Report it under one check name, or let the input reach one of the lines |
 | The result is of another type than the test expects, such as a list instead of text | Check the type before the comparison |
 
 The daily review closes such issues and fixes their harness: [Reviewing new issues](issue-review.md).

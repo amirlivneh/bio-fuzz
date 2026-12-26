@@ -377,7 +377,12 @@ def mode_resolve(p, work):
         ConfigParser.export_config_file(config, path, fmt=fmt)
         back = ConfigParser()
         back.read_config(path)
-        back.parse()
+        try:
+            back.parse()
+            parsed(back, "")
+        except Exception as e:  # noqa: BLE001 - the same configuration was resolved before: one bug, whatever error it leads to
+            check(False, "The parsed configuration differs from the configuration that was written (file round trip)", "file round trip: whole configuration",
+                  show(value), f"{type(e).__name__}: {str(e)[:300]}")
         compare_all(back, model, value, "file round trip")
     elif step == 3:  # an unknown id: the default is returned, and without one it is an error
         with harness.rejects(KeyError, ValueError) as r:

@@ -673,7 +673,8 @@ def mode_pymol(p):
             elif command in ("zoom", "orient"):
                 view = bpymol.cmd.get_view()
                 (obj.zoom if command == "zoom" else obj.orient)(mask)
-                middle = atoms.coord[mask].astype(np.float64).mean(axis=0) if want else np.array([np.nan])
+                # every command of this branch covers all models of a stack
+                middle = np.asarray(given.coord, dtype=np.float64).reshape(-1, n, 3)[:, mask].mean(axis=(0, 1)) if want else np.array([np.nan])
                 obj.center(mask)
                 bpymol.cmd.origin(position=[1.0, 2.0, 3.0])
                 obj.origin(mask)
