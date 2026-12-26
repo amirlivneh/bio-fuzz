@@ -84,10 +84,7 @@ def mmcif_text(p, chain, lines):
     if not r.ok:
         return
     harness.attach("chain.cif", harness.head(text.encode()[:20000], 20000).decode(errors="replace"))
-    with harness.rejects(strict=True) as r2:
-        back = ProteinChain.from_mmcif(io.StringIO(text))
-    if not r2.ok:
-        return
+    back = ProteinChain.from_mmcif(io.StringIO(text))  # any error is a finding: ESM wrote this file itself
     keep = chain.atom37_mask.any(-1)
     if not keep.any():
         return

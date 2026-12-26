@@ -55,6 +55,10 @@ assert ignored.isnan().all(), f"expected no score for the ignored class, got {ig
     "AsymmetricUnifiedFocalLoss: loss of the other voxels": """
 assert abs(float(value) - float(expected)) < 1e-4, f"expected {float(expected)}, got {float(value)}"
 """,
+    # net_utils
+    "recon: coil maps normalised": """
+assert (rss - 1).abs().max() < 1e-3, f"expected a root sum of squares of 1, got {float(rss.min())} to {float(rss.max())}"
+""",
     "* vs SimpleITK*": vs_simpleitk,
     # bundle
     "dots: nested write through a reference": {"fails": "KeyError"},

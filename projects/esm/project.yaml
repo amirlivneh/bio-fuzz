@@ -49,3 +49,4 @@ known_issues: []
 # Bugs that were known when their test was written: the issue says so (docs/adding-a-project.md).
 known_when_written:
   - {match: "^wrong result: helpers: track color bar$", how: read, targets: [widgets]}
+  - {match: "^KeyError in .*: 'pdbx_seq_one_letter_code_can'$", how: local run, targets: [structure]}

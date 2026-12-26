@@ -47,4 +47,5 @@ targets:
 known_when_written:
   - {match: "^wrong result: (SurfaceDistanceMetric|SurfaceDiceMetric): ignored class is not averaged$", how: local run, targets: [ignore_index]}
   - {match: "^wrong result: AsymmetricUnifiedFocalLoss: loss of the other voxels$", how: local run, targets: [ignore_index]}
+  - {match: "^wrong result: recon: coil maps normalised$", how: local run, targets: [net_utils]}
 known_issues: []

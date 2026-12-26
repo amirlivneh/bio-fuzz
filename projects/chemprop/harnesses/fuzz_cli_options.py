@@ -356,11 +356,21 @@ def flow_files(p, out):
             shutil.copy(TESTS / "example_model_v2_regression_mol.pt", folder / f"m{k}.pt")
         data = part(source, p.int(0, 5), 24)
         argv = ["train", "-i", str(data), "-o", str(out / "model"), *cols, "--num-workers", "0", "--epochs", "1", "--warmup-epochs", "0", "--checkpoint", str(folder),
-                "--ensemble-size", "2"] + (["--freeze-encoder"] if p.bool() else [])
+                "--ensemble-size", "2"] + (["--freeze-encoder"] if (frozen := p.bool()) else [])
+        layers = p.int(0, 1) if frozen else 0  # the last of the two layers after the encoder stays trainable
+        argv += ["--frzn-ffn-layers", str(layers)] if layers else []
         command(argv)
         best = sorted((out / "model").rglob("best.pt"))
         harness.check(len(best) == 2, "chemprop train --checkpoint with a folder of two models does not continue both", check="one model per checkpoint",
                       expected=2, got=[str(b.relative_to(out)) for b in best], why=WHY)
+        if frozen:
+            kept = ("message_passing.", "bn.", *(f"predictor.ffn.{k}." for k in range(layers)))
+            before = torch.load(TESTS / "example_model_v2_regression_mol.pt", map_location="cpu", weights_only=False)["state_dict"]
+            for path in best:
+                after = torch.load(path, map_location="cpu", weights_only=False)["state_dict"]
+                changed = [k for k in before if k.startswith(kept) and not torch.equal(before[k], after[k])]
+                harness.check(not changed, "chemprop train --freeze-encoder changes weights that it must keep", check="frozen layers keep their weights",
+                              expected="the weights of the checkpoint", got=changed[:5], why="A user freezes the encoder to keep a pretrained encoder as it is.")
     elif case == "model-frzn":
         data = part(source, p.int(0, 5), 24)
         argv = ["train", "-i", str(data), "-o", str(out / "model"), *cols, "--num-workers", "0", "--epochs", "1", "--warmup-epochs", "0", "--model-frzn",

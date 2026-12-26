@@ -638,17 +638,18 @@ def mode_recon(p, seed, work):
             meta = ExtractDataKeyFromMetaKeyd("mask", meta_key="kspace_meta_dict")({"kspace_meta_dict": {"mask": 5, "other": 1}})
             check(meta["mask"] == 5, "ExtractDataKeyFromMetaKeyd does not copy the value from the metadata", "recon: extract key", 5, meta.get("mask"))
     else:
-        size = 16
+        size = 32  # the networks halve the size four times, and instance normalisation needs more than one pixel at the end
         torch.manual_seed(seed)
         ks = torch.rand(1, p.int(1, 2), size, size, 2)
         mask = torch.zeros(1, 1, 1, size, 1)
         mask[..., ::2, :] = 1
-        mask[..., 6:10, :] = 1
+        mask[..., size // 2 - 2 : size // 2 + 2, :] = 1
         which = p.pick(["unet", "coil", "varnet"])
         harness.feature("recon net", which)
         with harness.rejects(strict=True) as r:
             unet_kw = dict(spatial_dims=2, features=[4, 4, 8, 8, 16, 4], norm=("instance", {"affine": True}))
             if which == "unet":
+                ks = ks[:, :1]  # the network has one complex channel, and its callers put the coils on the batch axis
                 net = ComplexUnet(**unet_kw).eval()
                 with torch.no_grad():
                     out, again = net(ks), net(ks)
@@ -667,9 +668,23 @@ def mode_recon(p, seed, work):
               "finite", "recon: network shape", want_shape, list(out.shape))
         check(torch.equal(out, again), "A reconstruction network gives another output for the same input", "recon: network same input", None, None)
         if which == "coil":
+            harness.code(
+                f"torch.manual_seed({seed})",
+                f"kspace = torch.rand(1, {ks.shape[1]}, 32, 32, 2)",
+                "mask = torch.zeros(1, 1, 1, 32, 1, dtype=torch.bool)",
+                "mask[..., ::2, :] = True",
+                "mask[..., 14:18, :] = True  # the fully sampled centre",
+                "net = CoilSensitivityModel(spatial_dims=2, features=[4, 4, 8, 8, 16, 4]).eval()",
+                "with torch.no_grad():",
+                "    maps = torch.view_as_complex(net(kspace * mask, mask).contiguous())",
+                "rss = (maps.abs() ** 2).sum(1).sqrt()  # over the coils",
+                "print(rss.min(), rss.max())",
+                imports=["import torch", "from monai.apps.reconstruction.networks.nets.coil_sensitivity_model import CoilSensitivityModel"],
+            )
             rss = (torch.view_as_complex(out.contiguous()).abs() ** 2).sum(1).sqrt()
-            check(close(rss, torch.ones_like(rss), 1e-3), "The coil sensitivity maps do not have a root sum of squares of one", "recon: coil maps normalised", 1.0,
-                  float(rss.mean()))
+            check(close(rss, torch.ones_like(rss), 1e-3), "The complex coil sensitivity maps do not have a root sum of squares of one", "recon: coil maps normalised", 1.0,
+                  float(rss.mean()), why="The model divides the real parts and the imaginary parts by separate sums, so the maps have the wrong size and "
+                  "the wrong phase. The reconstruction multiplies the measured data by these maps to combine the coils.")
 
 
 # --------------------------------------------------------------------------- maisi

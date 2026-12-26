@@ -261,15 +261,18 @@ def homologs(p):
     structural = harness.setting("structural", p.bool(), False)
     name = "superimpose_structural_homologs" if structural else "superimpose_homologs"
     harness.code("atoms = atoms[struc.filter_amino_acids(atoms)]", "moved = atoms.copy()", f"moved.coord = (atoms.coord.astype(float) @ np.array({R.T.tolist()}) + np.array({t.tolist()})).astype(np.float32)",
-                 f"moved = moved[{starts[drop]}:]", f"fitted, _, i, j = struc.{name}(atoms, moved)", "print(struc.rmsd(atoms[i], fitted[j]))")
-    with harness.rejects(ValueError):  # too few residues in common
-        fitted, _, i, j = getattr(struc, name)(atoms, moved)
+                 f"moved = moved[{starts[drop]}:]", f"transform, i, j = struc.{name}(atoms, moved)", "fitted = transform.apply(moved)", "print(struc.rmsd(atoms[i], fitted[j]))")
+    with harness.rejects(ValueError) as r:  # too few residues in common
+        transform, i, j = getattr(struc, name)(atoms, moved)
+    if r.ok:
+        fitted = transform.apply(moved)
         same = (atoms.res_id[i] == moved.res_id[j]) & (atoms.res_name[i] == moved.res_name[j])
         share = float(np.mean(same))
-        r = float(struc.rmsd(atoms[i][same], fitted[j][same])) if same.any() else 99.0
+        error = float(struc.rmsd(atoms[i][same], fitted[j][same])) if same.any() else 99.0
         kinds = len(set(struc.get_residues(atoms)[1].tolist()))
-        if kinds >= 6:  # a varied sequence has only one good alignment
-            harness.check(share > 0.9 and r < 0.1, f"{name} does not put a structure on its moved copy", check=f"{name}: moved copy", expected=(1.0, 0.0), got=(share, r), why=WHY, priority=harness.MID)
+        # The structural search is a heuristic for whole proteins: on a peptide it can end with one or two pairs, which do not fix a rotation.
+        if kinds >= 6 and (not structural or struc.get_residue_count(moved) >= 30):  # a varied sequence has only one good alignment
+            harness.check(share > 0.9 and error < 0.1, f"{name} does not put a structure on its moved copy", check=f"{name}: moved copy", expected=(1.0, 0.0), got=(share, error), why=WHY, priority=harness.MID)
 
 
 
