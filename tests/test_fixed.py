@@ -180,3 +180,11 @@ def test_an_issue_closed_as_not_planned_is_completed_when_a_commit_fixed_it(make
     assert [i["state_reason"] for i in listed] == [reason, reason] + ["not_planned"] * 3
     assert ("### Fixed by" in listed[1]["body"]) == (last == "fine")
     assert search() == []  # not again before upstream changes
+
+
+def test_a_stopped_input_is_searched_from_the_first_failure():
+    issue = _closed(1, "b" * 40)
+    issue["body"] += f"- First seen: x/commit/{'a' * 40}\n"
+    assert fixed.failed_at(issue) == "b" * 40
+    issue["labels"] = [{"name": issues.STALE_LABEL}]
+    assert fixed.failed_at(issue) == "a" * 40

@@ -269,9 +269,15 @@ def not_planned_issues(api, project: Project, history: History, dev: str, only: 
 
 
 def failed_at(issue: dict) -> str:
-    """The latest upstream commit known to have the bug."""
-    m = issues.NOT_FIXED_RE.search(issue.get("body") or "")
-    return m.group(1) if m else last_seen(issue.get("body") or "")[0]
+    """The latest upstream commit on which the saved input is known to fail.
+
+    With the label ``no-longer-reproduces``, *Last seen* can be about another input, so *First seen* counts."""
+    text = issue.get("body") or ""
+    m = issues.NOT_FIXED_RE.search(text)
+    first = re.search(r"/commit/([0-9a-f]{40})", (issues._FIRST_SEEN_RE.search(text) or [""])[0])
+    if m or first and issues.STALE_LABEL in issues._label_names(issue):
+        return (m or first).group(1)
+    return last_seen(text)[0]
 
 
 def run(project: Project, api, dev: str, root: Path, python: Path, seconds: float = 5400, only: list[int] | None = None,
