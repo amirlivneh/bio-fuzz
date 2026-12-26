@@ -25,9 +25,13 @@ Each input draws expression data with a grouping, the settings preset, and one o
    ``neighbors``, ``dpt``, ``score_genes_cell_cycle``): ``out`` as a mapping from result name to
    place writes exactly the named results with the values of ``out=True``; one accessor names the
    first result; the documented refusals. ``paga`` and ``dendrogram`` at a named place in ``uns``.
+10. About eighty calls that Scanpy documents as refused, across preprocessing, tools, neighbors, reading
+    and writing: each one raises the documented error type with the documented message.
 """
 
-import warnings
+import os
+import shutil
+import tempfile
 import warnings
 
 import numpy as np
@@ -647,6 +651,211 @@ def several_outputs(p, adata):
         harness.check(_same_value(adata.X, start.X), f"sc.{where}.{tool}(out=mapping) also changes X", check=f"a mapping leaves X alone ({tool})", why=why)
 
 
+def _refusal_cases():
+    """Calls that Scanpy documents as refused: name -> (error types, a phrase of the message, source text, call)."""
+    V, T, N, K = ValueError, TypeError, NotImplementedError, KeyError
+    ref = (lambda name: name) if v1() else (lambda name: f"obs.{name}")
+    g = ref("group")
+    c = {}
+
+    def add(name, types, phrase, text, call):
+        c[name] = (types, phrase, text, call)
+
+    add("filter_cells with two limits", V, "exactly one", "sc.pp.filter_cells(adata, min_counts=1, min_genes=1)", lambda a, k: sc.pp.filter_cells(a, min_counts=1, min_genes=1))
+    add("filter_genes with two limits", V, "exactly one", "sc.pp.filter_genes(adata, min_counts=1, min_cells=1)", lambda a, k: sc.pp.filter_genes(a, min_counts=1, min_cells=1))
+    add("filter_cells without a limit", V, "exactly one", "sc.pp.filter_cells(adata)", lambda a, k: sc.pp.filter_cells(a))
+    add("log1p chunked on a layer", N, "chunked", "sc.pp.log1p(adata, chunked=True, layer='twice')", lambda a, k: sc.pp.log1p(a, chunked=True, layer="twice"))
+    add("sqrt chunked with out", N, "chunked", "sc.pp.sqrt(adata, chunked=True, out=True)", lambda a, k: sc.pp.sqrt(a, chunked=True, out=True))
+    add("regress_out with two categorical covariates", V, "only a single one", "sc.pp.regress_out(adata, ['group', 'group2'])", lambda a, k: sc.pp.regress_out(a, [g, ref("group2")]))
+    add("sample without a size", T, "must be set", "sc.pp.sample(adata, rng=0)", lambda a, k: sc.pp.sample(a, rng=0))
+    add("sample with a negative fraction", V, "nonnegative", "sc.pp.sample(adata, fraction=-0.5, rng=0)", lambda a, k: sc.pp.sample(a, fraction=-0.5, rng=0))
+    add("sample with a fraction above one", V, "within [0, 1]", "sc.pp.sample(adata, fraction=1.5, rng=0)", lambda a, k: sc.pp.sample(a, fraction=1.5, rng=0))
+    add("sample with fraction and n", T, "not allowed", "sc.pp.sample(adata, fraction=0.5, n=2, rng=0)", lambda a, k: sc.pp.sample(a, fraction=0.5, n=2, rng=0))
+    add("downsample_counts without a target", V, "exactly one", "sc.pp.downsample_counts(counts)", lambda a, k: sc.pp.downsample_counts(k["counts"]()))
+    add("downsample_counts with two targets", V, "exactly one", "sc.pp.downsample_counts(counts, counts_per_cell=2, total_counts=5)",
+        lambda a, k: sc.pp.downsample_counts(k["counts"](), counts_per_cell=2, total_counts=5))
+    add("downsample_counts with a list of another length", V, "counts_per_cell", "sc.pp.downsample_counts(counts, counts_per_cell=[1] * (counts.n_obs + 1))",
+        lambda a, k: sc.pp.downsample_counts(k["counts"](), counts_per_cell=[1] * (a.n_obs + 1)))
+    add("normalize_total with max_fraction above one", V, "max_fraction", "sc.pp.normalize_total(adata, exclude_highly_expressed=True, max_fraction=1.5)",
+        lambda a, k: sc.pp.normalize_total(a, exclude_highly_expressed=True, max_fraction=1.5))
+    add("highly_variable_genes with an unknown flavor", V, "flavor", "sc.pp.highly_variable_genes(adata, flavor='nope')", lambda a, k: sc.pp.highly_variable_genes(a, flavor="nope"))
+    add("pearson hvg without n_top_genes", V, "n_top_genes", "sc.experimental.pp.highly_variable_genes(counts, flavor='pearson_residuals')",
+        lambda a, k: sc.experimental.pp.highly_variable_genes(k["counts"](), flavor="pearson_residuals"))
+    add("pearson hvg with theta zero", V, "theta", "sc.experimental.pp.highly_variable_genes(counts, n_top_genes=2, theta=0)",
+        lambda a, k: sc.experimental.pp.highly_variable_genes(k["counts"](), n_top_genes=2, theta=0))
+    add("pearson hvg with a negative clip", V, "clip", "sc.experimental.pp.highly_variable_genes(counts, n_top_genes=2, clip=-1)",
+        lambda a, k: sc.experimental.pp.highly_variable_genes(k["counts"](), n_top_genes=2, clip=-1))
+    add("experimental hvg with another flavor", V, "pearson_residuals", "sc.experimental.pp.highly_variable_genes(counts, n_top_genes=2, flavor='seurat')",
+        lambda a, k: sc.experimental.pp.highly_variable_genes(k["counts"](), n_top_genes=2, flavor="seurat"))
+    add("pearson residuals with theta zero", V, "theta", "sc.experimental.pp.normalize_pearson_residuals(counts, theta=0)",
+        lambda a, k: sc.experimental.pp.normalize_pearson_residuals(k["counts"](), theta=0))
+    add("pearson residuals with a negative clip", V, "clip", "sc.experimental.pp.normalize_pearson_residuals(counts, clip=-1)",
+        lambda a, k: sc.experimental.pp.normalize_pearson_residuals(k["counts"](), clip=-1))
+    add("pca chunked on a layer", N, "chunked", "sc.pp.pca(adata, n_comps=1, chunked=True, chunk_size=2, layer='twice')",
+        lambda a, k: sc.pp.pca(a, n_comps=1, chunked=True, chunk_size=2, layer="twice"))
+    add("combat with the batch as covariate", V, "overlap", "sc.pp.combat(adata, key='group', covariates=['group'])", lambda a, k: sc.pp.combat(a, key="group", covariates=[g]))
+    add("combat with a repeated covariate", V, "unique", "sc.pp.combat(adata, key='group', covariates=['depth', 'depth'])",
+        lambda a, k: sc.pp.combat(a, key="group", covariates=[ref("depth"), ref("depth")]))
+    add("combat with an unknown covariate", (V, K), "absent", "sc.pp.combat(adata, key='group', covariates=['absent'])", lambda a, k: sc.pp.combat(a, key="group", covariates=[ref("absent")]))
+    add("scrublet with an unknown batch", (V, K), "absent", "sc.pp.scrublet(counts, batch_key='absent', rng=0)", lambda a, k: sc.pp.scrublet(k["counts"](), batch_key="absent", rng=0))
+    add("dendrogram with an unknown column", (V, K), "absent", "sc.tl.dendrogram(adata, 'absent')", lambda a, k: sc.tl.dendrogram(a, ref("absent")))
+    add("dendrogram with a number column", V, "categorical", "sc.tl.dendrogram(adata, 'depth')", lambda a, k: sc.tl.dendrogram(a, ref("depth")))
+    add("diffmap without neighbors", V, "neighbors", "sc.tl.diffmap(adata)", lambda a, k: sc.tl.diffmap(a))
+    add("dpt without neighbors", V, "neighbors", "sc.tl.dpt(adata)", lambda a, k: sc.tl.dpt(a))
+    add("paga without neighbors", V, "neighbors", "sc.tl.paga(adata, groups='group')", lambda a, k: sc.tl.paga(a, groups=g))
+    add("paga with an unknown group column", (K, V), "absent", "sc.tl.paga(graph, groups='absent')", lambda a, k: sc.tl.paga(k["graph"](), groups=ref("absent")))
+    add("paga with an unknown model", V, "model", "sc.tl.paga(graph, groups='group', model='v9')", lambda a, k: sc.tl.paga(k["graph"](), groups=g, model="v9"))
+    add("paga with RNA velocity and no velocity graph", V, "velocity_graph", "sc.tl.paga(graph, groups='group', use_rna_velocity=True)",
+        lambda a, k: sc.tl.paga(k["graph"](), groups=g, use_rna_velocity=True))
+    add("umap without neighbors", V, "neighbor", "sc.tl.umap(adata)", lambda a, k: sc.tl.umap(a))
+    add("umap with an unknown method", V, "method", "sc.tl.umap(graph, method='nope')", lambda a, k: sc.tl.umap(k["graph"](), method="nope"))
+    add("draw_graph with an unknown layout", V, "layout", "sc.tl.draw_graph(graph, layout='nope')", lambda a, k: sc.tl.draw_graph(k["graph"](), layout="nope"))
+    add("embedding_density without the embedding", V, "embedd", "sc.tl.embedding_density(adata, basis='umap')", lambda a, k: sc.tl.embedding_density(a, basis="umap"))
+    add("embedding_density with an unknown group column", (V, K), "absent", "sc.tl.embedding_density(with_pca, basis='pca', groupby='absent')",
+        lambda a, k: sc.tl.embedding_density(k["emb"](), basis="pca", groupby=ref("absent")))
+    add("embedding_density with a number column", V, "categorical", "sc.tl.embedding_density(with_pca, basis='pca', groupby='depth')",
+        lambda a, k: sc.tl.embedding_density(k["emb"](), basis="pca", groupby=ref("depth")))
+    add("embedding_density with three components", V, "2 components", "sc.tl.embedding_density(with_pca, basis='pca', components='1,2,3')",
+        lambda a, k: sc.tl.embedding_density(k["emb"](), basis="pca", components="1,2,3"))
+    add("leiden with an unknown flavor", V, "flavor", "sc.tl.leiden(graph, flavor='nope')", lambda a, k: sc.tl.leiden(k["graph"](), flavor="nope"))
+    add("leiden igraph with a partition type", V, "partition_type", "sc.tl.leiden(graph, flavor='igraph', partition_type=object)",
+        lambda a, k: sc.tl.leiden(k["graph"](), flavor="igraph", partition_type=object))
+    add("leiden networkit on a directed graph", V, "directed", "sc.tl.leiden(graph, flavor='networkit', directed=True)", lambda a, k: sc.tl.leiden(k["graph"](), flavor="networkit", directed=True))
+    add("leiden restricted to an unknown group", V, "valid category", "sc.tl.leiden(graph, flavor='igraph', restrict_to=('group', ['absent']))",
+        lambda a, k: sc.tl.leiden(k["graph"](), flavor="igraph", restrict_to=(g, ["absent"])))
+    add("louvain with an unknown flavor", V, "flavor", "sc.tl.louvain(graph, flavor='nope')", lambda a, k: sc.tl.louvain(k["graph"](), flavor="nope"))
+    add("louvain igraph with a partition type", V, "partition_type", "sc.tl.louvain(graph, flavor='igraph', partition_type=object)",
+        lambda a, k: sc.tl.louvain(k["graph"](), flavor="igraph", partition_type=object))
+    add("rank_genes_groups with an unknown method", V, "ethod", "sc.tl.rank_genes_groups(adata, 'group', method='nope')", lambda a, k: sc.tl.rank_genes_groups(a, g, method="nope"))
+    add("rank_genes_groups with an unknown correction", V, "orrection", "sc.tl.rank_genes_groups(adata, 'group', corr_method='nope')",
+        lambda a, k: sc.tl.rank_genes_groups(a, g, corr_method="nope"))
+    add("rank_genes_groups with use_raw and no raw", V, "raw", "sc.tl.rank_genes_groups(adata, 'group', use_raw=True)", lambda a, k: sc.tl.rank_genes_groups(a, g, use_raw=True))
+    add("rank_genes_groups with an unknown reference", V, "reference", "sc.tl.rank_genes_groups(adata, 'group', reference='absent')",
+        lambda a, k: sc.tl.rank_genes_groups(a, g, reference="absent"))
+    add("rank_genes_groups with groups as text", V, "sequence", "sc.tl.rank_genes_groups(adata, 'group', groups='a')", lambda a, k: sc.tl.rank_genes_groups(a, g, groups="a"))
+    add("marker_gene_overlap with method enrich", N, "enrich", "sc.tl.marker_gene_overlap(ranked, {'x': ['g0']}, method='enrich')",
+        lambda a, k: sc.tl.marker_gene_overlap(k["ranked"](), {"x": ["g0"]}, method="enrich"))
+    add("marker_gene_overlap with an unknown normalize", V, "ormalize", "sc.tl.marker_gene_overlap(ranked, {'x': ['g0']}, normalize='nope')",
+        lambda a, k: sc.tl.marker_gene_overlap(k["ranked"](), {"x": ["g0"]}, normalize="nope"))
+    add("score_genes with a gene pool of unknown genes", V, "No valid genes", "sc.tl.score_genes(adata, ['g0'], gene_pool=['absent'])",
+        lambda a, k: sc.tl.score_genes(a, ["g0"], gene_pool=["absent"]))
+    add("neighbors with an unknown method", V, "method", "sc.pp.neighbors(adata, use_rep='X', method='nope')", lambda a, k: sc.pp.neighbors(a, use_rep="X", method="nope"))
+    add("neighbors umap without knn", V, "knn", "sc.pp.neighbors(adata, use_rep='X', method='umap', knn=False)", lambda a, k: sc.pp.neighbors(a, use_rep="X", method="umap", knn=False))
+    add("neighbors with an unknown transformer", V, "transformer", "sc.pp.neighbors(adata, use_rep='X', transformer='nope')", lambda a, k: sc.pp.neighbors(a, use_rep="X", transformer="nope"))
+    add("bbknn with zero neighbors per batch", V, "neighbors_within_batch", "sc.pp.bbknn(with_pca, neighbors_within_batch=0, batch='obs.group')",
+        lambda a, k: sc.pp.bbknn(k["emb"](), neighbors_within_batch=0, batch="obs.group"))
+    add("bbknn with an unknown batch", K, "absent", "sc.pp.bbknn(with_pca, batch='obs.absent')", lambda a, k: sc.pp.bbknn(k["emb"](), batch="obs.absent"))
+    add("ingest without neighbors in the reference", V, "neighbors", "sc.tl.ingest(adata.copy(), adata)", lambda a, k: sc.tl.ingest(a.copy(), a))
+    add("ingest with other genes", V, "ariables", "sc.tl.ingest(adata[:, :1].copy(), graph)", lambda a, k: sc.tl.ingest(a[:, :1].copy(), k["graph"]()))
+    add("ingest with a t-SNE embedding", N, "umap and pca", "sc.tl.ingest(adata.copy(), with_pca_graph, embedding_method='tsne')",
+        lambda a, k: sc.tl.ingest(a.copy(), k["emb_graph"](), embedding_method="tsne"))
+    add("ingest with another labeling method", N, "knn", "sc.tl.ingest(adata.copy(), with_pca_graph, obs='group', embedding_method='pca', labeling_method='forest')",
+        lambda a, k: sc.tl.ingest(a.copy(), k["emb_graph"](), obs="group", embedding_method="pca", labeling_method="forest"))
+    add("read with an unknown extension", V, "xtension", "sc.read('data.nope')", lambda a, k: sc.read(os.path.join(k["dir"], "data.nope")))
+    add("read of a missing file", FileNotFoundError, "", "sc.read('absent.h5ad')", lambda a, k: sc.read(os.path.join(k["dir"], "absent.h5ad")))
+    add("write with two different formats", V, "extension", "sc.write('data.h5ad', adata, ext='zarr')", lambda a, k: sc.write(os.path.join(k["dir"], "data.h5ad"), a, ext="zarr"))
+    add("write with an unknown format", V, "nknown file format", "sc.write('data', adata, ext='nope')", lambda a, k: sc.write(os.path.join(k["dir"], "data"), a, ext="nope"))
+    add("verbosity with an unknown name", V, "verbosity", "sc.settings.verbosity = 'loud'", lambda a, k: setattr(sc.settings, "verbosity", "loud"))
+    add("aggregate with an unknown function", V, "nope", "sc.get.aggregate(adata, by='group', func='nope')", lambda a, k: sc.get.aggregate(a, by=g, func="nope"))
+    add("rng and random_state together", T, "at most one", "sc.pp.pca(adata, n_comps=1, rng=0, random_state=0)", lambda a, k: sc.pp.pca(a, n_comps=1, rng=0, random_state=0))
+    add("calculate_qc_metrics with out and inplace", T, "not both", "sc.pp.calculate_qc_metrics(adata, out=True, inplace=True)",
+        lambda a, k: sc.pp.calculate_qc_metrics(a, out=True, inplace=True))
+    add("gearys_c with a column and a layer", T, "vals", "sc.metrics.gearys_c(graph, vals='obs.depth', layer='twice')",
+        lambda a, k: sc.metrics.gearys_c(k["graph"](), vals="obs.depth", layer="twice"))
+    add("harmony with an unknown correction method", V, "correction_method", "sc.pp.harmony_integrate(with_pca, 'obs.group', correction_method='slow')",
+        lambda a, k: sc.pp.harmony_integrate(k["emb"](), "obs.group", correction_method="slow"))
+    add("harmony with a batch that has missing values", V, "missing values", "sc.pp.harmony_integrate(with_pca, 'obs.holes')", lambda a, k: sc.pp.harmony_integrate(k["emb"](), "obs.holes"))
+    add("harmony with too many theta values", V, "theta", "sc.pp.harmony_integrate(with_pca, 'obs.group', theta=[1.0] * 9)",
+        lambda a, k: sc.pp.harmony_integrate(k["emb"](), "obs.group", theta=[1.0] * 9))
+    add("harmony with theta as text", V, "theta", "sc.pp.harmony_integrate(with_pca, 'obs.group', theta='much')", lambda a, k: sc.pp.harmony_integrate(k["emb"](), "obs.group", theta="much"))
+    add("harmony with zero clusters", V, "n_clusters", "sc.pp.harmony_integrate(with_pca, 'obs.group', n_clusters=0)",
+        lambda a, k: sc.pp.harmony_integrate(k["emb"](), "obs.group", n_clusters=0))
+    add("hashsolo with negative counts", V, "non-negative", "sc.pp.hashsolo(with_hash_columns, ['obs.h1', 'obs.h2'])", lambda a, k: sc.pp.hashsolo(k["hash"](), ["obs.h1", "obs.h2"]))
+    add("obs_df with repeated gene names", V, "duplicated", "sc.get.obs_df(with_repeated_gene_names, keys=['g0'])", lambda a, k: sc.get.obs_df(k["dup"](), keys=["g0"]))
+    add("weinreb recipe on sparse data", V, "sparse", "sc.pp.recipe_weinreb17(sparse_counts)", lambda a, k: sc.pp.recipe_weinreb17(k["sparse"]()))
+    return c
+
+
+def documented_refusals(p):
+    """Calls that Scanpy documents as refused, on a small object of its own: each one raises an error."""
+    cases = _refusal_cases()
+    name = p.pick(sorted(cases))
+    types, phrase, text, call = cases[name]
+    harness.feature("refusal", name)
+    rng = np.random.default_rng(p.int(0, 255))
+    n, m = p.int(8, 14), p.int(4, 6)
+    X = np.log1p(rng.poisson(2.0, (n, m)).astype(np.float32))
+    obs = pd.DataFrame({"group": pd.Categorical([("a", "b", "c")[i % 3] for i in range(n)]), "group2": pd.Categorical([("x", "y")[i % 2] for i in range(n)]), "depth": rng.random(n),
+                        "holes": pd.Categorical([("a", None)[i % 2] for i in range(n)])}, index=[f"c{i}" for i in range(n)])
+    own = sc.AnnData(X, obs=obs, var=pd.DataFrame(index=[f"g{j}" for j in range(m)]))
+    own.layers["twice"] = X * 2
+    own.uns["log1p"] = {"base": None}
+    work = tempfile.mkdtemp(prefix="biofuzz-refusals-")
+    ref = (lambda col: col) if v1() else (lambda col: f"obs.{col}")
+
+    def counts():
+        b = own.copy()
+        b.X = np.rint(np.expm1(X)).astype(np.float32)
+        b.uns.pop("log1p", None)
+        return b
+
+    def graph():
+        b = own.copy()
+        sc.pp.neighbors(b, n_neighbors=3, use_rep="X", rng=0)
+        return b
+
+    def emb():
+        b = own.copy()
+        b.obsm["X_pca"] = rng.random((n, 3)).astype(np.float32) + 0.1
+        if not v1():
+            b.obsm["pca"] = b.obsm["X_pca"]
+        return b
+
+    def emb_graph():
+        b = own.copy()
+        sc.pp.pca(b, n_comps=2, rng=0)
+        sc.pp.neighbors(b, n_neighbors=3, rng=0)
+        return b
+
+    def ranked():
+        b = own.copy()
+        sc.tl.rank_genes_groups(b, ref("group"), method="t-test")
+        return b
+
+    def hash_columns():
+        b = own.copy()
+        b.obs["h1"], b.obs["h2"] = -1.0, 2.0
+        return b
+
+    def repeated():
+        b = own.copy()
+        b.var_names = [*b.var_names[:-1], b.var_names[0]]
+        return b
+
+    def sparse_counts():
+        b = counts()
+        b.X = sp.csr_matrix(b.X)
+        return b
+
+    helpers = dict(dir=work, counts=counts, graph=graph, emb=emb, emb_graph=emb_graph, ranked=ranked, hash=hash_columns, dup=repeated, sparse=sparse_counts)
+    harness.code(f"# a small object of {n} cells and {m} genes with the columns group, group2 (categories), depth (numbers) and holes (categories with missing values);",
+                 "# counts, graph, with_pca, ranked and the other names stand for that object after the named step", text)
+    verbosity = sc.settings.verbosity
+    accepted = True
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            call(own, helpers)
+    except Exception as e:  # noqa: BLE001 - every refusal is right; another error than the documented one is only a hint for the fuzzer
+        accepted = False
+        harness.feature("refusal error", "documented" if isinstance(e, types) and phrase in str(e) else "other")
+    finally:
+        sc.settings.verbosity = verbosity
+        shutil.rmtree(work, ignore_errors=True)
+    harness.check(not accepted, f"Scanpy accepts a call that it documents as refused: {name}", check=f"refusal: {name}", expected=f"an error that names {phrase!r}", got="accepted",
+                  why="A documented refusal protects the user from a wrong analysis. A call that passes hides the mistake.", priority=harness.LOW)
+
+
 FUNCTIONS = [aggregate, leiden, paga, dendrogram, score_genes, metrics, overlap, outputs, several_outputs]
 
 
@@ -666,6 +875,8 @@ def test_one_input(data: bytes) -> None:
     scgen.use_preset(preset)
     try:
         fn(p, adata)
+        if p.remaining() and p.int(0, 3) == 3:  # after all other draws, so that saved inputs decode as before
+            documented_refusals(p)
     finally:
         scgen.use_preset(old)
 

@@ -101,6 +101,7 @@ with harness.instrumented_imports("monai"):
         version_leq,
     )
     from packaging.version import InvalidVersion, Version
+    from refusals import documented_refusals
 
 warnings.filterwarnings("ignore")
 torch.set_num_threads(1)
@@ -1258,6 +1259,8 @@ def test_one_input(data: bytes) -> None:
     harness.note("mode", mode)
     harness.feature("mode", mode)
     RUN[mode](p)
+    if p.remaining() and p.int(0, 3) == 3:  # after all other draws, so that saved inputs decode as before
+        documented_refusals(p)
 
 
 def seeds():

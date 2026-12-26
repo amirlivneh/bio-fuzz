@@ -23,6 +23,8 @@ by NumPy and pandas from a copy taken before the operation:
    ``len`` and ``__sizeof__`` agree with the contents.
 8. One of 23 operations (copies, views, ``raw``, vectors, chunks, the transpose) on an object with
    NumPy arrays and on its twin with JAX arrays: the operation runs on both and gives the same values.
+9. About fifty calls that anndata documents as refused (constructors, assignments, indexes, concat,
+   reading and writing, accessors): each one raises the documented error type and message.
 """
 
 import os
@@ -920,6 +922,150 @@ def other_library(p, adata):
                   got={k: got[k].tolist() for k in diffs[:3] if k in got}, why=why)
 
 
+def _refusal_cases():
+    """Calls that anndata documents as refused: name -> (error types, a phrase of the message, source text, call)."""
+    V, T, N, K, I, R = ValueError, TypeError, NotImplementedError, KeyError, IndexError, RuntimeError
+    c = {}
+    def add(name, types, phrase, text, call): c[name] = (types, phrase, text, call)
+    X = lambda a: np.zeros(a.shape, dtype=np.float32)
+    add("obs with a MultiIndex", V, "MultiIndex", "ad.AnnData(X, obs=pd.DataFrame(index=pd.MultiIndex.from_tuples(...)))",
+        lambda a, k: ad.AnnData(X(a), obs=pd.DataFrame(index=pd.MultiIndex.from_tuples([(i, "x") for i in range(a.n_obs)]))))
+    add("obs as a number", V, "Cannot convert", "ad.AnnData(X, obs=5)", lambda a, k: ad.AnnData(X(a), obs=5))
+    add("X as a dict with more arguments", V, "dict", "ad.AnnData({'X': X}, obs=obs)", lambda a, k: ad.AnnData({"X": X(a)}, obs=a.obs.copy()))
+    add("obs of another length", V, "", "ad.AnnData(X, obs=obs.iloc[:-1])", lambda a, k: ad.AnnData(X(a), obs=a.obs.iloc[:-1].copy()))
+    add("comparison of two objects", N, "Equality", "adata == adata", lambda a, k: a == a)
+    add("X of another shape", V, "shape", "adata.X = np.zeros((n_obs + 1, n_vars))", lambda a, k: setattr(a, "X", np.zeros((a.n_obs + 1, a.n_vars))))
+    add("obs_names of another length", V, "Length of passed value", "adata.obs_names = ['a']", lambda a, k: setattr(a, "obs_names", ["a"]))
+    add("obs_names with a number as index name", V, "index.name", "adata.obs_names = pd.Index([...], name=5)",
+        lambda a, k: setattr(a, "obs_names", pd.Index([f"n{i}" for i in range(a.n_obs)], name=5)))
+    add("item assignment by a plain key", T, "accessors", "adata['x'] = 5", lambda a, k: a.__setitem__("x", 5))
+    add("rename_categories of an unknown column", V, "neither in", "adata.rename_categories('absent', ['a'])", lambda a, k: a.rename_categories("absent", ["a"]))
+    add("to_df without X", V, "X is None", "ad.AnnData(obs=obs, var=var).to_df()", lambda a, k: ad.AnnData(obs=a.obs.copy(), var=a.var.copy()).to_df())
+    add("write without a file name", V, "filename", "adata.write()", lambda a, k: a.write())
+    add("write_zarr with chunks=True", V, "chunks", "adata.write_zarr(path, chunks=True)", lambda a, k: a.write_zarr(os.path.join(k["dir"], "z.zarr"), chunks=True))
+    add("chunk_X with a fraction", V, "select", "adata.chunk_X(select=1.5)", lambda a, k: a.chunk_X(select=1.5))
+    add("chunked_X without X", V, "X", "list(ad.AnnData(obs=obs, var=var).chunked_X(2))", lambda a, k: list(ad.AnnData(obs=a.obs.copy(), var=a.var.copy()).chunked_X(2)))
+    add("index with a fraction", I, "", "adata[np.array([0.5])]", lambda a, k: a[np.array([0.5])])
+    add("mask of another length", I, "Boolean index", "adata[np.array([True])]", lambda a, k: a[np.array([True])])
+    add("index with an unknown name", K, "not valid obs", "adata[['absent']]", lambda a, k: a[["absent"]])
+    add("index with a set", I, "Unknown indexer", "adata[{0, 1}]", lambda a, k: a[{0, 1}])
+    add("obs_vector of an unknown key", K, "Could not find key", "adata.obs_vector('absent')", lambda a, k: a.obs_vector("absent"))
+    add("obs_vector of a key that is a gene and a column", V, "both", "adata.obs['g0'] = 1.0; adata.obs_vector('g0')", lambda a, k: (a.obs.__setitem__("g0", 1.0), a.obs_vector("g0")))
+    add("concat with an unknown join", V, "join", "ad.concat([adata, adata], join='nope')", lambda a, k: ad.concat([a, a], join="nope"))
+    add("concat along an unknown axis", V, "axis", "ad.concat([adata, adata], axis=5)", lambda a, k: ad.concat([a, a], axis=5))
+    add("concat with keys given twice", T, "keys", "ad.concat({'a': adata, 'b': adata}, keys=['x', 'y'])", lambda a, k: ad.concat({"a": a, "b": a}, keys=["x", "y"]))
+    add("concat of sparse arrays with a text fill value", T, "fill", "ad.concat([sparse, other_genes], join='outer', fill_value='x')",
+        lambda a, k: ad.concat([k["sparse"](), k["other_genes"]()], join="outer", fill_value="x"))
+    add("obsm array of another length", V, "", "adata.obsm['x'] = np.zeros((n_obs + 1, 2))", lambda a, k: a.obsm.__setitem__("x", np.zeros((a.n_obs + 1, 2))))
+    add("layer of another shape", V, "", "adata.layers['x'] = np.zeros((n_obs, n_vars + 1))", lambda a, k: a.layers.__setitem__("x", np.zeros((a.n_obs, a.n_vars + 1))))
+    add("layer as a table", V, "", "adata.layers['x'] = pd.DataFrame(X, columns=['a', 'a', ...])", lambda a, k: a.layers.__setitem__("x", pd.DataFrame({"a": ["x"] * a.n_obs, "b": [1.0] * a.n_obs})))
+    add("write_h5ad with a dense layer request", N, "as_dense", "adata.write_h5ad(path, as_dense=['layers/twice'])",
+        lambda a, k: a.write_h5ad(os.path.join(k["dir"], "a.h5ad"), as_dense=["layers/twice"]))
+    add("write_h5ad with dense raw and no raw", V, "raw/X", "adata.write_h5ad(path, as_dense=['raw/X'])", lambda a, k: a.write_h5ad(os.path.join(k["dir"], "a.h5ad"), as_dense=["raw/X"]))
+    add("read_h5ad with a sparse layer request", N, "X", "ad.read_h5ad(path, as_sparse=['layers/twice'])", lambda a, k: ad.read_h5ad(k["file"](), as_sparse=["layers/twice"]))
+    add("read_h5ad with an unknown sparse format", (N, V), "", "ad.read_h5ad(path, as_sparse=['X'], as_sparse_fmt=sp.coo_matrix)",
+        lambda a, k: ad.read_h5ad(k["file"](), as_sparse=["X"], as_sparse_fmt=sp.coo_matrix))
+    add("read_text with rows of different length", V, "first line", "ad.io.read_text(path)", lambda a, k: ad.io.read_text(k["ragged"]()))
+    add("write of a column named _index", V, "reserved", "adata.obs['_index'] = 1; adata.write_h5ad(path)",
+        lambda a, k: (a.obs.__setitem__("_index", 1), a.write_h5ad(os.path.join(k["dir"], "a.h5ad"))))
+    add("write of repeated column names", V, "repeated column", "adata.obs = pd.concat([obs, obs], axis=1); adata.write_h5ad(path)",
+        lambda a, k: (setattr(a, "obs", pd.concat([a.obs[["depth"]], a.obs[["depth"]]], axis=1)), a.write_h5ad(os.path.join(k["dir"], "a.h5ad"))))
+    add("write of an index name that is a column with other values", V, "index.name", "adata.obs.index.name = 'depth'; adata.write_h5ad(path)",
+        lambda a, k: (setattr(a.obs.index, "name", "depth"), a.write_h5ad(os.path.join(k["dir"], "a.h5ad"))))
+    add("append of another sparse format on disk", (N, V), "format", "sparse_dataset(group).append(csc)", lambda a, k: k["on_disk"]().append(sp.csc_matrix(np.ones((1, a.n_vars), dtype=np.float32))))
+    add("accessor with a plain key into X", T, "", "A.X['c0']", lambda a, k: A.X["c0"])
+    add("accessor with a number as layer", T, "layer", "A.layers[5]", lambda a, k: A.layers[5])
+    add("accessor with a number as obsm key", T, "obsm", "A.obsm[5]", lambda a, k: A.obsm[5])
+    add("accessor with a number as obsp key", T, "obsp", "A.obsp[5]", lambda a, k: A.obsp[5])
+    add("accessor with a number as uns key", T, "uns", "A.uns[5]", lambda a, k: A.uns[5])
+    add("accessor with a number as column", T, "column", "A.obs[5]", lambda a, k: A.obs[5])
+    add("accessor column out of range", I, "out of range", "adata[A.obsm['emb'][:, 9]]", lambda a, k: a[A.obsm["emb"][:, 9]])
+    add("unknown reference text", V, "", "A.resolve('nope')", lambda a, k: A.resolve("nope"))
+    add("read_elem_lazy with one chunk size", V, "chunks", "ad.experimental.read_elem_lazy(group, chunks=(2,))", lambda a, k: k["lazy"]((2,)))
+    add("read_elem_lazy chunked along the minor axis", V, "major axis", "ad.experimental.read_elem_lazy(group, chunks=(2, 2))", lambda a, k: k["lazy"]((2, 2)))
+    add("backed copy without a file name", V, "filename", "ad.read_h5ad(path, backed='r').copy()", lambda a, k: k["backed"]().copy())
+    add("transpose of a backed object", V, "transpose", "ad.read_h5ad(path, backed='r').T", lambda a, k: k["backed"]().T)
+    return c
+
+
+def documented_refusals(p):
+    """Calls that anndata documents as refused, on a small object of its own: each one raises an error."""
+    import h5py
+
+    cases = _refusal_cases()
+    name = p.pick(sorted(cases))
+    types, phrase, text, call = cases[name]
+    harness.feature("refusal", name)
+    rng = np.random.default_rng(p.int(0, 255))
+    n, m = p.int(4, 8), p.int(3, 5)
+    X = rng.random((n, m)).astype(np.float32)
+    obs = pd.DataFrame({"group": pd.Categorical([("a", "b")[i % 2] for i in range(n)]), "depth": rng.random(n), "name": [f"s{i}" for i in range(n)]}, index=[f"c{i}" for i in range(n)])
+    own = ad.AnnData(X, obs=obs, var=pd.DataFrame({"len": np.arange(m)}, index=[f"g{j}" for j in range(m)]))
+    own.layers["twice"] = X * 2
+    own.obsm["emb"] = rng.random((n, 2))
+    own.uns["note"] = "x"
+    work = tempfile.mkdtemp(dir=TMP)
+    opened = []
+
+    def file():
+        path = os.path.join(work, "f.h5ad")
+        own.copy().write_h5ad(path)
+        return path
+
+    def ragged():
+        path = os.path.join(work, "r.txt")
+        with open(path, "w") as handle:
+            handle.write("1 2 3\n4 5 6\n7 8\n")
+        return path
+
+    def sparse():
+        b = own.copy()
+        b.X = sp.csr_matrix(b.X)
+        del b.layers["twice"]
+        return b
+
+    def other_genes():
+        b = sparse()
+        b.var_names = [f"h{j}" for j in range(m)]
+        b.obs_names = [f"d{i}" for i in range(n)]
+        return b
+
+    def stored_matrix():
+        f = h5py.File(os.path.join(work, "s.h5ad"), "w")
+        opened.append(f)
+        ad.io.write_elem(f, "X", sp.csr_matrix(X))
+        return f["X"]
+
+    def backed():
+        b = ad.read_h5ad(file(), backed="r")
+        opened.append(b.file)
+        return b
+
+    helpers = dict(dir=work, file=file, ragged=ragged, sparse=sparse, other_genes=other_genes, on_disk=lambda: ad.io.sparse_dataset(stored_matrix()),
+                   lazy=lambda chunks: ad.experimental.read_elem_lazy(stored_matrix(), chunks=chunks), backed=backed)
+    harness.code(f"# a small object of {n} cells and {m} genes with the columns group (categories), depth (numbers) and name (text), the layer 'twice' and the obsm array 'emb';",
+                 "# path, sparse, group and the other names stand for that object after the named step", text)
+    accepted = True
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            call(own, helpers)
+    except Exception as e:  # noqa: BLE001 - every refusal is right; another error than the documented one is only a hint for the fuzzer
+        accepted = False
+        harness.feature("refusal error", "documented" if isinstance(e, types) and phrase in str(e) else "other")
+    finally:
+        for handle in opened:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                try:
+                    handle.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        shutil.rmtree(work, ignore_errors=True)
+    harness.check(not accepted, f"anndata accepts a call that it documents as refused: {name}", check=f"refusal: {name}", expected=f"an error that names {phrase!r}", got="accepted",
+                  why="A documented refusal protects the user from a wrong data set. A call that passes hides the mistake.", priority=harness.LOW)
+
+
 MODES = [constructors, assignments, assignments, raw_access, categories, writeable, inspect, generated, helper_tools, view_parents, other_library]
 
 
@@ -931,6 +1077,8 @@ def test_one_input(data: bytes) -> None:
     harness.code(*lines, imports=adgen.IMPORTS + ["from anndata.acc import A"])
     harness.note("object", repr(adata))
     mode(p, adata)
+    if p.remaining() and p.int(0, 3) == 3:  # after all other draws, so that saved inputs decode as before
+        documented_refusals(p)
 
 
 if __name__ == "__main__":
