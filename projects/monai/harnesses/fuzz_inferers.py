@@ -19,6 +19,8 @@ a setting MONAI refuses with an error of its own is skipped.
 6. Scheduler formulas with a perfect model (the model output is computed from the known image and
    noise): DDPM, DDIM and rectified-flow steps land on the path of the diffusion process and predict
    the image; ``reversed_step``, ``get_velocity``, ``add_noise`` and ``sample_timesteps``.
+7. The network gets what the caller passes for it (after another mode): a second image, cut into the same patches as
+   the first one, and plain settings.
 """
 
 import warnings
@@ -385,12 +387,57 @@ RUN = {"patch": mode_patch, "slice": mode_slice, "adapt": mode_adapt, "simple": 
        "scheduler": mode_scheduler, "exact": mode_exact}
 
 
+class Shifted(torch.nn.Module):
+    """A network with more arguments than the image, like a model that takes a second image or a guidance scale."""
+
+    def forward(self, x, condition=None, gain=1.0, bias=0.0):
+        out = x * gain + bias
+        return out if condition is None else out + 2 * condition
+
+
+def arguments(p):
+    """What the caller passes for the network must reach it: a second image cut like the first one, and plain settings."""
+    kind = p.pick(["SlidingWindowInferer", "SlidingWindowInfererAdapt", "PatchInferer", "SliceInferer", "SimpleInferer"])
+    nd = 3 if kind == "SliceInferer" else p.pick([2, 3])
+    shape = [p.int(3, 8) for _ in range(nd)]
+    x = image(p, 1, shape).repeat(p.int(1, 2), 1, *[1] * nd)
+    kwargs = {}
+    if p.bool() and kind != "SimpleInferer":
+        kwargs["condition"] = image(p, 1, shape).expand_as(x).clone()
+    if p.bool() or not kwargs:
+        kwargs[p.pick(["gain", "bias"])] = float(p.pick([2, 3, -1]))
+    size, batch, overlap = [p.int(2, n + 1) for n in shape], p.int(1, 4), p.pick([0.0, 0.25, 0.5])
+    settings = {"SimpleInferer": "", "SliceInferer": f"roi_size={size[1:]}, sw_batch_size={batch}, spatial_dim=0, overlap={overlap}",
+                "PatchInferer": f"SlidingWindowSplitter(patch_size={size}, overlap={overlap}), AvgMerger, batch_size={batch}"}.get(
+                    kind, f"roi_size={size}, sw_batch_size={batch}, overlap={overlap}")
+    if kind == "SlidingWindowInferer" and p.bool():
+        settings += f", buffer_steps={p.int(1, 2)}, buffer_dim={p.int(0, nd - 1)}"
+    harness.feature("arguments", kind, "condition" in kwargs, len(kwargs))
+    harness.note("inferer", f"{kind}({settings})")
+    harness.note("arguments for the network", sorted(kwargs))
+    passed = ", ".join(f"{k}={'condition' if k == 'condition' else v}" for k, v in kwargs.items())
+    harness.code("def network(x, condition=None, gain=1.0, bias=0.0):\n    out = x * gain + bias\n    return out if condition is None else out + 2 * condition\n",
+                 "torch.manual_seed(0)", f"x, condition = torch.rand({list(x.shape)}), torch.rand({list(x.shape)})", f"out = {kind}({settings})(x, network, {passed})",
+                 f"want = network(x, {passed})", "difference = float((out - want).abs().max())",
+                 imports=["import torch", "from monai.inferers import AvgMerger, SlidingWindowSplitter, " + kind])
+    inferer = eval(f"I.{kind}({settings.replace('SlidingWindowSplitter', 'I.SlidingWindowSplitter').replace('AvgMerger', 'I.AvgMerger')})", {"I": I})
+    want = Shifted()(x, **kwargs)
+    out = inferer(x, Shifted(), **kwargs)
+    second = "condition" in kwargs and len(kwargs) == 1
+    harness.check(out.shape == want.shape and torch.allclose(torch.as_tensor(out), want, atol=1e-3),
+                  f"{kind} does not give the network the {'second image' if second else 'arguments'} that the caller passes",
+                  check=f"arguments: {kind}" + (" (second image)" if second else ""), expected=want, got=out, priority=harness.HIGH if second else harness.MID,
+                  why="The model then runs with its default settings, and the prediction looks normal.")
+
+
 def test_one_input(data: bytes) -> None:
     p = harness.Params(data)
     mode = p.pick(MODES)
     harness.note("mode", mode)
     harness.feature("mode", mode)
     RUN[mode](p)
+    if p.remaining() and p.int(0, 3) == 3:  # after all other draws, so that saved inputs decode as before
+        arguments(p)
 
 
 def seeds():

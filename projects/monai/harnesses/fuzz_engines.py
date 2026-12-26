@@ -20,6 +20,8 @@ set of handlers. The loop must do what its settings say.
    ``generate_param_groups`` puts every parameter in exactly one group; ``Novograd`` keeps weights
    finite and leaves them alone with a zero learning rate; ``LearningRateFinder`` tries rising
    learning rates and restores the model afterwards.
+5. After another mode: the weights that ``SupervisedTrainer`` ends with vs a plain PyTorch loop, with gradients added up
+   over several batches (``accumulation_steps``) and a second input for the network (``PrepareBatchExtraInput``).
 """
 
 import csv
@@ -42,7 +44,7 @@ with harness.instrumented_imports("monai"):
     from monai import handlers as H
     from monai import metrics as M
     from monai.data import DataLoader, Dataset
-    from monai.engines import AdversarialTrainer, EnsembleEvaluator, GanTrainer, SupervisedEvaluator, SupervisedTrainer
+    from monai.engines import AdversarialTrainer, EnsembleEvaluator, GanTrainer, PrepareBatchExtraInput, SupervisedEvaluator, SupervisedTrainer
     from monai.engines.utils import default_make_latent
     from monai.handlers.utils import from_engine, stopping_fn_from_metric
     from monai.optimizers import LearningRateFinder, Novograd, generate_param_groups
@@ -483,6 +485,65 @@ MODES.append("interaction")
 RUN = {name: globals()["mode_" + name] for name in MODES}
 
 
+class TwoInputs(torch.nn.Module):
+    """A network that takes a second input, as a model with the patient's age or a prior image does."""
+
+    def __init__(self, seed):
+        super().__init__()
+        self.net = network(seed, channels=1, out=1)
+
+    def forward(self, x, extra=None):
+        return self.net(x) if extra is None else self.net(x) + extra
+
+
+def train_steps(p, seed):
+    """Weights after training vs a plain PyTorch loop: gradients added up over several batches, and a second input for the network."""
+    count, batch, epochs, every = p.int(2, 7), p.int(1, 3), p.int(1, 3), p.int(1, 4)
+    second = p.pick([None, "positional", "keyword"])
+    momentum, to_none = p.pick([0.0, 0.9]), p.bool()
+    rng = np.random.default_rng(seed)
+    items = [{k: torch.as_tensor(rng.random((1, 4, 4), dtype=np.float32)) for k in ("image", "label", "prior")} for _ in range(count)]
+    prepare = {None: "None", "positional": "PrepareBatchExtraInput('prior')", "keyword": "PrepareBatchExtraInput({'extra': 'prior'})"}[second]
+    harness.feature("train steps", every, second)
+    harness.note("training", dict(samples=count, batch_size=batch, max_epochs=epochs, accumulation_steps=every, second_input=second, momentum=momentum))
+
+    def fit(mine):
+        model = TwoInputs(seed)
+        optimizer = torch.optim.SGD(model.parameters(), lr=0.1, momentum=momentum)
+        batches = DataLoader(Dataset(items), batch_size=batch, shuffle=False, num_workers=0)
+        if not mine:
+            kw = {} if second is None else {"prepare_batch": PrepareBatchExtraInput("prior" if second == "positional" else {"extra": "prior"})}
+            trainer = SupervisedTrainer(device=DEVICE, max_epochs=epochs, train_data_loader=batches, network=model, optimizer=optimizer, loss_function=torch.nn.MSELoss(),
+                                        accumulation_steps=every, optim_set_to_none=to_none, **kw)
+            trainer.run()
+        else:
+            for _ in range(epochs):
+                for i, b in enumerate(batches):
+                    if i % every == 0:
+                        optimizer.zero_grad()
+                    (torch.nn.functional.mse_loss(model(b["image"], b["prior"] if second else None), b["label"]) / every).backward()
+                    if (i + 1) % every == 0 or i + 1 == len(batches):
+                        optimizer.step()
+        return model, torch.cat([w.detach().flatten() for w in model.parameters()])
+
+    harness.code(f"# SupervisedTrainer(max_epochs={epochs}, accumulation_steps={every}, prepare_batch={prepare}) on {count} samples in batches of {batch},",
+                 "# against optimizer.step() after every group of batches in a plain loop", imports=["from monai.engines import PrepareBatchExtraInput, SupervisedTrainer"])
+    model, got = fit(False)
+    want = fit(True)[1]
+    check(torch.allclose(got, want, atol=1e-5), "SupervisedTrainer ends with other weights than the same steps in a plain PyTorch loop",
+          "train steps: weights" + (" (second input)" if second else ""), want, got)
+    if second:
+        seen = []
+        evaluator = SupervisedEvaluator(device=DEVICE, val_data_loader=DataLoader(Dataset(items), batch_size=batch), network=model,
+                                        prepare_batch=PrepareBatchExtraInput("prior" if second == "positional" else {"extra": "prior"}))
+        evaluator.add_event_handler(Events.ITERATION_COMPLETED, lambda e: seen.extend(o["pred"] for o in e.state.output))
+        evaluator.run()
+        with torch.no_grad():
+            want = torch.stack([model.eval()(b["image"][None], b["prior"][None])[0] for b in items])
+        check(len(seen) == count and torch.allclose(torch.stack([torch.as_tensor(s) for s in seen]), want, atol=1e-5),
+              "SupervisedEvaluator predicts something else than the network does with its second input", "evaluate: second input", want, torch.stack(seen))
+
+
 def test_one_input(data: bytes) -> None:
     p = harness.Params(data)
     mode = p.pick(MODES)
@@ -492,6 +553,8 @@ def test_one_input(data: bytes) -> None:
     work = tempfile.mkdtemp(dir=WORK)
     try:
         RUN[mode](p, seed, work)
+        if p.remaining() and p.int(0, 3) == 3:  # after all other draws, so that saved inputs decode as before
+            train_steps(p, seed)
     finally:
         shutil.rmtree(work, ignore_errors=True)
         for handler in list(logging.getLogger().handlers):  # LogfileHandler leaves its file handler on the root logger

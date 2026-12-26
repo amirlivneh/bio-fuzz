@@ -92,4 +92,7 @@ assert error < 2e-3, f"expected the image, with an error below 0.002, got an err
 accepted = FastMRIReader().verify_suffix("file1000001.h5")
 assert accepted, f"expected True, got {accepted}"
 """},
+    "arguments: *": """
+assert difference < 1e-3, f"expected the output of the network with these arguments, got values that differ by up to {difference}"
+""",
 }
