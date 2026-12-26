@@ -16,4 +16,6 @@ targets:
   text: {max_len: 8192}
   lifecycle: {max_len: 1024}  # up to 12 operations of a few bytes each
   sparse_lifecycle: {max_len: 1024}
+known_when_written:  # bugs already seen when their check was written: see "How it was found" in docs/how-it-works.md
+  - {match: "^wrong result: copies: copy.deepcopy of a view$", how: local run, targets: [copies]}
 known_issues: []

@@ -87,3 +87,5 @@ known_when_written:
   - {match: "^wrong result: motif search: short piece$", how: local run, targets: [settings]}
   - {match: "^wrong result: nexml: depths$", how: read, targets: [tree_files]}
   - {match: "^wrong result: cdao: tree address$", how: read, targets: [tree_files]}
+  - {match: "^wrong result: copies: pickle of structure with internal coordinates$", how: local run, targets: [copies]}
+  - {match: "^wrong result: copies: deepcopy of structure with internal coordinates$", how: local run, targets: [copies]}

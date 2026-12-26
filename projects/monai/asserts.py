@@ -55,6 +55,7 @@ assert difference <= {0.01 if "ScaleIntensityRange" in f["reproducer"] else 1.5}
 
 
 PROOFS = {
+    "copies: DynUNet": {"fails": "RuntimeError"},
     "casts: every norm layer wrapped": """
 norms = sum(isinstance(m, (nn.modules.batchnorm._BatchNorm, nn.modules.instancenorm._InstanceNorm)) for m in net.modules())
 wrapped = sum(isinstance(m, CastToFloat) for m in net.modules())

@@ -142,6 +142,7 @@ def selection(f):
 
 
 PROOFS = {
+    "copies: copy.deepcopy of a view": ("shape", "list(other.shape)"),
     # object
     "unwriteable agrees with write*": writeable,
     "other library: * runs": jax_twin,

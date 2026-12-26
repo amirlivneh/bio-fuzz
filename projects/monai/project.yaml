@@ -87,4 +87,5 @@ known_when_written:
   - {match: "^wrong result: whole numbers: ImageFilter$", how: local run, targets: [number_types]}
   - {match: "^wrong result: whole numbers: AddExtremePointsChannel$", how: local run, targets: [number_types]}
   - {match: "^wrong result: whole numbers: box centers$", how: local run, targets: [number_types]}
+  - {match: "^wrong result: copies: DynUNet$", how: local run, targets: [copies]}
 known_issues: []

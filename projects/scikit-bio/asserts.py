@@ -16,6 +16,8 @@ def blast_column(name):
 
 
 PROOFS = {
+    "copies: pickle, after a write": {"fails": "AttributeError"},
+    "copies: pickle, with features": {"fails": "TypeError"},
     "input: sparse AnnData": {"fails": "TypeError"},
     "table_output: pcoa_biplot": {"fails": "AttributeError"},
     "table_output: permdisp": {"fails": "AttributeError"},
