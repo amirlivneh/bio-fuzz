@@ -231,6 +231,13 @@ assert all(isinstance(n, int) for n in numbers), f"expected whole numbers, got {
     "digest: report names": report_names,
     "nmr: replace_entry": lambda f: ("fields", f"{printed(f)[0]}.split()"),
     "goa: records by protein": ("groups", "[[group[0]['DB_Object_ID'], len(group)] for group in GOA.gafbyproteiniterator(open('fuzz.gaf'))]"),
+    "other ids after *": lambda f: f"\nassert found is {f['expected']}, f\"expected {f['expected']}, got {{found}}\"\n",
+    "vectors: m2rotaxis of a half turn": """
+assert np.allclose(m, again, atol=1e-4), f"expected the rotation {m.round(3).tolist()}, got {again.round(3).tolist()}"
+""",
+    "vectors: rotmat is a rotation (opposite vectors)": """
+assert abs(size - 1) < 1e-6, f"expected a determinant of 1, got {size}"
+""",
     # These need a database or a program that the harness stands in for.
     "jaspar: *": KEEP,
     "scop database: *": KEEP,

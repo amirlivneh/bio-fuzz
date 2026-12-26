@@ -425,6 +425,37 @@ def mode_vectors(p):
                 want = vectors.coord_space(*sets[k], True)
                 check(np.allclose(forward[k], want[0], atol=1e-6) and np.allclose(back[k], want[1], atol=1e-6), "multi_coord_space gives other matrices than coord_space "
                       "for the same three atoms", "vectors: multi_coord_space", np.asarray(want[0]).tolist(), forward[k].tolist())
+    if p.remaining() and p.int(0, 2) == 2:  # after all other draws, so that saved inputs decode as before
+        half_turn(p)
+
+
+def half_turn(p):
+    """Rotations by 180 degrees: the symmetry of a protein made of two equal chains."""
+    line = [p.int(-3, 3) for _ in range(3)] if p.bool() else p.floats(3, -20, 20).tolist()
+    if np.linalg.norm(line) < 1e-2:
+        return
+    axis = unit(np.array(line, float))
+    v = vectors.Vector(*line)
+    harness.feature("half turn", sum(abs(x) > 1e-9 for x in line))
+    start = [f"line = vectors.Vector({', '.join(map(repr, line))})"]
+    imports = ["import numpy as np", "from Bio.PDB import vectors"]
+    if p.bool():
+        harness.code(*start, "m = vectors.rotaxis2m(np.pi, line)", "angle, axis = vectors.m2rotaxis(m)", "again = vectors.rotaxis2m(angle, axis)", imports=imports)
+        m = vectors.rotaxis2m(np.pi, v)
+        angle, back = vectors.m2rotaxis(m)
+        again = vectors.rotaxis2m(angle, back)
+        harness.check(np.allclose(m, again, atol=1e-4), "m2rotaxis returns a wrong axis for a rotation by 180 degrees", check="vectors: m2rotaxis of a half turn",
+                      expected=m.round(4).tolist(), got=again.round(4).tolist(), why="A two-fold symmetry axis is the most common one in protein crystals. The axis that comes back points elsewhere.",
+                      priority=harness.HIGH)
+    else:
+        harness.code(*start, "m = vectors.rotmat(line, -line)", "size = round(float(np.linalg.det(m)), 6)  # 1 for a rotation, -1 for a mirror", imports=imports)
+        m = vectors.rotmat(v, -v)
+        check(np.allclose(m @ axis, -axis, atol=1e-6), "rotmat(p, q) does not turn p onto q when they are opposite", "vectors: rotmat of opposite vectors",
+              (-axis).tolist(), (m @ axis).tolist())
+        size = round(float(np.linalg.det(m)), 6)
+        harness.check(size == 1.0, "rotmat(p, q) returns a mirror, not a rotation, when p and q are opposite", check="vectors: rotmat is a rotation (opposite vectors)",
+                      expected=1.0, got=size, why="A mirror turns every amino acid into its mirror image, which does not occur in proteins.",
+                      priority=harness.MID)
 
 
 def _parsed_peptide(seq):
