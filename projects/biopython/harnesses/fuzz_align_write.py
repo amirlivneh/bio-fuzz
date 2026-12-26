@@ -25,6 +25,8 @@ Checks:
 8. The best alignment of two related sequences, formatted as SAM, chain or PSL text, reads back
    with the same aligned blocks, names, query letters and base qualities.
 9. A protein aligned to DNA, written as an Exonerate line, reads back with the same coordinates.
+10. An alignment from ``PairwiseAligner`` or from a file, written in another multiple alignment
+    format, reads back with the same rows and names (the usual format conversion).
 """
 
 import io
@@ -590,6 +592,54 @@ def test_translated(p):
           f"translated {fmt}: coordinates", want, back.coordinates.tolist())
 
 
+CONVERTED = ["fasta", "clustal", "phylip", "stockholm", "maf"]  # formats that need nothing but names and rows
+
+
+def test_converted(p):
+    """Format conversion: an alignment comes from the aligner or from a file, and goes into a file of another format."""
+    source = p.pick(["PairwiseAligner", "fasta", "clustal", "phylip", "stockholm", "maf"])
+    fmt = p.pick([f for f in CONVERTED if f != source])
+    n = 2 if source == "PairwiseAligner" else p.int(2, 4)
+    base = dna(p, p.int(8, 70))
+    letters = [base] + ["".join(c for c in base if p.int(0, 7)) or base for _ in range(n - 1)]  # relatives that lost some letters
+    names = [f"seq{i + 1}" for i in range(n)]
+    harness.feature("converted", source, fmt)
+    harness.setting("from", source, "PairwiseAligner")
+    harness.setting("to", fmt, "fasta")
+    if source == "PairwiseAligner":
+        harness.code(f"a, b = [SeqRecord(Seq(s), id=name) for s, name in zip({letters!r}, {names!r})]",
+                     "aligner = Align.PairwiseAligner(match_score=1, mismatch_score=-1, gap_score=-1)", "alignment = aligner.align(a, b)[0]", imports=IMPORTS)
+        a, b = [SeqRecord(Seq(s), id=name) for s, name in zip(letters, names)]
+        aln = Align.PairwiseAligner(match_score=1, mismatch_score=-1, gap_score=-1).align(a, b)[0]
+    else:
+        rows = [letters[0]]
+        for s in letters[1:]:  # put each letter below an equal letter of the first row
+            row, at = [], 0
+            for c in s:
+                k = base.index(c, at)
+                row.append("-" * (k - at) + c)
+                at = k + 1
+            rows.append("".join(row).ljust(len(base), "-"))
+        made = Alignment([SeqRecord(Seq(r.replace("-", "")), id=nm) for r, nm in zip(rows, names)], Alignment.parse_printed_alignment([r.encode() for r in rows])[1])
+        made.annotations, made.column_annotations = {}, {}
+        file = io.StringIO()
+        Align.write(made, file, source)
+        text = file.getvalue()
+        harness.code(f"text = {text!r}", f"alignment = Align.read(io.StringIO(text), {source!r})", imports=IMPORTS)
+        aln = Align.read(io.StringIO(text), source)
+    want = [str(aln[i]) for i in range(n)]
+    harness.code("stream = io.StringIO()", f"Align.write(alignment, stream, {fmt!r})", "stream.seek(0)", f"back = Align.read(stream, {fmt!r})",
+                 "print([str(back[i]) for i in range(len(back))])")
+    stream = io.StringIO()
+    Align.write(aln, stream, fmt)  # any error is a finding: a file of this format holds names and rows, and both are there
+    stream.seek(0)
+    back = Align.read(stream, fmt)
+    have = [str(back[i]) for i in range(len(back))]
+    check(have == want, f"The rows of an alignment change when it is converted to {fmt}", f"converted to {fmt}: rows", want, have)
+    ids = [s.id for s in back.sequences]
+    check(ids == names, f"The sequence names change when an alignment is converted to {fmt}", f"converted to {fmt}: names", names, ids, priority=harness.MID)
+
+
 def test_one_input(data: bytes) -> None:
     p = harness.Params(data)
     kind, fmt = p.pick(MODES)
@@ -597,6 +647,8 @@ def test_one_input(data: bytes) -> None:
     {"pairwise": test_pairwise, "multiple": test_multiple, "rewrite": test_rewrite}[kind](p, fmt)
     if p.remaining() and p.int(0, 3) == 3:  # after all other draws, so that saved inputs decode as before
         p.pick([test_aligner_result, test_translated])(p)
+    if p.remaining() and p.int(0, 3) == 3:
+        test_converted(p)
 
 
 def seeds():
