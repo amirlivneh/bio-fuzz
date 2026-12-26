@@ -24,6 +24,9 @@ plain strings first, and compares every answer with the strings. Modes:
    every built-in matrix reads back from its printed form.
 7. ``other_rows`` (after another mode): the same indexing for an alignment of lists (three-letter residue
    names, as in the tutorial) and for an alignment with a row on the reverse strand.
+8. ``chains`` (after another mode): ``map`` through a middle sequence when an alignment is on the reverse strand,
+   and ``mapall``, which turns a protein alignment into an alignment of the genes.
+9. ``lifted`` (after another mode): ``mapall`` moves a genome alignment to newer assemblies, also when a region is reversed there.
 """
 
 import io
@@ -507,6 +510,8 @@ def other_rows(p):
     else:
         want = list(rows)
         back = p.int(0, n - 1)
+        if not any(rows[back][k] != "-" and any(rows[m][k] != "-" for m in range(n) if m != back) for k in range(width)):
+            return  # nothing aligns to this row, so its coordinates alone do not say which strand it is on
         coordinates[back] = len(plain[back]) - coordinates[back]
         plain[back] = plain[back][::-1].translate(COMPLEMENT)
         sequences, source = [Seq(s) for s in plain], f"[Seq(s) for s in {plain!r}]"
@@ -542,6 +547,88 @@ def other_rows(p):
         check(got == expected, f"{name.capitalize()} of an alignment of {what} is wrong", f"{kind}: {name}", expected, got)
 
 
+def over(p, seq, strand, gaps=(0, 1, 2, -1, -2)):
+    """An alignment of `seq` with a second sequence, on the given strand of it: coordinates, second sequence, and the matching positions."""
+    top, bottom, i, j, other, match = [0], [0], 0, 0, "", {}
+    while i < len(seq):
+        size = p.int(2, 8)
+        for c in seq[i:i + size]:
+            match[i], i, j = j, i + 1, j + 1
+            other += c if p.int(0, 7) else p.pick(DNA)
+        top.append(i), bottom.append(j)
+        gap = p.pick(gaps)
+        if i < len(seq) and gap > 0:
+            j, other = j + gap, other + "".join(p.pick(DNA) for _ in range(gap))
+        elif gap < 0 and i - gap < len(seq):
+            i -= gap
+        if (i, j) != (top[-1], bottom[-1]):
+            top.append(i), bottom.append(j)
+    bottom = np.array(bottom)
+    if strand == "-":
+        other, bottom = other[::-1].translate(COMPLEMENT), len(other) - bottom
+        match = {a: len(other) - 1 - b for a, b in match.items()}
+    return np.array([top, bottom.tolist()]), other, match
+
+
+def chains(p):
+    """``map`` when an alignment is on the reverse strand, and ``mapall``: a protein alignment turned into one of the genes."""
+    if p.bool():
+        first, second = p.pick("+-"), p.pick("+-")
+        target = "".join(p.pick(DNA) for _ in range(p.int(4, 30)))
+        c1, middle, m1 = over(p, target, first)
+        c2, last, m2 = over(p, middle, second)
+        harness.feature("chain", first, second)
+        harness.note("strands", first + second)
+        harness.code(f"first = Alignment([Seq({target!r}), Seq({middle!r})], np.array({c1.tolist()}))",
+                     f"second = Alignment([Seq({middle!r}), Seq({last!r})], np.array({c2.tolist()}))", "mapped = first.map(second)",
+                     "found = sorted([int(a), int(b)] for a, b in zip(*mapped.indices) if a >= 0 and b >= 0)", imports=IMPORTS)
+        want = sorted((a, m2[b]) for a, b in m1.items() if b in m2)
+        if not want:
+            return
+        mapped = Alignment([Seq(target), Seq(middle)], c1).map(Alignment([Seq(middle), Seq(last)], c2))
+        got = sorted(pairs(mapped))
+        check(got == want, "A.map(B) aligns other letters than the ones aligned through the middle sequence when one of them is on the reverse strand",
+              "map: composition (reverse strand)" if "-" in first + second else "map: composition", want, got)
+        return
+    rows = table(p, PROTEIN, count=p.int(2, 4), width=p.int(3, 12))
+    genes, lines, parts, want = [], [], [], []
+    for row in rows:
+        size, skip = len(row.replace("-", "")), p.pick([0, 0, 0, 5])
+        gene = "".join(p.pick(DNA) for _ in range(skip + 3 * size))
+        codons = iter([gene[k:k + 3] for k in range(skip, len(gene), 3)])
+        want.append("".join("---" if c == "-" else next(codons) for c in row))
+        genes.append(gene), parts.append([[0, size], [skip, len(gene)]])
+    harness.feature("mapall", len(rows))
+    code(rows, f"genes, parts = {genes!r}, {parts!r}", "to_genes = [Alignment([record.seq, Seq(gene)], np.array(part)) for record, gene, part in zip(records, genes, parts)]",
+         "codons = alignment.mapall(to_genes)", "found = [str(codons[i]) for i in range(len(codons))]")
+    aln = make(rows)
+    codons = aln.mapall([Alignment([record.seq, Seq(gene)], np.array(part)) for record, gene, part in zip(aln.sequences, genes, parts)])
+    got = text(codons)
+    check(got == want, "mapall() turns a protein alignment into another alignment of the genes than the codons give", "mapall: codons", want, got)
+
+
+def lifted(p):
+    """``mapall`` as the tutorial uses it: every row of a genome alignment is moved to a newer assembly of its genome."""
+    rows = table(p, DNA, count=2, width=p.int(4, 24))
+    aln = make(rows)
+    plain = [r.replace("-", "") for r in rows]
+    strands = [p.pick("++-"), p.pick("++-")]
+    # Letters that are new in both assemblies at one place have no defined order, so only the first one gets new letters.
+    lifts = [over(p, plain[0], strands[0]), over(p, plain[1], strands[1], gaps=(0, 0, -1, -2))]
+    harness.feature("lift", *strands)
+    harness.note("strands in the new assemblies", strands)
+    code(rows, f"new = {[o[1] for o in lifts]!r}  # the same regions in newer assemblies", f"parts = {[o[0].tolist() for o in lifts]}",
+         "lifts = [Alignment([record.seq, Seq(text)], np.array(part)) for record, text, part in zip(records, new, parts)]", "lifted = alignment.mapall(lifts)",
+         "found = sorted([int(a), int(b)] for a, b in zip(*lifted.indices) if a >= 0 and b >= 0)")
+    want = sorted((lifts[0][2][i], lifts[1][2][j]) for i, j in pairs(aln) if i in lifts[0][2] and j in lifts[1][2])
+    try:
+        got = sorted(pairs(aln.mapall([Alignment([Seq(s), Seq(o[1])], o[0]) for s, o in zip(plain, lifts)])))
+    except ValueError as e:
+        got = f"ValueError: {e}"  # the alignment that mapall() made contradicts itself
+    check(got == want, "mapall() aligns other letters than the lifted rows share" + (" when a region is reversed in the new assembly" if "-" in strands else ""),
+          "mapall: lifted rows" + (" (reverse strand)" if "-" in strands else ""), want, got)
+
+
 def test_one_input(data: bytes) -> None:
     p = harness.Params(data)
     mode = p.pick(MODES)
@@ -549,6 +636,8 @@ def test_one_input(data: bytes) -> None:
     RUN[mode](p)
     if p.remaining() and p.int(0, 3) == 3:  # after all other draws, so that saved inputs decode as before
         other_rows(p)
+    if p.remaining() and p.int(0, 3) == 3:
+        (lifted if p.int(0, 2) == 2 else chains)(p)
 
 
 def seeds():

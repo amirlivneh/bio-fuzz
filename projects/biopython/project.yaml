@@ -70,4 +70,5 @@ known_when_written:
   - {match: "^wrong result: (lists: every second column|reverse strand: block)$", how: local run, targets: [alignment_ops]}
   - {match: "^wrong result: other ids after (del|a copy)$", how: read, targets: [search_results]}
   - {match: "^wrong result: vectors: (m2rotaxis of a half turn|rotmat is a rotation \\(opposite vectors\\))$", how: read, targets: [internal_coords]}
+  - {match: "^wrong result: mapall: lifted rows \\(reverse strand\\)$", how: read, targets: [alignment_ops]}
   - {match: "^wrong result: GC123 equals direct count \\(RNA\\)$", how: reported, targets: [sequtils]}
