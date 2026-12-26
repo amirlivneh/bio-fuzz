@@ -135,6 +135,12 @@ assert np.array_equal(got, want, equal_nan=True), f"expected {{want.tolist()}}, 
 """
 
 
+def selection(f):
+    """The values that a view of a backed object, or an index into a sparse_dataset, selects."""
+    x = "v.X" if re.search(r"^v = ", f["reproducer"], re.M) else "got"
+    return "values", f"({x}.toarray() if sp.issparse({x}) else np.asarray({x})).tolist()"
+
+
 PROOFS = {
     # object
     "unwriteable agrees with write*": writeable,
@@ -159,7 +165,8 @@ PROOFS = {
     "concat": frame_columns("out"),
     "lazy frame shape": lazy_shape,
     # backed
-    "backed view": ("values", "(v.X.toarray() if sp.issparse(v.X) else np.asarray(v.X)).tolist()"),
+    "backed view": selection,
+    "sparse_dataset indexing": selection,
     # files
     "A partial write (use=...)": frame_columns("back"),
     "damaged file gives aligned object": misaligned_matrix,

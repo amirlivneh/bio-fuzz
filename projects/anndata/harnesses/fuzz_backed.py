@@ -150,8 +150,11 @@ def sparse_ds(p):
             g = adgen._dense(got)
             if g.ndim < 2:  # SciPy gives a number for two integers too
                 g = g.reshape(want.shape) if g.size == want.size else g
+            # A slice that runs backwards to the first row or column loses it. A view of a backed object fails on the same line of
+            # anndata, so both report one check.
+            backwards = any(isinstance(i, slice) and (i.step or 1) < 0 for i in (key if isinstance(key, tuple) else (key,)))
             harness.check(adgen.same_array(want, g), f"Indexing a {fmt.upper()} sparse_dataset differs from indexing the matrix in memory",
-                          check="sparse_dataset indexing", expected=f"shape {want.shape}: {want.tolist()}", got=f"shape {g.shape}: {g.tolist()}",
+                          check="backed view" if backwards else "sparse_dataset indexing", expected=want.tolist(), got=g.tolist(),
                           why="Backed and lazily loaded data sets read wrong values for the selected cells or genes.")
     finally:
         if kind == "h5":

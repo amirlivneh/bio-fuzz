@@ -90,6 +90,7 @@ input, or a bug that only empty, tiny or contrived input shows. These causes wer
 | A sparse matrix is made dense, so its zeros no longer mean "not stored" | Build the dense input directly, for example with all pairwise distances |
 | Two runs with one seed differ, because the algorithm is not reproducible for equal rows | Repeat the call, and compare only when the repeat agrees |
 | One bug fails on several lines, or with another error for each input | Report it under one check name, or let the input reach one of the lines |
+| Two functions that a test checks separately share the line with the bug: a reversed slice of a `sparse_dataset` and of a backed object | Give both the same check name for the inputs that reach this line. See `backwards` in `projects/anndata/harnesses/fuzz_backed.py` |
 | The result is of another type than the test expects, such as a list instead of text | Check the type before the comparison |
 | Two rows, atoms or images are equal, or a row is empty: a kernel width is 0, or a cosine or correlation distance is undefined | Check the property only when all rows differ. See `ordinary_cells` in `projects/scanpy/harnesses/fuzz_neighbors.py` |
 | Two components have the same variance, so rounding rotates them | Compare only the components that `scgen.distinct` names |
