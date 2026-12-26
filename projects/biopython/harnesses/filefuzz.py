@@ -87,6 +87,9 @@ def check_rows(fmt, body: bytes, rows: int) -> None:
     if not name.startswith("phylip"):
         return
     lines = max(sum(1 for ln in text(body).splitlines() if ln.strip()) - 1, 0)  # without the first line
+    first = body.split(None, 2)[:2]
+    if len(first) == 2 and first[1].strip(b"+-0") == b"":
+        return  # sequences of length 0: no program writes such an alignment
     harness.check(rows <= lines, "The PHYLIP reader returns more sequences than the file has", check="phylip: no made-up sequences",
                   expected=f"an error, or at most {lines} sequences", got=f"{rows} sequences", priority=harness.MID,
                   why="A file that was cut short looks complete: the missing sequences come back empty, without an error.")

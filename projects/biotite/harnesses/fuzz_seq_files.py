@@ -120,7 +120,7 @@ def test_one_input(data: bytes) -> None:
             harness.code(f"record = file[{i}]", f"file[{i}] = record")
             with harness.rejects() as r:
                 file[i] = items[i]
-            if r.ok and not set("\t\n\r") & set(items[i].type):  # a feature type is a word, never text with a tab
+            if r.ok and not set("\t\n\r%") & set(items[i].type):  # a feature type is a word, never text with a tab or a percent sign
                 want = items[i]
                 with harness.rejects() as r:
                     got = file[i]
@@ -138,7 +138,8 @@ def test_one_input(data: bytes) -> None:
             # a protein made only of letters that also name mixed bases (ARKVN) is read as DNA: the format does not name its alphabet
             letters = [set(v) - set("-") for v in alignment.get_gapped_sequences()] if r.ok else []
             unclear = any(x <= set("ACGTUNRYSWKMBDHVX") and not x <= set("ACGTUN") for x in letters)
-            if r.ok and not unclear:
+            marks = any(not set(k) - set("*:.") for k, _ in items)  # a name like "*" makes a row look like the line of consensus marks
+            if r.ok and not unclear and not marks:
                 harness.code("alignment = clustal.get_alignment(file)", "new = clustal.ClustalFile()", "clustal.set_alignment(new, alignment, list(file))")
                 new = clustal.ClustalFile()
                 clustal.set_alignment(new, alignment, [k for k, _ in items])

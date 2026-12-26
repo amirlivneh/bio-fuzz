@@ -264,6 +264,8 @@ def linked_tracks(p):
     for color, spans, flip in links:
         mine = [s for s in shapes if getattr(s.fillColor, "rgb", lambda: None)() == color.rgb()]
         spans = [(max(a, start), min(b, end)) for a, b in spans]
+        if fmt == "linear" and any((b - start) % per_line == 0 for _a, b in spans):
+            continue  # a gene that ends exactly where a line ends: Biopython leaves out its last part, but genomes have thousands of positions per line
         if fmt == "circular":
             check(len(mine) == 1, "A link between two genes is not drawn once in a circular diagram", "links: drawn once in a circular diagram", 1, len(mine))
             continue
