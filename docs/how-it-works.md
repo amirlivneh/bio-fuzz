@@ -130,7 +130,8 @@ detail (e.g. the message class) or a hang moves to a steadier frame, so the bug 
   does not count either.
   The function does not count when functions of one file repeat the same statement, as a parser with a method per
   XML tag does, or when they miss the same private attribute of the same class.
-* **Hangs and native crashes** are one bug when they stop in the same function.
+* **Hangs and native crashes** are one bug when they stop in the same function. Damaged memory (`free(): invalid
+  size` and similar messages) is one bug per target, because each input stops at another place.
 * **Wrong results** have no failing line, so each check keeps its own issue. A new issue names open issues of the
   same target whose check has nearly the same name as a *possible duplicate*.
 

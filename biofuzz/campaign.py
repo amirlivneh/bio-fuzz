@@ -378,6 +378,11 @@ def hang_pick(project: Project, err: str) -> str | None:
     return pick
 
 
+# What the C library prints when it finds damaged memory. The code that runs then is rarely the code that did the damage.
+HEAP_DAMAGE = re.compile(r"^(?:(?:free|malloc|realloc|munmap_chunk|malloc_consolidate)\(\): |double free or corruption|corrupted (?:size|double-linked|unsorted)"
+                         r"|Fatal glibc error: malloc)", re.MULTILINE)
+
+
 def classify_artifact(project: Project, target: str, path: Path) -> dict:
     """Replay a libFuzzer crash/timeout/oom input and turn it into a finding record."""
     kind, priority = next((v for k, v in ARTIFACT_KINDS.items() if path.name.startswith(k)), ("native-crash", "mid"))
@@ -406,6 +411,8 @@ def classify_artifact(project: Project, target: str, path: Path) -> dict:
         rec["note"] = f"libFuzzer reported this input as {kind}; replayed alone it raises a Python exception."
         return rec
     pick = hang_pick(project, err) or _pick_frame(project, FRAME_RE.findall(err))
+    if kind == "native-crash" and HEAP_DAMAGE.search(err):
+        pick = ""  # one bug stops at another place for each input, so the place would open an issue each time
     reproduced = rc != 0
     label = {"native-crash": "native crash", "hang": "hang", "out-of-memory": "out of memory"}[kind]
     sig = f"{label} in {pick}" if pick else f"{label}" + ("" if reproduced else " (did not reproduce alone)")

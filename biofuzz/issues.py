@@ -595,6 +595,8 @@ def file_issues(report: dict, api: Api, run_url: str = "", dry_run: bool = False
                 new_body += "".join("\n" + m.group(0).strip() for m in _VARIANT_RE.finditer(old))
                 new_body = add_variants(new_body, f["target"], f.get("variants") or {})
                 api("PATCH", f"issues/{num}", {"state": "open", "title": title(project, f), "body": new_body})
+                if STALE_LABEL in _label_names(issue):  # the new input fails
+                    api("DELETE", f"issues/{num}/labels/{urllib.parse.quote(STALE_LABEL)}", None)
                 api("POST", f"issues/{num}/comments", {"body": f"bio-fuzz hit this again after it was closed, at "
                                                        f"{_seen(report, run_url)}. The description now has the latest input."})
             issue["state"] = "open"

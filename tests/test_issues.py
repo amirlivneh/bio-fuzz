@@ -86,8 +86,10 @@ def test_reopens_completed_and_skips_not_planned():
     gh = FakeGitHub()
     file_issues(_report(), gh, log=quiet)
     gh.issues[0].update(state="closed", state_reason="completed")
+    gh.issues[0]["labels"].append(STALE_LABEL)
     done = file_issues(_report(), gh, log=quiet)
     assert len(done["regressed"]) == 1 and gh.issues[0]["state"] == "open"
+    assert STALE_LABEL not in gh.issues[0]["labels"]
     assert any(p.endswith("/comments") for _, p, _ in gh.calls)
     gh.issues[0].update(state="closed", state_reason="not_planned")
     done = file_issues(_report(), gh, log=quiet)

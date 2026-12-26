@@ -2,6 +2,7 @@
 
 import json
 from types import SimpleNamespace
+from unittest import mock
 
 from biofuzz import campaign
 from biofuzz.project import load_project
@@ -113,3 +114,16 @@ def test_idle_limit_follows_the_number_of_targets():
 def test_a_target_scales_the_idle_limit():
     project = SimpleNamespace(option=lambda target, key, default: {"slow": 3600, "never": 0}.get(target, default))
     assert [campaign.target_idle_limit(project, t, 600) for t in ("plain", "slow", "never")] == [600, 1200, 0]
+
+
+def test_damaged_memory_has_one_signature_wherever_the_process_stops(tmp_path):
+    project = load_project(FIXTURES / "projects" / "toy")
+    err = 'Fatal Python error: Aborted\n\n  File "/x/toylib/__init__.py", line 3 in crash\n'
+    path = tmp_path / "crash-1"
+    path.write_bytes(b"x")
+    signatures = []
+    for text in ("free(): invalid size\n" + err, err):
+        done = SimpleNamespace(stdout="", stderr=text, returncode=-6)
+        with mock.patch.object(campaign.subprocess, "run", return_value=done):
+            signatures.append(campaign.classify_artifact(project, "ratio", path)["signature"])
+    assert signatures == ["native crash", "native crash in toylib/__init__.py:crash"]
