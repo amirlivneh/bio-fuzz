@@ -10,7 +10,14 @@ assert len(result.paths) <= {most}, f"expected at most {most} paths, got {{len(r
 """
 
 
+def blast_column(name):
+    """The column of the table as text, or the error of the reader"""
+    return lambda f: {"fails": "ValueError|.*BLAST7FormatError"} if "Error: " in str(f["got"]) else ("column", f"[str(x) for x in table[{name!r}]]")
+
+
 PROOFS = {
+    "blast columns: BTOP": blast_column("btop"),
+    "blast columns: title": blast_column("stitle"),
     "lladser_pe: seed": """
 assert first == second, f"expected the same estimate twice, got {first} and {second}"
 """,

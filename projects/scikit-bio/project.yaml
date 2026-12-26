@@ -13,6 +13,9 @@ build_native: python -m pip install --quiet setuptools cython numpy && python se
 known_issues: []
 # Seen while the checks were written (see docs/adding-a-project.md).
 known_when_written:
+  - {match: "^wrong result: embed: proteins$", how: read, targets: [other_files]}
+  - {match: "^wrong result: blast columns: (BTOP|title)$", how: read, targets: [other_files]}
+  - {match: "_vector_to_protein.* got an unexpected keyword argument 'cls'", how: local run, targets: [other_files]}
   - {match: "^wrong result: lladser_pe: seed$", how: read, targets: [multiomics]}
   - {match: "^wrong result: (hky85: kappa|distance: substitutions per site)$", how: read, targets: [substitution]}
   - {match: "^ValueError in .*sequence/_substitution.py:__init__", how: local run, targets: [substitution]}

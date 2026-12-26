@@ -227,6 +227,7 @@ Every Scanpy target fuzzes the settings preset too (`scanpy-v1` and `scanpy-v2-p
 | `substitution` | `jc69`, `k2p`, `f81`, `hky85` and `tn93` vs the matrix exponential of the rates of each model; two short steps vs a long one; `jc69_correct`; `SubstitutionMatrix` as a dictionary, copies and filters |
 | `abundance_tests` | `ancombc` and `ancombc2` vs least squares on the logs, the published standard errors and the definitions of the p-values; another order of the table; the pairwise, global, Dunnett and trend tests vs the main table |
 | `multiomics` | MMvec vs the published log posterior and its gradient, ranks, predictions and score from the parameters; the fast fit of `dirmult_lme` vs statsmodels; the same seed gives the same Lladser estimate |
+| `other_files` | protein embeddings, ordinations, matrices (HDF5 and text) and BIOM tables written and read again, also without naming the format; QSEQ reads by the published layout; BLAST tables with the columns that people add |
 | `tree_build` | NJ and BioNJ vs plain implementations, UPGMA vs SciPy; GME, BME, NNI and SPR vs least squares or balanced branch lengths, and no better swap is left |
 | `compact_tree` | `BPTree` navigation, batches with both engines, shearing and conversion vs a plain tree; Newick names in quotes; jplace edge numbers |
 | `diversity` | 27 alpha metrics and 16 distances vs their formulas; Faith's PD, `phydiv` and UniFrac vs sums over the branches, with both engines and in blocks |
