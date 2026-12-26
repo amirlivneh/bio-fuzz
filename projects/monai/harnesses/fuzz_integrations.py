@@ -692,7 +692,7 @@ def mode_system(p, seed, work):
         if r.ok:
             text = out.getvalue()
             check(monai.__version__ in text and torch.__version__ in text, "print_config does not name the installed MONAI and PyTorch versions", "system: versions",
-                  [monai.__version__, torch.__version__], text[:300])
+                  [], [v for v in (monai.__version__, torch.__version__) if v not in text])
             check(isinstance(info, dict) and len(info) > 0, "get_system_info returns nothing", "system: system info", "a dict with entries", type(info).__name__)
     elif kind == "gather":
         n = p.int(0, 4)

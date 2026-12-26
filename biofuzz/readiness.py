@@ -35,6 +35,9 @@ _VERSION_RE = re.compile(r"^v?(\d+)\.(\d+)(?:\.(\d+))?$")
 _COMPACT_VERSION_RE = re.compile(r"^[a-z]+-(\d)(\d\d)$")  # Biopython tags version 1.89 as "biopython-189"
 RTOL, ATOL = 1e-3, 1e-5
 CONFIRM_TRIES = 5
+# Python orders a set of texts by a seed that is new in every process. The release runs with two seeds, so a value that
+# depends on that order is not stable; the development branch runs with the first one.
+HASH_SEED, OTHER_HASH_SEED = {"PYTHONHASHSEED": "1"}, {"PYTHONHASHSEED": "2"}
 PATIENCE = 4  # times the time limit, for a replay of a finding that is not a hang
 
 
@@ -237,7 +240,7 @@ def check_issues(project: Project, api, envs: dict[str, Path], dev_commit: str, 
 def digest(python: Path, project: Project, target: str, corpus: Path, seconds: int,
            extra_env: dict | None = None) -> dict[str, dict] | None:
     """Run the corpus in one environment; {input sha1: record}. None when the harness cannot run."""
-    env = campaign._env(project, target, None)
+    env = {**campaign._env(project, target, None), **HASH_SEED}
     _extend(env, extra_env)
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "digest.jsonl"
@@ -336,7 +339,8 @@ def still_differs(project: Project, envs: dict[str, Path], target: str, signatur
     seconds = int(project.option(target, "timeout", 25)) * 3 + 120
     with tempfile.TemporaryDirectory() as tmp:
         Path(tmp, "input.bin").write_bytes(data)
-        runs = [digest(envs[ref], project, target, Path(tmp), seconds) for ref in (base_tag, base_tag, dev)]
+        runs = [digest(envs[ref], project, target, Path(tmp), seconds, seed)
+                for ref, seed in ((base_tag, HASH_SEED), (base_tag, OTHER_HASH_SEED), (dev, HASH_SEED))]
     if not all(runs):
         return None
     base, again, head = runs
@@ -388,7 +392,7 @@ def regression_report(project: Project, envs: dict[str, Path], dev: str, base_ta
         if base is None:
             log(f"{project.name}/{target}: the harness does not run on {base_tag}; skipped")
             continue
-        again = digest(envs[base_tag], project, target, corpus, seconds) or {}
+        again = digest(envs[base_tag], project, target, corpus, seconds, OTHER_HASH_SEED) or {}
         head = digest(envs[dev], project, target, corpus, seconds) or {}
         found = confirmed_changes(project, envs, target, base, again, head, base_tag, dev, log=log)
         log(f"{project.name}/{target}: {len(base)} inputs compared between {base_tag} and {dev[:10]}, "

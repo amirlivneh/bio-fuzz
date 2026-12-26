@@ -58,6 +58,31 @@ def test_behavior_changes_reports_only_stable_real_differences():
     assert found[0]["kind"] == "behavior-change" and found[0]["value_names"][0] == "1.5.1"
 
 
+def test_the_order_of_a_set_is_no_behavior_change(tmp_path, monkeypatch):
+    import os
+    import sys
+
+    script = tmp_path / "fuzz_demo.py"
+    script.write_text("import json, os\n"
+                      "keys = list({'atom_ffn_hidden_dim', 'bond_ffn_hidden_dim', 'depth', 'dropout'})\n"
+                      "rec = {'input': 's', 'input_b64': 'AAE=', 'outcome': '', 'outputs': [{'id': 'keys', 'repr': repr(keys)}]}\n"
+                      "open(os.environ['BIOFUZZ_DIGEST_FILE'], 'w').write(json.dumps(rec))\n")
+
+    class Demo(_Demo):
+        def harness(self, target):
+            return script
+
+        def option(self, target, key, default=None):
+            return default
+
+    monkeypatch.setattr(readiness.campaign, "_env", lambda *a: dict(os.environ))
+    envs = {"1.0.0": sys.executable, "new": sys.executable}
+    runs = [readiness.digest(sys.executable, Demo(), "metrics", tmp_path, 60, s)
+            for s in (readiness.HASH_SEED, readiness.OTHER_HASH_SEED, readiness.HASH_SEED)]
+    assert runs[0] == runs[2] != runs[1]
+    assert not readiness.still_differs(Demo(), envs, "metrics", "behavior change: keys", b"x", "1.0.0", "new")
+
+
 def test_behavior_change_must_remain_when_the_input_runs_alone(monkeypatch):
     def rec(data, values):
         r = _rec(hashlib.sha1(data).hexdigest(), values)
