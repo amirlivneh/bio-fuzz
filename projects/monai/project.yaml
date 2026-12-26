@@ -66,4 +66,17 @@ known_when_written:
   - {match: "'builtin_function_or_method' object has no attribute 'tolist'", how: local run, targets: [settings]}
   - {match: "^wrong result: extent: center$", how: read, targets: [functions]}
   - {match: "^wrong result: weighted crop: every window$", how: read, targets: [functions]}
+  - {match: "^wrong result: input unchanged: StdShiftIntensity$", how: local run, targets: [inputs_kept]}
+  - {match: "^wrong result: input unchanged: RandCoarseTransform$", how: local run, targets: [inputs_kept]}
+  - {match: "^wrong result: input unchanged: RandRicianNoise$", how: local run, targets: [inputs_kept]}
+  - {match: "^wrong result: input unchanged: ProbNMS$", how: local run, targets: [inputs_kept]}
+  - {match: "^wrong result: input unchanged: PathologyProbNMS$", how: local run, targets: [inputs_kept]}
+  - {match: "^wrong result: input unchanged: KeepLargestConnectedComponent$", how: local run, targets: [inputs_kept]}
+  - {match: "^wrong result: input unchanged: FillHoles$", how: local run, targets: [inputs_kept]}
+  - {match: "^wrong result: input unchanged: SignalRandDrop$", how: local run, targets: [inputs_kept]}
+  - {match: "^wrong result: input unchanged: signal partial$", how: local run, targets: [inputs_kept]}
+  - {match: "^wrong result: input unchanged: VarianceMetric$", how: local run, targets: [inputs_kept]}
+  - {match: "^wrong result: input unchanged: monai_to_itk_ddf$", how: local run, targets: [inputs_kept]}
+  - {match: "^TypeError in .*: can't assign a tuple to a torch.FloatTensor", how: local run, targets: [inputs_kept]}
+  - {match: "^wrong result: KSpaceSpikeNoise: default intensity$", how: read, targets: [inputs_kept]}
 known_issues: []

@@ -104,4 +104,13 @@ assert accepted, f"expected True, got {accepted}"
     "arguments: *": """
 assert difference < 1e-3, f"expected the output of the network with these arguments, got values that differ by up to {difference}"
 """,
+    # inputs_kept
+    "input unchanged: *": """
+after = np.array(data)
+assert np.array_equal(after, before), f"expected that the call leaves the {before.size} values alone, {(after != before).sum()} of them changed"
+""",
+    "KSpaceSpikeNoise: default intensity": """
+difference = np.abs(found - want).max()
+assert difference < 2e-3 * max(1, np.abs(want).max()), f"expected a spike at every location, got values that differ by up to {difference}"
+""",
 }
