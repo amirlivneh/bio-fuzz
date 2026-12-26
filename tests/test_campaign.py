@@ -4,6 +4,8 @@ import json
 from types import SimpleNamespace
 from unittest import mock
 
+import pytest
+
 from biofuzz import campaign
 from biofuzz.project import load_project
 from conftest import FIXTURES
@@ -96,6 +98,26 @@ def test_bounded_run_kills_a_deadlocked_child_and_stops_at_its_limit():
     assert res.returncode == -9 and time.time() - t0 < 30
 
 
+def test_processes_left_by_a_harness_do_not_block_the_campaign(tmp_path):
+    import subprocess
+    import sys
+    import time
+
+    # A harness that exits while a program it started still runs and holds its output open.
+    leaves = [sys.executable, "-c", "import subprocess, sys; print('done', flush=True); "
+              "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])"]
+    project = load_project(FIXTURES / "projects" / "toy")
+    t0 = time.time()
+    with mock.patch.object(campaign, "_harness_cmd", return_value=leaves):
+        run = campaign._fuzz_once(project, "ratio", tmp_path, tmp_path, tmp_path, 60, tmp_path / "log")
+    assert "done" in run["tail"]
+    assert campaign._run_captured(leaves, None, timeout=50).stdout == "done\n"
+    hangs = [sys.executable, "-c", leaves[2] + ".wait()"]
+    with pytest.raises(subprocess.TimeoutExpired):
+        campaign._run_captured(hangs, None, timeout=2)
+    assert time.time() - t0 < 30
+
+
 def test_shard_splits_targets_without_overlap():
     from biofuzz.cli import shard
     targets = ["a", "b", "c", "d", "e"]
@@ -124,6 +146,6 @@ def test_damaged_memory_has_one_signature_wherever_the_process_stops(tmp_path):
     signatures = []
     for text in ("free(): invalid size\n" + err, err):
         done = SimpleNamespace(stdout="", stderr=text, returncode=-6)
-        with mock.patch.object(campaign.subprocess, "run", return_value=done):
+        with mock.patch.object(campaign, "_run_captured", return_value=done):
             signatures.append(campaign.classify_artifact(project, "ratio", path)["signature"])
     assert signatures == ["native crash", "native crash in toylib/__init__.py:crash"]

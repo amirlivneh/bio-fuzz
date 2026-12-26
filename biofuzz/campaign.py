@@ -228,6 +228,45 @@ def _idle_limit(project: Project, target: str) -> float:
     return max(300.0, 4.0 * float(project.option(target, "timeout", 25)))
 
 
+def _kill_group(proc: subprocess.Popen) -> None:
+    """Kill every process left in the group of ``proc``, which was started with ``start_new_session``."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
+def _kill_leftovers(proc: subprocess.Popen) -> None:
+    """Wait for ``proc`` to exit, then kill the processes that it leaves behind.
+
+    A project can start programs of its own, and those can start more (ESM runs DockQ, which starts
+    a process pool). When the harness is interrupted, the pool lives on and waits forever. It also
+    keeps the output of the harness open, so a reader of that output never reached its end, and the
+    job ran until GitHub cancelled it (esm complex, December 2026).
+    """
+    proc.wait()
+    _kill_group(proc)
+
+
+def _run_captured(cmd: list[str], env: dict, timeout: float) -> subprocess.CompletedProcess:
+    """``subprocess.run(capture_output=True, text=True, timeout=timeout)`` that does not wait for processes
+    that outlive ``cmd`` (see :func:`_kill_leftovers`)."""
+    with tempfile.TemporaryFile("w+", errors="replace") as out, tempfile.TemporaryFile("w+", errors="replace") as err:
+        proc = subprocess.Popen(cmd, env=env, stdout=out, stderr=err, start_new_session=True)
+        try:
+            rc = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            rc = None
+        finally:
+            _kill_group(proc)
+            proc.wait()
+        out.seek(0)
+        err.seek(0)
+        if rc is None:
+            raise subprocess.TimeoutExpired(cmd, timeout, out.read(), err.read())
+        return subprocess.CompletedProcess(cmd, rc, out.read(), err.read())
+
+
 def _run_bounded(cmd: list[str], env: dict, seconds: float, idle_seconds: float) -> subprocess.CompletedProcess:
     """Run ``cmd`` like ``subprocess.run(capture_output=True, text=True)``, but never for longer than
     ``seconds``: then its whole process group is killed and the return code is -9. Deadlocked
@@ -239,17 +278,11 @@ def _run_bounded(cmd: list[str], env: dict, seconds: float, idle_seconds: float)
             rc = proc.wait(timeout=seconds)
         except subprocess.TimeoutExpired:
             print(f"{Path(cmd[1]).name if len(cmd) > 1 else cmd[0]} ran for {int(seconds)}s: stopping it", flush=True)
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except OSError:
-                pass
+            _kill_group(proc)
             rc = proc.wait()
         finally:
             idle.set()
-        try:  # children that outlive the process (libFuzzer's merge runs the harness through sh)
-            os.killpg(proc.pid, signal.SIGKILL)
-        except OSError:
-            pass
+        _kill_group(proc)  # children that outlive the process (libFuzzer's merge runs the harness through sh)
         out.seek(0)
         err.seek(0)
         return subprocess.CompletedProcess(cmd, rc, out.read(), err.read())
@@ -299,7 +332,8 @@ def _fuzz_once(project, target, corpus, seeds, findings, seconds, log, workers=1
     quiet = worker > 0
     with open(log, "w") as fh:
         proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                errors="replace")
+                                errors="replace", start_new_session=True)
+        threading.Thread(target=_kill_leftovers, args=(proc,), daemon=True).start()
         if shared is not None:
             with shared.lock:
                 shared.procs.add(proc)
@@ -394,7 +428,7 @@ def classify_artifact(project: Project, target: str, path: Path) -> dict:
     data = path.read_bytes()
     cmd = [sys.executable, "-X", "faulthandler", str(project.harness(target)), "--finding", str(path)]
     try:
-        res = subprocess.run(cmd, env=env, capture_output=True, text=True, errors="replace", timeout=unit * 3 + 60)
+        res = _run_captured(cmd, env, timeout=unit * 3 + 60)
         out, err, rc = res.stdout, res.stderr, res.returncode
     except subprocess.TimeoutExpired as e:
         out, err, rc = (e.stdout or ""), (e.stderr or ""), None
@@ -623,8 +657,7 @@ def confirm_findings(project: Project, target: str, findings: Path, run: dict) -
             src = Path(tmp) / "input.bin"
             src.write_bytes(base64.b64decode(rec["input_b64"]))
             try:
-                res = subprocess.run([sys.executable, str(project.harness(target)), "--finding", str(src)], env=env,
-                                     capture_output=True, text=True, errors="replace", timeout=unit * 3 + 60)
+                res = _run_captured([sys.executable, str(project.harness(target)), "--finding", str(src)], env, timeout=unit * 3 + 60)
                 out, err, rc = res.stdout, res.stderr, res.returncode
             except subprocess.TimeoutExpired:
                 continue  # it did not even end: keep it
@@ -661,8 +694,7 @@ def minimize_findings(project: Project, target: str, findings: Path, total_secon
             env = _env(project, target, None)
             env.update(BIOFUZZ_MINIMIZE_OUT=str(dst), BIOFUZZ_MINIMIZE_SECONDS=str(per), BIOFUZZ_HANG_SECONDS=str(per + unit * 2))
             try:
-                subprocess.run([sys.executable, str(project.harness(target)), "--minimize", str(src)], env=env,
-                               capture_output=True, text=True, errors="replace", timeout=per + unit * 2 + 30)
+                _run_captured([sys.executable, str(project.harness(target)), "--minimize", str(src)], env, timeout=per + unit * 2 + 30)
             except subprocess.TimeoutExpired:
                 pass
             if not dst.exists():
@@ -819,8 +851,15 @@ def run_target(project: Project, target: str, seconds: int, corpus_root: Path, o
         dog.start()
         for t in threads:
             t.start()
-        for t in threads:
-            t.join()
+        try:
+            for t in threads:
+                t.join()
+        except BaseException:  # Ctrl-C reaches only this process: the workers run in groups of their own
+            shared.stop.set()
+            with shared.lock:
+                for proc in shared.procs:
+                    _kill_group(proc)
+            raise
         done.set()
         dog.join()
         if errors:

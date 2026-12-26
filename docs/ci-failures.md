@@ -60,6 +60,7 @@ so that the next check skips the run.
 | MONAI fails on import | PyTorch 2.16 removed `torch.jit.interface` | Pin `torch<2.16`; build MONAI without build isolation (8508f2e, 3c57dea) |
 | Fuzz job runs until GitHub cancels it after 6 hours | Heap corruption deadlocks libFuzzer during the end-of-run merge | Kill idle leaf processes; cap merge and coverage time (5c194c7) |
 | "The runner has received a shutdown signal" | A saved input uses all memory when replayed | Memory watchdog in replays; out of memory is counted, not filed (b686907) |
+| Fuzz job runs for hours after its time limit, without output | A program that the project started (DockQ in ESM) outlives the harness and holds its output open, so the campaign waits forever | Each harness runs in its own process group, which is killed when the harness exits (`_kill_leftovers`) |
 | "did not start" (harness error) after "seed corpus:" and a deadlock kill | A native crash while libFuzzer loads the corpus leaves no artifact | Restart the worker instead of failing the job (4fbd73d) |
 | A `ci` smoke job "exceeded the maximum execution time of 1h0m0s" | New targets made one project's smoke fuzz longer than the job limit | Split the project's targets over two jobs with `--shard` |
 | "The runner has received a shutdown signal" in `readiness`, again | One C call allocates all memory and holds the interpreter lock, so the watchdog thread cannot run | A second process also watches the memory of a replay (`_MEMORY_GUARD`) |
