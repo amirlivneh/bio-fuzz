@@ -202,6 +202,84 @@ def mode_genome(p):
         diagram.move_track(diagram.get_levels()[0], 99), diagram.del_track(99)
 
 
+def _drawn(node, found):
+    """All shapes of a ReportLab drawing with a fill color, from every group."""
+    for item in getattr(node, "contents", []):
+        _drawn(item, found)
+        if getattr(item, "fillColor", None) is not None:
+            found.append(item)
+    return found
+
+
+def linked_tracks(p):
+    """Links between genes on two genome tracks: each link is drawn once per line, from the ends of one gene to the ends of the other."""
+    length = p.pick([1000, 5000, 12000])
+    unit = length // 100
+    fmt = p.pick(["linear", "linear", "circular"])
+    fragments = p.pick([1, 2, 4, 5]) if fmt == "linear" else 1
+    start, end = (0, length) if p.int(0, 2) else (p.int(0, 30) * unit, p.int(60, 100) * unit)
+    width = 20 * cm
+    diagram = GenomeDiagram.Diagram("linked")
+    tracks = [diagram.new_track(level, name=f"genome{level}", greytrack=p.bool()) for level in (1, 2, 3)[: p.int(2, 3)]]
+    sets = [track.new_set() for track in tracks]
+    lines = ["diagram = GenomeDiagram.Diagram('linked')", f"tracks = [diagram.new_track(level) for level in {tuple(range(1, len(tracks) + 1))}]", "sets = [track.new_set() for track in tracks]"]
+    links = []
+    for i in range(p.int(1, 5)):
+        first = p.int(0, len(tracks) - 1)
+        second = (first + p.int(1, len(tracks) - 1)) % len(tracks)
+        spans = []
+        for _ in range(2):
+            a = p.int(0, 94) * unit
+            spans.append((a, min(length, a + p.int(1, 30) * unit)))
+        if any((a >= end or b <= start or (a < start and b > end)) for a, b in spans):  # outside the figure, or wider than it: not drawn
+            continue
+        flip, how = p.bool(), p.pick(["features", "tuples"])
+        color = colors.Color(0.125, 0.5, (i + 1) / 8)
+        text = f"colors.Color(0.125, 0.5, {(i + 1) / 8})"
+        if how == "features":
+            ends = [sets[t].add_feature(SeqFeature(SimpleLocation(*span, strand=1), type="gene"), color=colors.grey) for t, span in zip((first, second), spans)]
+            lines += [f"{name} = sets[{t}].add_feature(SeqFeature(SimpleLocation({span[0]}, {span[1]}, strand=1), type='gene'), color=colors.grey)" for name, t, span in
+                      zip("ab", (first, second), spans)]
+        else:
+            ends = [(tracks[t], *span) for t, span in zip((first, second), spans)]
+            lines += [f"{name} = (tracks[{t}], {span[0]}, {span[1]})" for name, t, span in zip("ab", (first, second), spans)]
+        diagram.cross_track_links.append(CrossLink(*ends, color, None, flip))
+        lines.append(f"diagram.cross_track_links.append(CrossLink(a, b, {text}, None, {flip}))")
+        shown = [(ends[k].start, ends[k].end) if how == "features" else span for k, span in enumerate(spans)]
+        links.append((color, shown, flip))
+    if not links:
+        return
+    harness.feature("linked tracks", fmt, fragments, len(links))
+    harness.note("linked tracks", dict(format=fmt, fragments=fragments, start=start, end=end, links=[(spans, flip) for _c, spans, flip in links]))
+    harness.code(*lines, f"diagram.draw(format={fmt!r}, pagesize=(20 * cm, 10 * cm), orientation='landscape', fragments={fragments}, start={start}, end={end}, x=0.05)",
+                 "print([(shape.fillColor, getattr(shape, 'points', None)) for shape in diagram.drawing.contents if getattr(shape, 'fillColor', None)])", imports=IMPORTS)
+    with harness.rejects(strict=True) as r:
+        diagram.draw(format=fmt, pagesize=(width, 10 * cm), orientation="landscape", fragments=fragments, start=start, end=end, x=0.05)
+    if not r.ok:
+        return
+    shapes = _drawn(diagram.drawing, [])
+    left, page = 0.05 * width, 0.9 * width
+    per_line = -(-(end - start + 1) // fragments)  # Biopython counts both ends of the drawn range
+    for color, spans, flip in links:
+        mine = [s for s in shapes if getattr(s.fillColor, "rgb", lambda: None)() == color.rgb()]
+        spans = [(max(a, start), min(b, end)) for a, b in spans]
+        if fmt == "circular":
+            check(len(mine) == 1, "A link between two genes is not drawn once in a circular diagram", "links: drawn once in a circular diagram", 1, len(mine))
+            continue
+        want = []  # per line that holds a part of a gene: the x positions of the ends of that part
+        for k in range(fragments):
+            lo, hi = start + k * per_line, start + (k + 1) * per_line
+            parts = [(max(a, lo), min(b, hi)) for a, b in spans]
+            xs = sorted(left + page * (x - lo) / per_line for a, b in parts if a < b for x in (a, b))
+            if xs:
+                want.append(xs)
+        got = [sorted(s.points[::2]) for s in mine]
+        for xs in want:
+            check(any(all(min(abs(x - g) for g in points) < 0.01 for x in xs) for points in got),
+                  "A link in a linear diagram does not reach from the ends of one gene to the ends of the other", "links: a link ends at the ends of its genes",
+                  f"a shape with corners at x = {[round(x, 1) for x in xs]}", [[round(x, 1) for x in points] for points in got])
+
+
 def mode_chromosome(p):
     fmt = p.pick(["pdf", "ps", "svg"])
     harness.note("format", fmt)
@@ -429,6 +507,8 @@ def test_one_input(data: bytes) -> None:
     mode = p.pick(MODES)
     harness.feature("mode", mode)
     RUN[mode](p)
+    if p.remaining() and p.int(0, 3) == 3:  # after all other draws, so that saved inputs decode as before
+        linked_tracks(p)
 
 
 def seeds():

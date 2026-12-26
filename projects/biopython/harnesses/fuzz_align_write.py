@@ -22,6 +22,9 @@ Checks:
    FASTA come back with the same rows, and Stockholm keeps its annotations.
 7. One of Biopython's own test files (Exonerate, SAM, MAF, PSL, BED, chain, Stockholm, A2M, Mauve,
    NEXUS, Clustal, PHYLIP) is read, written in the same format and read again: the same alignments.
+8. The best alignment of two related sequences, formatted as SAM, chain or PSL text, reads back
+   with the same aligned blocks, names, query letters and base qualities.
+9. A protein aligned to DNA, written as an Exonerate line, reads back with the same coordinates.
 """
 
 import io
@@ -474,11 +477,124 @@ def test_rewrite(p, fmt):
 MODES += [("rewrite", f) for f in REWRITE]
 
 
+# --------------------------------------------------------------------------- one alignment as text
+
+
+def blocks(aln):
+    """The aligned blocks of a pairwise alignment. Two adjacent gaps can come in either order in a file, so gaps are not compared."""
+    return [[[int(a), int(b)] for a, b in row] for row in aln.aligned]
+
+
+def test_aligner_result(p):
+    """The best local alignment of two related sequences, formatted as text without a file: plain sequences have no names, records have names and qualities."""
+    fmt = p.pick(["sam", "sam", "chain", "psl"])
+    n = p.int(40, 160)
+    target = dna(p, 16) + "".join("ACGT"[(i * i + i // 3 + i // 7) % 4] for i in range(n))
+    query, i = [], 0
+    while i < len(target):  # a relative of the target: some letters differ, some are lost, some are new
+        change = p.int(0, 31)
+        if change == 1:
+            query.append(p.pick("ACGT"))
+        elif change == 2:
+            i += p.int(1, 6)
+        elif change == 3:
+            query.append(dna(p, p.int(1, 6)))
+        query.append(target[i:i + 1])
+        i += 1
+    query = "".join(query)
+    strand = p.pick(["+", "-"])
+    if strand == "-":
+        query = revcomp(query)
+    form = p.pick(["str", "Seq", "record", "record with qualities"])
+    md, header = fmt == "sam" and p.bool(), fmt == "sam" and p.bool()  # the header is optional
+    header = header or md  # without a header, the reader fails on every MD tag: the pairwise mode reports that
+    options = dict(mode="local", match_score=2, mismatch_score=-3, open_gap_score=-5, extend_gap_score=-1)
+    make = {"str": ("target", "query", lambda t, q: (t, q)), "Seq": ("Seq(target)", "Seq(query)", lambda t, q: (Seq(t), Seq(q))),
+            "record": ("SeqRecord(Seq(target), id='chr1')", "SeqRecord(Seq(query), id='read1')", lambda t, q: (SeqRecord(Seq(t), id="chr1"), SeqRecord(Seq(q), id="read1"))),
+            "record with qualities": ("SeqRecord(Seq(target), id='chr1')", "SeqRecord(Seq(query), id='read1', letter_annotations={'phred_quality': [i % 40 for i in range(len(query))]})",
+                                      lambda t, q: (SeqRecord(Seq(t), id="chr1"), SeqRecord(Seq(q), id="read1", letter_annotations={"phred_quality": [i % 40 for i in range(len(q))]})))}[form]
+    harness.feature("text", fmt, form, strand, md)
+    harness.note("one alignment as text", dict(format=fmt, sequences=form, strand=strand, md=md, header=header))
+    call = f"format(alignment, {fmt!r})" if not md else "alignment.format('sam', md=True)"
+    harness.code(f"target = {target!r}", f"query = {query!r}", f"aligner = Align.PairwiseAligner({', '.join(f'{k}={v!r}' for k, v in options.items())})",
+                 f"alignment = aligner.align({make[0]}, {make[1]}, strand={strand!r})[0]", f"text = {call}", *(["name = getattr(alignment.target, 'id', 'target')", "text = f'@SQ\\tSN:{name}\\tLN:{len(target)}\\n' + text"] if header else []),
+                 f"back = Align.read(io.StringIO(text), {fmt!r})",
+                 "print(alignment.aligned.tolist())", "print(back.aligned.tolist())", imports=IMPORTS)
+    alignment = Align.PairwiseAligner(**options).align(*make[2](target, query), strand=strand)[0]
+    with harness.rejects(strict=True) as r:
+        text = alignment.format("sam", md=True) if md else format(alignment, fmt)
+        if header:
+            text = f"@SQ\tSN:{getattr(alignment.target, 'id', 'target')}\tLN:{len(target)}\n{text}"
+        back = Align.read(io.StringIO(text), fmt)
+    if not r.ok:
+        return
+    check(blocks(back) == blocks(alignment), f"The aligned blocks of an alignment change when it is formatted as {fmt} and read back", f"text {fmt}: aligned blocks", blocks(alignment), blocks(back))
+    if form.startswith("record"):
+        check((back.target.id, back.query.id) == ("chr1", "read1"), f"The names change when an alignment is formatted as {fmt} and read back", f"text {fmt}: names", ("chr1", "read1"),
+              (back.target.id, back.query.id))
+    if fmt == "sam":
+        read = str(back.query.seq)
+        check(read == query, "The query letters change when an alignment is formatted as SAM and read back", "text sam: query letters", query, read)
+        if form.endswith("qualities"):
+            want, got = [i % 40 for i in range(len(query))], list(back.query.letter_annotations.get("phred_quality", []))
+            check(got == want, "The base qualities change when an alignment is formatted as SAM and read back", "text sam: base qualities", want, got)
+    if md:
+        want = "".join(target[a:b] for a, b in blocks(alignment)[0])
+        with harness.rejects(strict=True) as r:
+            got = "".join(str(back.target.seq[a:b]) for a, b in blocks(back)[0])
+        if r.ok:
+            check(got == want, "The target letters rebuilt from the SAM MD tag differ from the target under the alignment", "text sam: MD tag gives the target letters", want, got)
+
+
+def test_translated(p):
+    """A protein aligned to a coding sequence, written as an Exonerate line: three bases of the one sequence stand for one residue of the other."""
+    fmt = p.pick(["vulgar", "cigar"])
+    protein_row = p.int(0, 1)  # 0: the protein is the target
+    residue, base = p.int(0, 5), 3 * p.int(0, 5) + p.int(0, 2)
+    points = [(residue, base)]
+    for k in range(2 * p.int(1, 3) - 1):  # matches with one gap between two of them
+        if k % 2 == 0:
+            size = p.int(3, 20)
+            residue, base = residue + size, base + 3 * size
+        elif p.bool():
+            residue += p.int(1, 5)
+        else:
+            base += 3 * p.int(1, 5)
+        points.append((residue, base))
+    reverse = p.bool()
+    protein_length, length = residue + p.int(0, 4), base + p.int(0, 9)
+    bases = [length - b if reverse else b for _r, b in points]
+    residues = [r for r, _b in points]
+    want = [residues, bases] if protein_row == 0 else [bases, residues]
+    records = [SeqRecord(Seq("M" * protein_length), id="protein1", annotations={"molecule_type": "protein"}), SeqRecord(Seq("ACG" * (length // 3 + 1))[:length], id="gene1", annotations={"molecule_type": "DNA"})]
+    codes = [f"SeqRecord(Seq('M' * {protein_length}), id='protein1', annotations={{'molecule_type': 'protein'}})",
+             f"SeqRecord(Seq('ACG' * {length // 3 + 1})[:{length}], id='gene1', annotations={{'molecule_type': 'DNA'}})"]
+    if protein_row:
+        records, codes = records[::-1], codes[::-1]
+    harness.feature("translated", fmt, protein_row, reverse, len(points))
+    harness.note("translated alignment", dict(format=fmt, protein="query" if protein_row else "target", coordinates=want))
+    harness.code(f"alignment = Alignment([{', '.join(codes)}], np.array({want!r}))", "alignment.score = 100.0", "stream = io.StringIO()", f"Align.write(alignment, stream, 'exonerate', {fmt!r})",
+                 "stream.seek(0)", "back = Align.read(stream, 'exonerate')", "print(back.coordinates.tolist())", imports=IMPORTS)
+    alignment = Alignment(records, np.array(want))
+    alignment.score = 100.0
+    stream = io.StringIO()
+    with harness.rejects(strict=True) as r:
+        Align.write(alignment, stream, "exonerate", fmt)
+        stream.seek(0)
+        back = Align.read(stream, "exonerate")
+    if not r.ok:
+        return
+    check(back.coordinates.tolist() == want, f"The coordinates of a protein aligned to DNA change when the alignment is written as an Exonerate {fmt} line and read back",
+          f"translated {fmt}: coordinates", want, back.coordinates.tolist())
+
+
 def test_one_input(data: bytes) -> None:
     p = harness.Params(data)
     kind, fmt = p.pick(MODES)
     harness.feature("mode", kind, fmt)
     {"pairwise": test_pairwise, "multiple": test_multiple, "rewrite": test_rewrite}[kind](p, fmt)
+    if p.remaining() and p.int(0, 3) == 3:  # after all other draws, so that saved inputs decode as before
+        p.pick([test_aligner_result, test_translated])(p)
 
 
 def seeds():
