@@ -420,8 +420,8 @@ def test_one_input(data: bytes) -> None:
         return
     lines = [ln.strip() for ln in text.split("\n")]
     lines = [ln for ln in lines if ln and " " not in ln and "\t" not in ln][:MAX_LINES]
-    # RDKit versions differ on the quadruple bond, and on whether ":0]" is an atom map. Neither says anything about chemprop.
-    lines = [ln.replace(":0]", "]") for ln in lines if "$" not in ln]
+    # RDKit versions differ on the bonds "$" and "~", and on whether ":0]" is an atom map. Neither says anything about chemprop.
+    lines = [ln.replace(":0]", "]") for ln in lines if not set(ln) & set("$~")]
     if not lines:
         return
     rxns = [ln for ln in lines if ln.count(">") == 2]
