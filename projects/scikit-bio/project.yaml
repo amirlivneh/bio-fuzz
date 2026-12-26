@@ -13,6 +13,13 @@ build_native: python -m pip install --quiet setuptools cython numpy && python se
 known_issues: []
 # Seen while the checks were written (see docs/adding-a-project.md).
 known_when_written:
+  - {match: "^wrong result: (hky85: kappa|distance: substitutions per site)$", how: read, targets: [substitution]}
+  - {match: "^ValueError in .*sequence/_substitution.py:__init__", how: local run, targets: [substitution]}
+  - {match: "^wrong result: reasons: (scheme after a filter or merge|encode_missing)$", how: read, targets: [sample_stats]}
+  - {match: "^wrong result: confidence_bound$", how: read, targets: [sample_stats]}
+  - {match: "^wrong result: chao1_ci: without bias correction$", how: read, targets: [sample_stats]}
+  - {match: "^TypeError in .*stats/gradient.py:__init__", how: read, targets: [sample_stats]}
+  - {match: "^ValueError in .*stats/power.py:_draw_paired_samples", how: read, targets: [sample_stats]}
   - {match: "^wrong result: shuffle: find$", how: read, targets: [tree_edit]}
   - {match: "^wrong result: find_all: called again$", how: read, targets: [tree_edit]}
   - {match: "^wrong result: unrooted_copy: values of the branches$", how: read, targets: [tree_edit]}
