@@ -141,7 +141,7 @@ def test_one_input(data_: bytes) -> None:
     seed = p.int(0, 255)
     smi = data_[:-TAIL][:60].decode("ascii", "ignore")
     mol = Chem.MolFromSmiles(smi) if smi else None
-    if mol is None or mol.GetNumAtoms() == 0 or mol.GetNumAtoms() > MAX_ATOMS:
+    if mol is None or mol.GetNumBonds() == 0 or mol.GetNumAtoms() > MAX_ATOMS:
         return
     harness.note("SMILES", smi)
     harness.note("settings", cfg)

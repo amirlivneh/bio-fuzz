@@ -100,7 +100,7 @@ def compare(name, img, want, want_affine, tol=1e-3):
 
 def mode_nifti(p, seed, work):
     rank = p.pick([3, 2, 4])
-    shape = [p.int(1, 5) for _ in range(rank)]
+    shape = [max(p.int(1, 5), 2) for _ in range(rank)]
     dtype = harness.setting("dtype", p.pick(["float32", "int16", "uint8", "float64"]), "float32")
     affine = geometry(p)
     data = volume(p, shape, dtype, seed)
@@ -233,7 +233,7 @@ def mode_dicom(p, seed, work):
 
 
 def mode_nrrd(p, seed, work):
-    shape = [p.int(1, 5) for _ in range(3)]
+    shape = [max(p.int(1, 5), 2) for _ in range(3)]
     dtype = p.pick(["float32", "int16", "uint8"])
     data = volume(p, shape, dtype, seed)
     affine = geometry(p)
@@ -316,7 +316,7 @@ def mode_pil(p, seed, work):
 
 
 def mode_numpy(p, seed, work):
-    shape = [p.int(1, 5) for _ in range(p.int(1, 4))]
+    shape = [max(p.int(1, 5), 2) for _ in range(p.int(1, 4))]
     dtype = p.pick(["float32", "int16", "uint8", "float64"])
     kind = p.pick(["npy", "npz", "npz keys", "several"])
     channel_dim = harness.setting("channel_dim", p.pick([None, 0, -1]), None)

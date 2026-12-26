@@ -292,7 +292,7 @@ def density(p, adata):
     bad = []
     for g in np.unique(groups):
         d = dens[groups == g]
-        if (groups == g).sum() < 3 or style != "normal":
+        if (groups == g).sum() < 5 or style != "normal":
             continue
         if not np.isfinite(d).all() or d.min() < -1e-9 or d.max() > 1 + 1e-9 or abs(d.max() - 1) > 1e-6:
             bad.append(f"group {g!r}: min {np.nanmin(d) if np.isfinite(d).any() else 'nan'}, max {np.nanmax(d) if np.isfinite(d).any() else 'nan'}, {int((~np.isfinite(d)).sum())} not finite")

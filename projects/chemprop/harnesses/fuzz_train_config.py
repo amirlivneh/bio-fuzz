@@ -239,6 +239,8 @@ def build_train_argv(fdp, out_dir: Path):
 
     metrics = _subset(fdp, metrics_pool, 3)
     if metrics:
+        if split != "RANDOM":  # another split can leave one test row, and r2 needs two
+            metrics = [m for m in metrics if m != "r2"] or ["mse"]
         argv += ["--metrics", *metrics]
         if fdp.ConsumeBool():
             argv += ["--tracking-metric", _pick(fdp, metrics)]

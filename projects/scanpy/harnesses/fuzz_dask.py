@@ -60,7 +60,7 @@ def computed(x):
 def chunked(p, X):
     """The matrix as a Dask array, and the line of code that builds it."""
     n, m = X.shape
-    rows = p.pick(["one", "even", "uneven", "single_rows"])
+    rows = p.pick(["one", "even", "uneven", "small"])
     if rows == "one":
         rc = (n,)
     elif rows == "even":
@@ -70,7 +70,7 @@ def chunked(p, X):
         cut = p.int(1, max(1, n - 1))
         rc = (cut, n - cut) if n - cut else (n,)
     else:
-        rc = (1,) * n
+        rc = tuple([4] * (n // 4) + ([n % 4] if n % 4 else []))
     cc = (m,)
     if p.int(0, 4) == 4 and m > 1:
         cut = p.int(1, m - 1)
@@ -208,7 +208,7 @@ def run(p, name, mem, lazy):
         elif p.bool():
             kw["min_mean"], kw["max_mean"], kw["min_disp"] = p.pick([0.0125, 0.0, 0.5]), p.pick([3, 10]), p.pick([0.5, 0.0])
         if p.bool():
-            kw["n_bins"] = p.int(1, 20)
+            kw["n_bins"] = max(p.int(1, 20), 5)
         for a in (mem, lazy):
             sc.pp.log1p(a)
         harness.note(name, kw)

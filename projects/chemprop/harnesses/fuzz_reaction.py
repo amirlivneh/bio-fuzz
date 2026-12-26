@@ -118,6 +118,9 @@ def test_one_input(data: bytes) -> None:
     if rct.GetNumAtoms() + pdt.GetNumAtoms() > MAX_ATOMS:
         return
 
+    if not rct.GetNumAtoms() or not pdt.GetNumAtoms():
+        return  # a reaction with an empty side has no graph to check
+
     featurizer = FEATURIZERS[mode_idx % len(FEATURIZERS)]
     mode = list(RxnMode)[mode_idx % len(FEATURIZERS)]
     _common.note("reaction SMILES", text)

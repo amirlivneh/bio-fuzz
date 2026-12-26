@@ -24,6 +24,10 @@ bio-fuzz never opens or reopens an issue for a bug whose issue was closed as *no
 away, and the harness fix keeps its relatives away. Close as *not planned* only, never as *completed*: a completed
 issue opens again at the next hit.
 
+The name of a wrong result often covers more than one bug, for example "indexing equals NumPy indexing". When the
+harness fix makes the saved input pass, add the label `harness-fixed` to the closed issue. The next failure of that
+check then opens a new issue. Do not add it for a crash, or when the saved input still fails.
+
 ## How to decide
 
 1. Replay the saved input alone on the development branch: `biofuzz reproduce projects/<project> <target> <input file>`.
@@ -70,3 +74,8 @@ at its source. Where the bug key separates two forms of one error, change `biofu
 
 Look at the issues that closed as *completed* in the last days. When upstream did not change the function, run the
 script in the issue. Reopen the issue if the script still fails.
+
+An issue with the label `triage: confirmed` does not close by itself. When its saved input passes, it gets the label
+`no-longer-reproduces` and stays open. Run the script in each such issue. When the script passes because upstream
+changed the code, close the issue as *completed*. When it still fails, only the harness changed: leave the issue open.
+The next hit of the bug saves a new input.

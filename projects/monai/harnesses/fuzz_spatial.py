@@ -213,7 +213,7 @@ def test_one_input(data: bytes) -> None:
     p = harness.Params(data)
     nd = p.pick([2, 3])
     channels = p.int(1, 2)
-    shape = [p.int(1, 10) for _ in range(nd)]
+    shape = [max(p.int(1, 10), 2) for _ in range(nd)]
     if channels * int(np.prod(shape)) > MAX_VOXELS:
         return
     affine = _affine(p, nd)

@@ -45,7 +45,7 @@ def _masks(p):
     nd = p.pick([2, 3])
     b = p.int(1, 2)
     c = p.int(1, 3)
-    shape = [p.int(1, 9 if nd == 2 else 6) for _ in range(nd)]
+    shape = [max(p.int(1, 9 if nd == 2 else 6), 2) for _ in range(nd)]
     n = int(np.prod(shape))
     out = []
     for _ in range(2):

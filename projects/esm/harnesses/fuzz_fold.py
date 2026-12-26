@@ -96,7 +96,7 @@ def chains(p):
         harness.feature("chain", kind)
         chain_id = next(names)
         if kind == "protein":
-            sequence = esmgen.sequence(p, p.pick([3, 1, 2, 4, 5]))
+            sequence = esmgen.sequence(p, p.pick([3, 3, 2, 4, 5]))
             msa = None
             if p.bool():
                 rows = [sequence] + ["".join(p.pick(esmgen.AMINO_ACIDS + "-") for _ in sequence)

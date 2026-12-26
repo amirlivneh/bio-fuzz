@@ -98,12 +98,13 @@ def family(p, mode):
     obs_kinds = [p.pick(adgen.COLUMN_KINDS) for _ in range(p.int(0, 3))]
     var_kinds = [p.pick(adgen.COLUMN_KINDS) for _ in range(p.int(0, 2))]
     with_uns = p.bool()
-    base = [g for g in GENES if p.bool()] or GENES[:2]
+    base = [g for g in GENES if p.bool()]
+    base = base if len(base) > 1 else GENES[:2]
     objects, lines = [], []
     kinds = [xkind] if xkind != "none" else ["dense"]
     for i in range(count):
-        n = p.int(0, 4)
-        genes = list(base) if same_genes else ([g for g in GENES if p.int(0, 2)] or GENES[i:i + 1])
+        n = max(p.int(0, 4), 2)  # empty and one-row inputs only show findings that no user meets
+        genes = list(base) if same_genes else ([g for g in GENES if p.int(0, 2)] or GENES[i:i + 2])
         if not same_genes and p.bool():
             genes = genes[::-1]
         m = len(genes)
@@ -470,6 +471,11 @@ def _tree_diff(want, got, where):
     return out
 
 
+def _mixed_kinds(arrays):
+    """Whether arrays differ in class or in number type."""
+    return len({(type(a), str(getattr(a, "dtype", ""))) for a in arrays}) > 1
+
+
 def mode_strategies(p, objects):
     count = len(objects)
     axis, kw = settings(p, count)
@@ -509,6 +515,8 @@ def mode_strategies(p, objects):
         got = dict(getattr(out, slot))
         diffs = []
         for k in sorted(set(want) | set(got)):
+            if kw["merge"] in ("same", "unique") and _mixed_kinds([getattr(a, slot)[k] for a in objects if k in getattr(a, slot)]):
+                continue  # equal values in another type: whether they count as the same is not documented
             if (k in want) != (k in got):
                 diffs.append(f"{slot}[{k!r}] is {'missing' if k in want else 'kept'}")
             elif not (isinstance(want[k], pd.DataFrame) or adgen.same_array(want[k], got[k])):

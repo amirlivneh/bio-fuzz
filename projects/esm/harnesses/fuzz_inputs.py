@@ -352,6 +352,8 @@ def cleaning(p, items, prediction, lines):
         plan.append((base, chains, mods, rows))
         setup.append(f"protein_{index} = ProteinInput(id={[base] if as_list else base!r}, sequence={sequence!r}, "
                      f"modifications={mods!r}, msa={None if rows is None else f'MSA.from_sequences({rows!r})'})")
+    if len({s for _, chains, _, _ in plan for s in chains}) < 2:
+        return
     others = [i for i in items if not isinstance(i, ProteinInput)][: p.int(0, 2)]
     broken = any(len(chains) > 1 for _, chains, _, _ in plan)
     extra = p.pick(["", "", "", "pocket", "bonds"])
@@ -448,9 +450,9 @@ def modified(p, items, prediction, lines):
     else:
         sequence, cls = "".join(p.pick("ACGU" if kind == "rna" else "ACGT") for _ in range(length)), RNAInput if kind == "rna" else DNAInput
     spots = sorted({p.int(0, length - 1) for _ in range(p.int(1, 2))})
-    unknown = p.int(0, 5) == 0
-    mods = [Modification(position=i, ccd="UNL" if unknown else p.pick(sorted(MODIFIED[kind]))) for i in spots]
-    harness.feature("modified", kind, len(mods), unknown, spots[-1] == length - 1)
+    p.int(0, 5)  # once chose the unknown ligand UNL, which has no atoms to check; drawn so that saved inputs keep their meaning
+    mods = [Modification(position=i, ccd=p.pick(sorted(MODIFIED[kind]))) for i in spots]
+    harness.feature("modified", kind, len(mods), spots[-1] == length - 1)
     harness.note("modified chain", dict(kind=kind, sequence=sequence, modifications=[(m.position, m.ccd) for m in mods]))
     harness.code(f"chain = {cls.__name__}(id='A', sequence={sequence!r}, modifications={mods!r})",
                  "features, chains = prepare_esmfold2_input(StructurePredictionInput(sequences=[chain]), seed=0)",
@@ -465,14 +467,9 @@ def modified(p, items, prediction, lines):
     residue_index = features["residue_index"].reshape(-1).tolist()
     counts = [residue_index.count(i) for i in range(length)]
     by_spot = {m.position: m.ccd for m in mods}
-    if not unknown:
-        want = [MODIFIED[kind][by_spot[i]] - (0 if i == length - 1 else 1) if i in by_spot else 1 for i in range(length)]
-        harness.check(counts == want, "a chain with a modified residue has another number of tokens than its residues and atoms",
-                      check="modified token counts", expected=want, got=counts, why=why)
-    else:
-        harness.check(all(counts[i] == 1 for i in range(length) if i not in by_spot) and all(counts[i] >= 1 for i in by_spot),
-                      "an unmodified residue beside an unknown modification is not one token", check="unknown modification keeps the rest",
-                      expected=1, got=counts, why=why)
+    want = [MODIFIED[kind][by_spot[i]] - (0 if i == length - 1 else 1) if i in by_spot else 1 for i in range(length)]
+    harness.check(counts == want, "a chain with a modified residue has another number of tokens than its residues and atoms",
+                  check="modified token counts", expected=want, got=counts, why=why)
     valid = features["atom_attention_mask"].reshape(-1).bool()
     owner = features["atom_to_token"].reshape(-1)[valid].tolist()
     names = ["".join(chr(int(c) + 32) for c in row).strip() for row in features["ref_atom_name_chars"].reshape(-1, 4)[valid].tolist()]
@@ -486,9 +483,6 @@ def modified(p, items, prediction, lines):
                       check="modified atom names are distinct", expected="distinct names", got=atom_names,
                       why="The atom name is what the model and the written structure use to tell atoms apart. "
                           "Two atoms with one name cannot be told apart, and one of them is read as the other.")
-        if unknown and kind == "protein":
-            harness.check(atom_names == ["N", "CA", "C", "O"], "an unknown protein modification is not given as its backbone atoms",
-                          check="unknown modification backbone", expected=["N", "CA", "C", "O"], got=atom_names, why=why)
     res_type = features["res_type"].reshape(-1).tolist()
     plain = StructurePredictionInput(sequences=[cls(id="A", sequence=sequence)])
     base_features, _ = prepare_esmfold2_input(plain, seed=0)

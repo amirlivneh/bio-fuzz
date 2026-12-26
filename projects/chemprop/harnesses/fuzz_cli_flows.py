@@ -270,8 +270,9 @@ def flow_components(p, out):
         if p.bool():
             argv += ["--descriptors-path", str(folder / "descriptors.npz")]
             used["--descriptors-path"] = [0]
-        if p.bool():
-            argv.append("--mpn-shared")
+        uneven = {"--atom-features-path", "--bond-features-path", "--atom-descriptors-path"} & set(used)
+        if p.bool() and not any(len(used[flag]) == 1 for flag in uneven):
+            argv.append("--mpn-shared")  # one shared encoder needs features of the same width for both molecules
     saved = p.bool()
     if saved:
         argv += ["--save-data-splits"] + ["--save-smiles-splits"] * p.bool()

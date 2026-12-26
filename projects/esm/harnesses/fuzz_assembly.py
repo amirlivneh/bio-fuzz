@@ -165,7 +165,7 @@ def shape(p, parts, pc, lines):
         spread = np.linalg.norm(np.ptp(chain.atom37_positions[chain.atom37_mask].astype(np.float64), axis=0))
         harness.check(radius <= spread + 1e-3 * (1 + scale), "the radius of gyration is larger than the chain",
                       check="radius within extent", expected=f"at most {spread}", got=radius, why=WHY)
-    if int(chain.atom37_mask.sum()) < 8 or any(c not in esmgen.AMINO_ACIDS for c in chain.sequence):
+    if len(chain.sequence) < 3 or int(chain.atom37_mask.sum()) < 8 or any(c not in esmgen.AMINO_ACIDS for c in chain.sequence):
         return
     harness.code("print(chain.globularity())")
     with harness.rejects(strict=True) as r:
@@ -276,6 +276,8 @@ def dockq(pc, moved, lines):
     """The DockQ score between a complex and a moved copy of it is perfect, for every interface."""
     ids = [c.chain_id for c in pc.chain_iter()]
     harness.code(*lines, "moved = ProteinComplex.from_chains(...)  # the same complex, rotated and shifted", "print(moved.dockq(complex))", imports=IMPORTS)
+    if len(ids) < 2 or min(len(c.sequence) for c in pc.chain_iter()) < 3:
+        return  # DockQ scores interfaces, and it cannot align a chain of one or two residues
     usable = len(set(ids)) == len(ids) and all(len(i) == 1 for i in ids)
     # The DockQ program stops when the native complex has no interface, or when a chain is too short to align.
     with harness.rejects(ValueError, subprocess.CalledProcessError, IndexError, StopIteration, BadStructureError) as r, contextlib.redirect_stderr(io.StringIO()):
@@ -289,7 +291,8 @@ def dockq(pc, moved, lines):
     harness.feature("score ran", "dockq")
     harness.check(abs(result.total_dockq - 1.0) < 2e-2, "the DockQ score between a complex and a moved copy of it is not perfect", check="dockq of a moved copy",
                   expected=1.0, got=result.total_dockq, why="DockQ ranks predicted complexes. A wrong score for a perfect prediction ranks every model wrongly.")
-    harness.check(all(k == v for k, v in result.chain_mapping.items()), "dockq maps the chains of a moved copy to other chains", check="dockq chain mapping",
+    sequences = [c.sequence for c in pc.chain_iter()]  # equal chains can take each other's place with the same score
+    harness.check(len(set(sequences)) < len(sequences) or all(k == v for k, v in result.chain_mapping.items()), "dockq maps the chains of a moved copy to other chains", check="dockq chain mapping",
                   expected="every chain to itself", got=result.chain_mapping, why=WHY)
     bad = {pair: (score.DockQ, score.fnat) for pair, score in result.interfaces.items() if abs(score.DockQ - 1.0) > 2e-2 or abs(score.fnat - 1.0) > 1e-6}
     harness.check(not bad and len(result.interfaces) == result.native_interfaces, "an interface of a moved copy does not have a perfect DockQ score",

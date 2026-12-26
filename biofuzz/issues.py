@@ -39,6 +39,8 @@ from . import bugs, links, search
 
 LABEL = "fuzz-finding"
 STALE_LABEL = "no-longer-reproduces"
+CONFIRMED_LABEL = "triage: confirmed"
+HARNESS_FIXED_LABEL = "harness-fixed"
 PRIORITY_LABELS = {"high": "b60205", "mid": "fbca04", "low": "c2e0c6"}
 TRIAGE_LABELS = {
     "needs-triage": "Not looked at by a person yet",
@@ -372,6 +374,8 @@ class Tracker:
             self._index(i)
 
     def _index(self, issue: dict) -> None:
+        if issue["state"] == "closed" and HARNESS_FIXED_LABEL in _label_names(issue):
+            return  # its cause cannot come back, so the next failure of this check is another bug
         self.by_signature.setdefault(issue_signature(issue), []).append(issue)
         self.by_key.setdefault(issue_key(issue), []).append(issue)
 
@@ -444,7 +448,8 @@ def kept_inputs(api: Api, issue: dict) -> list[tuple[str, bytes]]:
 
 def ensure_labels(api: Api, project: str) -> None:
     wanted = {LABEL: ("d93f0b", "Opened by bio-fuzz"), f"project: {project}": ("1d76db", f"Finding in {project}"),
-              STALE_LABEL: ("cccccc", "The saved input no longer fails at the latest upstream commit")}
+              STALE_LABEL: ("cccccc", "The saved input no longer fails at the latest upstream commit"),
+              HARNESS_FIXED_LABEL: ("cccccc", "Closed because the harness was fixed; the same check may open a new issue")}
     wanted.update({f"priority: {p}": (c, f"{p.capitalize()} priority") for p, c in PRIORITY_LABELS.items()})
     wanted.update({f"triage: {t}": ("ededed", d) for t, d in TRIAGE_LABELS.items()})
     wanted.update(EVIDENCE_LABELS)
@@ -506,6 +511,12 @@ def file_issues(report: dict, api: Api, run_url: str = "", dry_run: bool = False
             done.setdefault("rejected", []).append((sig, ""))
             log(f"rejected on purpose, not filed: {sig}")
             continue
+        if issue is None and f.get("kind") == "behavior-change":
+            # Two versions give two answers, and nothing tells which one is right. Upstream meant all the
+            # changes that were ever filed. The job summary lists them.
+            done.setdefault("changed", []).append((sig, ""))
+            log(f"differs between versions, not filed: {sig}")
+            continue
         func = bugs.function(f)
         file = func.rsplit(":", 1)[0]
         full = [(p, n) for p, n in ((func, NEW_PER_FUNCTION), (file, NEW_PER_FILE)) if opened.get(p, 0) >= n]
@@ -518,13 +529,12 @@ def file_issues(report: dict, api: Api, run_url: str = "", dry_run: bool = False
                 opened[place] = opened.get(place, 0) + 1
             log(f"open [{f.get('priority')}]: {title(project, f)}")
             url, how, found_label = "", "", []
-            if f.get("kind") != "behavior-change":  # that is a comparison of two versions, not a search
-                if not tests:
-                    tests.append(earlier())
-                before = None if tests[0] is None else tests[0].get(f"{project}/{f['target']}", {})
-                about = (f, stats.get(f["target"], {}), before, report.get("upstream_commit", ""))
-                how, found_label = "\n".join(search.section(*about)), [search.LABELS[search.verdict(*about)[0]][0]]
-                log(f"  {search.verdict(*about)[1]}")
+            if not tests:
+                tests.append(earlier())
+            before = None if tests[0] is None else tests[0].get(f"{project}/{f['target']}", {})
+            about = (f, stats.get(f["target"], {}), before, report.get("upstream_commit", ""))
+            how, found_label = "\n".join(search.section(*about)), [search.LABELS[search.verdict(*about)[0]][0]]
+            log(f"  {search.verdict(*about)[1]}")
             if not dry_run:
                 labels = [LABEL, f"project: {project}", f"priority: {priority(f)}", "triage: needs-triage",
                           *evidence_labels(f), *found_label]
@@ -611,6 +621,9 @@ def mark_reproduction(api: Api, issue: dict, reproduces: bool, where: str, dry_r
     in a hidden marker; after ``CLOSE_AFTER_PASSES`` passing runs in a row the issue is closed as
     completed (``file_issues`` reopens it if fuzzing hits the bug again). One failing run removes
     the label and resets the count.
+
+    An issue that a person confirmed stays open: a harness change can turn its saved input into another
+    scenario, which passes although the bug is still there. The daily review runs its script instead.
     """
     labels = {lbl["name"] if isinstance(lbl, dict) else lbl for lbl in issue.get("labels", [])}
     num = issue["number"]
@@ -636,8 +649,11 @@ def mark_reproduction(api: Api, issue: dict, reproduces: bool, where: str, dry_r
                 api("DELETE", f"issues/{num}/labels/{urllib.parse.quote(STALE_LABEL)}", None)
             return "reproduces again"
         return "reproduces"
+    confirmed = CONFIRMED_LABEL in labels
+    if confirmed and STALE_LABEL in labels:
+        return "still fixed?"
     passes += 1
-    if passes >= CLOSE_AFTER_PASSES:
+    if passes >= CLOSE_AFTER_PASSES and not confirmed:
         log(f"#{num} passed {passes} runs in a row; closing as fixed (last at {where})")
         if not dry_run:
             api("POST", f"issues/{num}/comments", {"body": f"The saved input has not failed for {passes} fuzzing runs in a "
@@ -653,9 +669,10 @@ def mark_reproduction(api: Api, issue: dict, reproduces: bool, where: str, dry_r
         log(f"#{num} no longer reproduces at {where}")
         if not dry_run:
             api("POST", f"issues/{num}/labels", {"labels": [STALE_LABEL]})
-            api("POST", f"issues/{num}/comments", {"body": f"The saved input no longer fails at {where}. bio-fuzz closes this "
-                                                   f"issue as fixed if that holds for {CLOSE_AFTER_PASSES} fuzzing runs in a "
-                                                   "row, and reopens it if the bug comes back."})
+            then = ("This issue is confirmed, so it stays open until its script has been run again." if confirmed else
+                    f"bio-fuzz closes this issue as fixed if that holds for {CLOSE_AFTER_PASSES} fuzzing runs in a row, "
+                    "and reopens it if the bug comes back.")
+            api("POST", f"issues/{num}/comments", {"body": f"The saved input no longer fails at {where}. {then}"})
         return "fixed?"
     return "still fixed?"
 

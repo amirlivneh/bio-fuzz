@@ -542,7 +542,7 @@ def damaged(p, adata):
         with harness.rejects():  # a backed or lazy object can meet the damage only now
             bad = adgen.misaligned(back) if isinstance(back.obs, pd.DataFrame) else []
             repr(back)
-        harness.check(not bad, "A damaged file is read into an object whose parts do not fit its shape and names", check="damaged file gives aligned object",
+        harness.check(not bad or any(d.startswith(("delete", "rename")) for d in done), "A damaged file is read into an object whose parts do not fit its shape and names", check="damaged file gives aligned object",
                       expected="an error, or an object whose parts all match", got=", ".join(bad),
                       why="A truncated download would load without error and then give wrong results.", priority=harness.MID)
     finally:

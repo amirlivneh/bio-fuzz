@@ -88,7 +88,7 @@ def finite(name, t):
 
 def identity_check(name, out, x):
     harness.check(out.shape == x.shape and torch.allclose(torch.as_tensor(out), x, atol=1e-4, equal_nan=True),
-                  f"{name} with a network that returns its input does not give back the image", check="identity network",
+                  f"{name} with a network that returns its input does not give back the image", check="identity network" + ("" if name == "SliceInferer" else f": {name}"),
                   expected=x, got=out, why="Splitting an image into patches and merging the predictions must not change values.")
 
 
@@ -98,6 +98,8 @@ def mode_patch(p):
     x = image(p, p.int(1, 2), shape)
     kw = dict(patch_size=p.pick([[p.int(1, 5) for _ in range(nd)], p.int(1, 5)]), overlap=p.pick([0.0, 0.25, 0.5, p.float(0, 0.9)]),
               offset=p.pick([0, 1, [p.int(0, 2) for _ in range(nd)], -1]), pad_mode=p.pick(["constant", None, "reflect", "replicate"]))
+    if np.min(kw["patch_size"]) == 1:
+        kw["overlap"] = 0.0  # patches of one voxel cannot overlap
     ikw = dict(batch_size=p.int(1, 4), match_spatial_shape=p.bool(), buffer_size=p.int(0, 2))
     harness.note("splitter", kw)
     harness.note("inferer", ikw)
@@ -114,7 +116,7 @@ def mode_slice(p):
     x = image(p, p.int(1, 2), shape)
     dim = p.int(0, 2)
     roi = [s for i, s in enumerate(shape) if i != dim]
-    kw = dict(spatial_dim=dim, roi_size=[p.int(1, r + 1) for r in roi], sw_batch_size=p.int(1, 4), overlap=p.pick([0.25, 0.0, 0.5]),
+    kw = dict(spatial_dim=dim, roi_size=[max(p.int(1, r + 1), 2) for r in roi], sw_batch_size=p.int(1, 4), overlap=p.pick([0.25, 0.0, 0.5]),
               mode=p.pick(["constant", "gaussian"]), padding_mode=p.pick(PAD), progress=False)
     harness.note("slice inferer", kw)
     with harness.rejects(strict=True) as r:
@@ -164,6 +166,8 @@ def mode_diffusion(p, flavor="plain"):
     noise = image(p, cin, [side] * nd)
     seed = p.int(0, 999)
     infer_steps = p.pick([2, 5, steps])
+    if kind == "pndm":
+        infer_steps = max(infer_steps, 5)  # this scheduler starts with four Runge-Kutta steps
     save = p.bool()
     cond = torch.ones(1, 1, 3) if p.bool() and flavor == "plain" else None
     model = unet(nd, cin, cin, cross=3 if cond is not None else None)
@@ -221,7 +225,7 @@ def mode_scheduler(p):
     t = torch.tensor([p.int(0, steps - 1)])
     with harness.rejects(strict=True) as r:
         noised = sch.add_noise(original_samples=x, noise=torch.zeros_like(x), timesteps=t)
-        sch.set_timesteps(p.pick([steps, 2, 5]))
+        sch.set_timesteps(max(p.pick([steps, 2, 5]), 5 if kind == "pndm" else 2))
         ts = sch.timesteps
         out = sch.step(torch.zeros_like(x), ts[p.int(0, len(ts) - 1)] if kind != "rflow" else ts[0], x)
     if not r.ok:

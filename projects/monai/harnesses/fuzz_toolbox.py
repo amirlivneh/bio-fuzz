@@ -327,7 +327,7 @@ def mode_geometry(p):
     harness.feature("geometry", part)
     rng = np.random.default_rng(p.int(0, 255))
     if part == "resize_center":
-        shape = [p.int(1, 6) for _ in range(p.int(1, 3))]
+        shape = [max(p.int(1, 6), 2) for _ in range(p.int(1, 3))]
         dims = [p.pick([None, 1, 2, 3, 4, 5, 7]) for _ in shape]
         image = rng.integers(1, 100, shape).astype(np.float32)
         fill = float(p.pick([0, -1, 7]))
@@ -1108,7 +1108,7 @@ def mode_odds(p):
                   value.tolist(), got.tolist() if isinstance(got, torch.Tensor) else type(got).__name__)
         return
     dims = p.pick([3, 3, 2])
-    shape = [p.int(1, 6) for _ in range(dims)]
+    shape = [max(p.int(1, 6), 2) for _ in range(dims)]
 
     def affine():
         order = list(rng.permutation(dims))

@@ -327,7 +327,8 @@ def mode_ordering(p, seed, work):
     if kw["ordering_type"] == "raster_scan" and not changed:
         check(np.array_equal(seq, np.arange(n)), "A raster scan with no reflection, transposition or rotation is not the row-by-row order", "ordering: plain raster",
               list(range(n)), seq.tolist())
-    if kw["ordering_type"] == "raster_scan" and set(kw) & {"reflected_spatial_dims"} and "transpositions_axes" not in kw and "rot90_axes" not in kw:
+    if kw["ordering_type"] == "raster_scan" and set(kw) & {"reflected_spatial_dims"} and "transpositions_axes" not in kw and "rot90_axes" not in kw \
+            and "reflect" in kw.get("transformation_order", ("reflect",)):
         want = np.arange(n).reshape(dims)
         for axis, flip in enumerate(kw["reflected_spatial_dims"]):
             want = np.flip(want, axis) if flip else want
@@ -518,7 +519,7 @@ def mode_prompts(p, seed, work):
                   "prompts: special point labels", want_points, out["point_labels"])
     elif kind == "post":
         n = p.int(1, 3)
-        shape = [p.int(1, 3) for _ in range(3)]
+        shape = [max(p.int(1, 3), 2) for _ in range(3)]
         pred = torch.as_tensor(np.round(p.floats(n * int(np.prod(shape)), -2.0, 2.0)).astype(np.float32).reshape(n, *shape))
         with_prompt = p.bool()
         prompt = random.Random(seed).sample([1, 2, 3, 4, 7, 9], n)
@@ -539,7 +540,7 @@ def mode_prompts(p, seed, work):
         check(close(out, want.astype(np.float32)), "VistaPostTransformd does not give each voxel the class of its highest positive channel", "prompts: post transform", want,
               out, why="The saved segmentation holds another organ label than the model predicted.")
     elif kind == "relabel":
-        shape = [p.int(1, 4) for _ in range(3)]
+        shape = [max(p.int(1, 4), 2) for _ in range(3)]
         vol = np.asarray([p.int(0, 5) for _ in range(int(np.prod(shape)))], dtype=np.int64).reshape(1, *shape)
         sources = random.Random(seed).sample(range(6), p.int(1, 4))
         pairs = [(s_, p.int(0, 9)) for s_ in sources]

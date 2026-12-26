@@ -137,7 +137,10 @@ def lddt_ca(p, a, b, mask, style):
 
 def rmsd(p, a, b, mask, style):
     """The reductions of ``compute_rmsd`` agree, and a rigid motion gives zero."""
-    reduction = harness.setting("reduction", p.pick(["batch", "per_sample", "per_residue"]), "batch")
+    reduction = p.pick(["batch", "per_sample", "per_residue"])
+    if reduction == "per_residue" and a.shape[1] % 3:
+        reduction = "batch"  # this form takes three backbone atoms per residue
+    reduction = harness.setting("reduction", reduction, "batch")
     harness.code(f"mobile = torch.tensor({np.round(a, 4).tolist()!r})",
                  f"target = torch.tensor({np.round(b, 4).tolist()!r})",
                  f"mask = torch.tensor({mask.tolist()!r})",
@@ -151,7 +154,7 @@ def rmsd(p, a, b, mask, style):
         return
     harness.output("rmsd", got)
     if reduction == "per_residue":
-        want_shape = [a.shape[0], a.shape[1]]
+        want_shape = [a.shape[0], a.shape[1] // 3]
         harness.check(list(np.asarray(got).shape) == want_shape,
                       "the per-residue rmsd does not have one value per residue",
                       check="rmsd per residue shape", expected=want_shape,

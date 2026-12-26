@@ -170,6 +170,9 @@ def dendrogram(p):
     flat = np.sort(squareform(dist, checks=False))
     if len(flat) > 1 and np.diff(flat).min() < 1e-4:
         return  # two pairs at the same distance: the order of the joins is a free choice
+    steps = np.sort(linkage(squareform(dist, checks=False), method=method)[:, 2])
+    if len(steps) > 1 and np.diff(steps).min() < 1e-4:
+        return  # so is the order of joins at the same height
     tree = linkage(squareform(dist, checks=False), method=method)
     harness.check(close(np.asarray(d["linkage"])[:, 2:], tree[:, 2:], atol=2e-3),
                   "sc.tl.dendrogram builds another tree than SciPy's linkage of 1 - correlation", check="dendrogram linkage vs scipy",

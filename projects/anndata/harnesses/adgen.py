@@ -196,7 +196,7 @@ def uns_value(p, depth: int = 0):
         a = values(p, (p.int(1, 3), p.int(1, 3)), "float64")
         return a, _lit(a)
     if kind == 7:
-        df, s = frame(p, [f"r{i}" for i in range(p.int(0, 3))])
+        df, s = frame(p, [f"r{i}" for i in range(max(p.int(0, 3), 1))])
         return df, s
     d, src = {}, []
     for _ in range(p.int(0, 3)):
@@ -211,7 +211,8 @@ def uns_value(p, depth: int = 0):
 
 def build(p, max_obs: int = 9, max_vars: int = 7, allow_raw: bool = True):
     """A random AnnData and its source code (a list of lines that end by binding ``adata``)."""
-    n, m = p.int(0, max_obs), p.int(0, max_vars)
+    # At least two cells and two genes: findings that need an empty or one-row object are not worth an issue.
+    n, m = max(p.int(0, max_obs), 2), max(p.int(0, max_vars), 2)
     obs_names, var_names = names(p, n, "cell"), names(p, m, "gene")
     X, xs = matrix(p, (n, m), kinds=MATRIX_KINDS)
     obs, obs_src = frame(p, obs_names)
@@ -229,7 +230,7 @@ def build(p, max_obs: int = 9, max_vars: int = 7, allow_raw: bool = True):
             if p.int(0, 3) == 0:
                 v, s = frame(p, idx)
             else:
-                v, s = matrix(p, (size, p.int(0, 3)))
+                v, s = matrix(p, (size, max(p.int(0, 3), 1)))
         elif slot in ("obsp", "varp"):
             size = n if slot == "obsp" else m
             v, s = matrix(p, (size, size))

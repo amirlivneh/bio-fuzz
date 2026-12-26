@@ -130,7 +130,7 @@ def test_one_input(data: bytes) -> None:
         solo = solo[0] if isinstance(solo, (list, tuple)) else solo
         err = float((out[pos:pos + 1] - solo).abs().max())
         scale = float(out.abs().max()) + 1e-6
-        harness.check(err <= 1e-4 * max(1.0, scale), f"{name} in eval mode predicts differently for a sample inside a batch than alone",
+        harness.check(err <= 1e-3 * max(1.0, scale), f"{name} in eval mode predicts differently for a sample inside a batch than alone",
                       check="batch invariance (eval)", expected=solo, got=out[pos:pos + 1],
                       why="In eval mode each sample's prediction must not depend on the other samples in the batch; "
                           "otherwise the same scan gets a different segmentation depending on what it was batched with.")

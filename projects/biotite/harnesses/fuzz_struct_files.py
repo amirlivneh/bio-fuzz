@@ -66,6 +66,8 @@ def test_one_input(data: bytes) -> None:
     if parts is None:
         return
     fmt, option, body = parts
+    if fmt != "bcif" and not filefuzz.plain_text(body):
+        return
     harness.note("format", fmt)
     harness.attach(f"input.{fmt}", readable(body))
     module = {"cif": "pdbx.CIFFile", "bcif": "pdbx.BinaryCIFFile", "mol": "mol.MOLFile", "sdf": "mol.SDFile"}.get(fmt, f"{fmt}.{READ[fmt].__name__}")

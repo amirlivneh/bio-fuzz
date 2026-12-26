@@ -106,10 +106,11 @@ Each new finding opens one issue in this repository (never upstream), labelled `
 * environment, traceback and fuzzer details in collapsed sections.
 
 Later runs keep each issue current: a known finding updates "Last seen" and the hit count; an issue
-closed as *completed* is reopened if the bug comes back; *not planned* stops tracking. Before
+closed as *completed* is reopened if the bug comes back; *not planned* stops tracking, unless the issue also has the label `harness-fixed`. Before
 fuzzing, every run also replays the saved input of each open issue at the new upstream commit, and
 labels issues whose input stopped failing `no-longer-reproduces` (with one comment). After three
-such runs in a row the issue is closed as fixed; one failing run resets the count. So does fuzzing that hits the bug with another input, which then replaces the saved one: a
+such runs in a row the issue is closed as fixed; one failing run resets the count. An issue labelled
+`triage: confirmed` stays open until a person or the daily review has run its script. So does fuzzing that hits the bug with another input, which then replaces the saved one: a
 changed harness can read the old bytes differently. The same replay moves an issue to a finer signature when the signature format gains
 detail (e.g. the message class) or a hang moves to a steadier frame, so the bug is not filed twice. The priority label is set once, so a priority changed by hand is kept.
 
@@ -181,8 +182,8 @@ answers into an **Upstream status** block at the top of each open issue:
   which it broke (label `regression`, see below).
 * **Did behavior change silently?** The whole corpus is run on the latest release and on the
   development branch, and every checked output is compared; a difference that remains when the input
-  runs alone opens a `behavior-change` issue (set `regression: false` on a target to skip it). Such an issue closes once its saved input
-  gives the same value on both versions.
+  runs alone is listed in the job summary (set `regression: false` on a target to skip the comparison). It opens no
+  issue: nothing tells which version is right, and upstream meant every change that was filed before.
 
 ## Which commit introduced the bug?
 
@@ -245,7 +246,7 @@ can also say that:
 
 `biofuzz bisect --issue` accepts the number of a closed issue too.
 
-New issues start as `triage: needs-triage`; move them by hand to `triage: confirmed`,
+New issues start as `triage: needs-triage`; move them by hand to `triage: confirmed` (such an issue never closes by itself),
 `upstream-candidate`, `reported-upstream` or `fixed-upstream`. Another label is
 `validation-error`.
 

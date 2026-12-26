@@ -46,7 +46,7 @@ def _affine(p, nd):
 def test_one_input(data: bytes) -> None:
     p = harness.Params(data)
     nd = p.pick([2, 3])
-    shape = [p.pick([1, 2, p.int(1, 9)]) for _ in range(nd)]
+    shape = [max(p.pick([1, 2, p.int(1, 9)]), 3) for _ in range(nd)]  # a thinner axis has no inside to compare
     affine = _affine(p, nd)
     coef = np.array([p.pick([0.0, 1.0, -2.0, 10.0, p.float(-5, 5)]) for _ in range(nd)])
     bias = p.float(-10, 10)
@@ -91,8 +91,8 @@ def test_one_input(data: bytes) -> None:
     in_coord = np.linalg.solve(affine[:nd, :nd], (world_out - affine[:nd, nd]).T).T
     eps = 1e-6
     inside = np.all((in_coord >= -eps) & (in_coord <= np.array(shape) - 1 + eps), axis=1)
-    if not inside.any():
-        return
+    if not inside.any() or (kw.get("align_corners") and 1 in got.shape[1:]):
+        return  # the corners of a single voxel cannot be aligned with two corners
     g = got.reshape(-1)[inside]
     if mode == "bilinear":
         want = world_out[inside] @ coef + bias

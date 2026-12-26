@@ -555,7 +555,10 @@ def parse(p, adata):
         vec = p.pick([None, True, False])
         harness.note("text", repr(text))
         harness.code(f"A.resolve({text!r}, strict=False, vec={vec})")
-        got = A.resolve(text, strict=False, vec=vec)
+        with harness.rejects() as made_up:  # the text is random words, so any refusal is fine
+            got = A.resolve(text, strict=False, vec=vec)
+        if not made_up.ok:
+            return
         if got is None:
             with harness.rejects(ValueError) as rj:
                 A.resolve(text, vec=vec)

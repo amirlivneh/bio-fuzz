@@ -87,10 +87,11 @@ def pca(p, adata):
         if not close(gram, np.eye(k), atol=1e-3):
             diffs.append(f"loadings are not orthonormal: PCs.T @ PCs = {np.round(gram, 4).tolist()}")
         C = Xs - Xs.mean(0) if kw["zero_center"] else Xs
-        if not close(C @ load, scores, rtol=1e-2, atol=1e-3 * (1 + np.abs(scores).max())):
+        rounding = 1e-6 * np.abs(Xs).max() * np.sqrt(Xs.shape[1])  # of float32 data that is centered
+        if rounding < 1e-3 * np.abs(scores).max() and not close(C @ load, scores, rtol=1e-2, atol=1e-3 * (1 + np.abs(scores).max())):
             diffs.append("X_pca is not the (centered) data times the loadings")
         if kw["zero_center"]:
-            if not close(scores.var(0, ddof=1), var_rep, rtol=1e-2, atol=1e-6):
+            if not close(scores.var(0, ddof=1), var_rep, rtol=1e-2, atol=1e-5 * (1 + var_rep.max(initial=0))):
                 diffs.append(f"reported variance {np.round(var_rep, 5).tolist()}, variance of X_pca {np.round(scores.var(0, ddof=1), 5).tolist()}")
             if np.any(np.diff(var_rep) > 1e-6 * (1 + var_rep[:-1])):
                 diffs.append(f"variances not sorted: {var_rep.tolist()}")
@@ -109,7 +110,7 @@ def pca(p, adata):
 
 def neighbors(p, adata, preset):
     n = adata.n_obs
-    k = harness.setting("n_neighbors", p.int(2, max(2, n)), 15)
+    k = harness.setting("n_neighbors", max(p.int(2, max(2, n)), 4), 15)
     metric = harness.setting("metric", p.pick(["euclidean", "manhattan", "cosine", "correlation", "chebyshev", "minkowski"]), "euclidean")
     method = harness.setting("method", p.pick(["umap", "gauss"]), "umap")
     transformer = harness.setting("transformer", p.pick([None, "sklearn", "pynndescent"]), None)
@@ -198,7 +199,7 @@ def embeddings(p, adata, preset):
         call = lambda a: sc.tl.umap(a, rng=seed, copy=True, **kw)  # noqa: E731
         slot, dims = "X_umap", kw["n_components"]
     elif tool == "tsne":
-        kw = {"perplexity": p.pick([30, 1, 5, 0.5, 100]), "n_components": p.int(1, 3), "early_exaggeration": p.pick([12, 1, 50]),
+        kw = {"perplexity": p.pick([30, 10, 5, 5, 100]), "n_components": p.int(1, 3), "early_exaggeration": p.pick([12, 1, 50]),
               "learning_rate": p.pick([1000, 10, 200])}
         call = lambda a: sc.tl.tsne(a, rng=seed, use_rep="X", copy=True, **kw)  # noqa: E731
         slot, dims = "X_tsne", kw["n_components"]

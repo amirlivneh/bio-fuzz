@@ -64,6 +64,8 @@ def test_one_input(data: bytes) -> None:
     if parts is None:
         return
     fmt, option, body = parts
+    if not filefuzz.plain_text(body):
+        return
     # like open() reads a text file; the rarer line separators, which only str.splitlines knows, are left out
     text = re.sub("[\x0b\x0c\x1c\x1d\x1e\x85]", " ", body.decode("latin-1").replace("\r\n", "\n").replace("\r", "\n"))
     harness.note("format", fmt)

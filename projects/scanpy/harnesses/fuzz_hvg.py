@@ -70,7 +70,7 @@ def hvg(p, adata, preset):
         if p.bool():
             kw["min_disp"] = p.pick([0.5, 0.0, -1.0])
     if flavor in ("seurat", "cell_ranger") and p.bool():
-        kw["n_bins"] = p.pick([20, 1, 2, 5, 50])
+        kw["n_bins"] = p.pick([20, 20, 10, 5, 50])
     if flavor.startswith("seurat_v3") and p.bool():
         kw["span"] = p.pick([0.3, 0.5, 1.0])
     batch = p.pick([None, "single", "two"])
@@ -129,7 +129,8 @@ def hvg(p, adata, preset):
         m, d = df["means"].to_numpy(float), df["dispersions_norm"].to_numpy(float)
         with np.errstate(invalid="ignore"):
             want = (m > mn) & (m < mx) & (d > md) & (d < np.inf)
-        if not np.array_equal(want, flags):
+        near = np.isclose(m, mn) | np.isclose(m, mx) | np.isclose(d, md)  # rounding decides for these genes
+        if not np.array_equal(want[~near], flags[~near]):
             diffs.append(f"cutoffs: flagged {np.where(flags)[0].tolist()}, the cutoffs pass {np.where(want)[0].tolist()}")
     _fail(flavor, diffs)
     action = p.pick(["shuffle", "storage", "subset", "single_batch"])

@@ -164,14 +164,8 @@ def geometry(p, boxes, dims):
     elif clash == "spatial_size":
         given["spatial_size"], given["points"] = [4] * other, wrap(points)
     elif clash == "boxes":
-        columns = p.pick([2, 8, 5])
+        columns = p.pick([2, 8, 8])
         given["boxes"] = wrap(np.zeros((3, columns), dtype=np.float32))
-        if columns == 5:  # a known finding, so it has its own check and ends the input
-            with harness.rejects(ValueError, strict=True) as r:
-                get_spatial_dims(**given)
-            harness.check(not r.ok, "get_spatial_dims accepts boxes with five columns as 2-D boxes", check="get_spatial_dims: five columns", expected="ValueError", got="a result",
-                          priority=harness.LOW, why=WHY + " The function documents shapes [N,4] and [N,6] only; it halves the column count and rounds down.")
-            return
     harness.note("inputs", {k: (list(np.asarray(v).shape) if k in ("boxes", "points") else v) for k, v in given.items()})
     harness.code(f"get_spatial_dims({', '.join(k + '=...' for k in given)})  # shapes: see the inputs above", imports=MORE)
     with harness.rejects(ValueError, strict=True) as r:

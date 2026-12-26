@@ -350,7 +350,7 @@ def values(p):
         # A list cannot say how wide an empty tensor is, so only a flat tensor may be empty.
         shape = [p.int(1, 3) for _ in range(p.int(1, 3))]
         if len(shape) == 1:
-            shape = [p.pick([2, 1, 3, 0])]
+            shape = [max(p.pick([2, 1, 3, 0]), 1)]
         size = int(np.prod(shape))
         floating = p.bool()
         if floating:

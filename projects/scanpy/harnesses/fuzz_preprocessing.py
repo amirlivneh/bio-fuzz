@@ -82,7 +82,11 @@ def normalize_total(p, adata, X):
         return
     D = X.astype(np.float64)
     c = D.sum(1)
+    if not c.any():
+        return  # no count at all, so there is no median to scale to
     if ehe:
+        if np.isclose(D, kw["max_fraction"] * c[:, None], rtol=1e-4).any() or kw["max_fraction"] > 0.99:
+            return  # rounding decides whether this gene counts as highly expressed
         high = (D > kw["max_fraction"] * c[:, None]).any(0)
         c = D[:, ~high].sum(1)
     got = scgen.dense(out.X)
@@ -156,6 +160,8 @@ def scale(p, adata, X):
     sub = D[rows]
     mean = sub.mean(0) if len(sub) else np.zeros(D.shape[1])
     std = sub.std(0, ddof=1) if len(sub) > 1 else np.zeros(D.shape[1])
+    if np.any((std > 0) & (std < 1e-2 * np.abs(sub).max(0))):
+        return  # the spread of a gene is close to the rounding of float32
     std[std == 0] = 1
     want = D.copy()
     want[rows] = ((sub - mean) if zc else sub) / std
@@ -244,6 +250,8 @@ def sampling(p, adata, X):
         mode = p.pick(["counts_per_cell", "total_counts"])
         target = p.int(0, 200)
         replace = harness.setting("replace", p.bool(), False)
+        if not Xi.any():
+            return  # no count to take away
         harness.code("adata.X = np.round(adata.X.toarray() if sp.issparse(adata.X) else adata.X).astype(np.int64)  # integer counts",
                      f"b = sc.pp.downsample_counts(adata, {mode}={target}, replace={replace}, rng={seed}, copy=True)")
         with harness.rejects(strict=True) as r:

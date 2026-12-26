@@ -263,7 +263,7 @@ def complex_input(p):
         chain_id = "ABC"[index]
         harness.feature("chain", kind)
         if kind == "protein":
-            sequence = esmgen.sequence(p, p.pick([3, 1, 2, 5, 8]))
+            sequence = esmgen.sequence(p, p.pick([3, 3, 2, 5, 8]))
             msa = None
             if p.bool():
                 rows = [sequence] + ["".join(p.pick(esmgen.AMINO_ACIDS + "-") for _ in sequence)

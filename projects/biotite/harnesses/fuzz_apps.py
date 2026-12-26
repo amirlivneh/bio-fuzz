@@ -136,7 +136,7 @@ def mode_msa(p):
     n = p.pick([3, 2, 4, 5, 2, 3, 1])
     code = []
     if kind == "custom":
-        size = p.pick([3, 5, 24, 25])
+        size = p.pick([3, 5, 20, 25])  # 21 to 24 symbols would need the letters that stand for several amino acids
         alphabet = seq.Alphabet([f"s{i}" for i in range(size)])
         sequences = []
         for i in range(n):

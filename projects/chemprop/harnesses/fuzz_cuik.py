@@ -127,7 +127,8 @@ def _compare_rows(kind, what, want, got, blocks, labels):
     row, col = (int(x) for x in np.argwhere(bad)[0])
     name, a, b = next(((n, a, b) for n, a, b in blocks if a <= col < b), ("features", 0, want.shape[1]))
     harness.check(False, f"cuik-molmaker and the Python featurizer disagree on the {name} of {labels(row)}",
-                  check=f"cuik {kind} {what} features: {name.split(',')[0]}", expected=want[row, a:b], got=got[row, a:b],
+                  # one finding for all parts of a reaction's bond row: they are wrong together
+                  check=f"cuik {kind} {what} features: {'bond type' if what == 'bond' and 'reaction' in kind else name.split(',')[0]}", expected=want[row, a:b], got=got[row, a:b],
                   why=WHY)
 
 
@@ -419,6 +420,8 @@ def test_one_input(data: bytes) -> None:
         return
     lines = [ln.strip() for ln in text.split("\n")]
     lines = [ln for ln in lines if ln and " " not in ln and "\t" not in ln][:MAX_LINES]
+    # RDKit versions differ on the quadruple bond, and on whether ":0]" is an atom map. Neither says anything about chemprop.
+    lines = [ln.replace(":0]", "]") for ln in lines if "$" not in ln]
     if not lines:
         return
     rxns = [ln for ln in lines if ln.count(">") == 2]

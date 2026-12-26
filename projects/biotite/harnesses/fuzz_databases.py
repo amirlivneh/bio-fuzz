@@ -283,7 +283,7 @@ def mode_entrez_fetch(p):
     uids = some_ids(p, ["NC_001416", "1L2Y_A", "CAC34569", "568815587"], ["zzzz", "0"])
     kind = p.pick(["page", "page", "page", "number", "list"])
     harness.feature("entrez content", kind, ret_type)
-    known = {i: page(p) if kind == "page" else "568815587\n" if kind == "number" else "[568815587, 12]\n" for i in dict.fromkeys(uids) if i not in ("zzzz", "0")}
+    known = {i: page(p) if kind == "page" else "568815587\n" if kind == "number" and ret_mode != "json" else "[568815587, 12]\n" for i in dict.fromkeys(uids) if i not in ("zzzz", "0")}
     values = lambda i: {"db": ENTREZ_DBS[db_name], "id": i, "rettype": ret_type, "retmode": ret_mode, "tool": "Biotite", **key}  # noqa: E731
     error_style = p.int(0, 2)
 

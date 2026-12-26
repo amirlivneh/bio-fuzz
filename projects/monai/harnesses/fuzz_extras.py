@@ -80,7 +80,7 @@ def mode_fft_conv(p, seed, work):
     nd = p.pick([2, 3])
     ch = p.int(1, 4)
     k = p.pick([1, 3, 5])
-    shape = [p.int(1, 7) for _ in range(nd)]
+    shape = [max(p.int(1, 7), 2) for _ in range(nd)]
     batch = p.int(1, 2)
     chunk = p.pick([0, 0, 1, 2, 8])
     bad = p.pick(["groups", "padding", "bias", "channels", "even kernel"]) if p.int(0, 7) == 0 else None
@@ -961,7 +961,7 @@ def mode_small_parts(p, seed, work):
     if part == "volume":
         nd = p.pick([1, 2, 3])
         batch, classes = p.int(1, 3), p.int(1, 3)
-        shape = [batch, classes] + [p.int(1, 4) for _ in range(nd)]
+        shape = [batch, classes] + [max(p.int(1, 4), 2) for _ in range(nd)]
         rounds = p.int(1, 2)
         include_background, ignore_empty, get_not_nans = p.bool(), p.bool(), p.bool()
         reduction = p.pick(["mean", "sum", "none", "mean_batch", "sum_batch", "mean_channel", "sum_channel"])
@@ -1021,7 +1021,7 @@ def mode_small_parts(p, seed, work):
         matrix = base.conj().T @ base + np.eye(n) * p.pick([1.0, 0.5, 3.0])  # self-adjoint and positive definite
         y = np.array(p.floats(n, -2.0, 2.0)) + (1j * np.array(p.floats(n, -2.0, 2.0)) if complex_ else 0)
         x0 = np.array(p.floats(n, -1.0, 1.0)) + (0j if complex_ else 0) if p.bool() else np.zeros(n, dtype=matrix.dtype)
-        steps = p.pick([n + 3, n, 1, 0])
+        steps = p.pick([n, n, 1, 0])
         harness.note("system", {"A": matrix.tolist(), "y": y.tolist(), "start": x0.tolist(), "steps": steps})
         harness.code("solver = ConjugateGradient(lambda v: A @ v, num_iter=steps)", "print(solver(start, y), torch.linalg.solve(A, y))",
                      imports=["import torch", "from monai.networks.layers import ConjugateGradient"])
@@ -1030,11 +1030,11 @@ def mode_small_parts(p, seed, work):
         got = solver(x_t, y_t)
         if steps == 0:
             check(torch.equal(got, x_t), "ConjugateGradient with no iterations changes the start vector", "solver: no steps", x0, got)
-        elif steps >= n and np.linalg.cond(matrix) < 1e4:
+        elif steps >= n and np.linalg.cond(matrix) < 1e4 and len(np.unique(np.round(np.linalg.eigvalsh(matrix), 3))) == n and np.linalg.norm(matrix @ x0 - y) > 1e-3:
             want = np.linalg.solve(matrix, y)
             check(np.allclose(got.numpy(), want, atol=1e-5 * (1 + np.abs(want).max()), rtol=1e-5),
                   "ConjugateGradient does not solve a positive definite system in as many steps as it has unknowns", "solver: solution", want, got)
-        else:
+        elif np.linalg.norm(matrix @ x0 - y) > 1e-3:  # a start at the solution leaves no step to take
             before, after = np.linalg.norm(matrix @ x0 - y), np.linalg.norm(matrix @ got.numpy() - y)
             energy = lambda v: float(np.real(np.vdot(v, matrix @ v) / 2 - np.vdot(y, v)))  # noqa: E731 - the quantity that each step lowers
             check(energy(got.numpy()) <= energy(x0) + 1e-9 * (1 + before * before), "A step of ConjugateGradient moves away from the solution",

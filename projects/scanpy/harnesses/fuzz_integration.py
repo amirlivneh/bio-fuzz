@@ -114,7 +114,7 @@ def combat(p, adata):
         design = np.column_stack([design, adata.obs["age"].to_numpy(float)])
     if "sex" in covs:
         design = np.column_stack([design, pd.get_dummies(adata.obs["sex"].astype(str), drop_first=True).to_numpy(float)])
-    sound = len(sizes) >= 2 and sizes.min() >= 2 and n >= design.shape[1] + 2 and np.linalg.cond(design) < 1e3
+    sound = len(sizes) >= 2 and sizes.min() >= 4 and n >= design.shape[1] + 2 and np.linalg.cond(design) < 1e3
     labels = adata.obs["group"].astype(str).to_numpy()
     varies = np.array([X[labels == b].var(0) > 0 for b in sizes.index.astype(str)])
     if not sound or not (varies.all(0) | ~varies.any(0)).all() or varies.all(0).sum() < 3:
@@ -138,6 +138,8 @@ def combat(p, adata):
                           check="combat scales with the data", expected=out * 2.0, got=got,
                           why="ComBat standardizes each gene, so the unit of the data cannot change the correction.")
     elif which == "shift":
+        if not varies.all():
+            return  # genes that no cell expresses change the correction, which "silent_gene" reports
         b = adata.copy()
         b.X = X + 3.0
         harness.code("b = adata.copy()", "b.X = (b.X.toarray() if sp.issparse(b.X) else b.X) + 3.0",

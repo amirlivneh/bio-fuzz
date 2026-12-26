@@ -105,7 +105,8 @@ def test_one_input(data: bytes) -> None:
         sub = [c for c in cats if p.bool()] or cats[:1]
         if reference != "rest" and reference not in sub:
             sub.append(reference)
-        if sub == [reference] and p.int(0, 7):
+        if sub == [reference]:  # a group compared with itself
+            p.int(0, 7)
             sub = cats
         kw["groups"] = sub
     if p.bool():
@@ -187,7 +188,7 @@ def test_one_input(data: bytes) -> None:
                 a = dict(zip(names[g], res["scores"][g]))
                 b = dict(zip(r2["names"][g], r2["scores"][g]))
                 if len(a) < adata.n_vars:  # a top-n list: near-ties may pick different genes, so compare the scores
-                    same = close(sorted(map(float, a.values())), sorted(map(float, b.values())), rtol=1e-3, atol=1e-3)
+                    same = close(sorted(map(abs, map(float, a.values()))), sorted(map(abs, map(float, b.values()))), rtol=1e-3, atol=1e-3)
                 else:
                     same = set(a) == set(b) and all(abs(float(a[k]) - float(b[k])) < 1e-3 * (1 + abs(float(a[k]))) for k in a)
                 harness.check(same,

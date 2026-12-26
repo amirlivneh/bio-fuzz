@@ -33,12 +33,16 @@ torch.set_num_threads(1)
 def test_one_input(data: bytes) -> None:
     p = harness.Params(data)
     nd = p.pick([2, 3])
-    shape = [p.int(1, 12 if nd == 2 else 7) for _ in range(nd)]
+    shape = [max(p.int(1, 12 if nd == 2 else 7), 2) for _ in range(nd)]
     patch = [p.int(1, s + 2) for s in shape]
     overlap = p.pick([0.0, 0.25, 0.5, 0.75, 0.875, 0.9, p.float(0.0, 0.99)])
     if p.bool():
         overlap = [p.pick([0.0, 0.5, 0.75, 0.875, p.float(0.0, 0.99)]) for _ in range(nd)]
+    if min(patch) == 1:
+        overlap = 0.0  # patches of one voxel cannot overlap
     offset = [p.int(0, s - 1) for s in shape] if p.bool() else None
+    if offset is not None:
+        offset = [min(o, max(s - k, 0)) for o, s, k in zip(offset, shape, patch)]  # room for at least one patch
     num_patches = p.pick([None, p.int(1, 30)])
     sort_fn = p.pick([None, "min", "max"])
     threshold = p.pick([None, p.float(0, 200)])

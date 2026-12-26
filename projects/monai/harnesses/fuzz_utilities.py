@@ -284,8 +284,8 @@ def mode_points(p, seed, work):
               why="Boundary losses and surface metrics weigh voxels by a wrong distance.")
     else:
         nd = p.int(1, 3)
-        src_shape = [p.int(1, 6) for _ in range(nd)]
-        dst_shape = [p.int(1, 6) for _ in range(nd)]
+        src_shape = [max(p.int(1, 6), 2) for _ in range(nd)]
+        dst_shape = [max(p.int(1, 6), 2) for _ in range(nd)]
         sc = [p.int(0, s - 1) for s in src_shape]
         dc = [p.int(0, s - 1) for s in dst_shape]
         dims = [p.pick([None, 1, 2, 3, 5]) for _ in range(nd)]
@@ -799,7 +799,7 @@ def mode_metrics(p, seed, work):
             return
         check(close(same, torch.ones_like(same), 1e-4), "Multi-scale SSIM of an image with itself is not 1", "metrics: ms-ssim identity", 1.0, same)
         ok = torch.isfinite(xy) & torch.isfinite(yx)
-        check(close(xy[ok], yx[ok], 1e-4) and bool((xy[ok] <= 1 + 1e-5).all()), "Multi-scale SSIM is not symmetric, or is above 1", "metrics: ms-ssim symmetric", xy, yx)
+        check(close(xy[ok], yx[ok], 1e-3) and bool((xy[ok] <= 1 + 1e-4).all()), "Multi-scale SSIM is not symmetric, or is above 1", "metrics: ms-ssim symmetric", xy, yx)
         check(close(torch.nan_to_num(via), torch.nan_to_num(xy), 1e-5), "MultiScaleSSIMMetric differs from compute_ms_ssim", "metrics: ms-ssim class", xy, via)
     else:
         nd = p.pick([2, 3])

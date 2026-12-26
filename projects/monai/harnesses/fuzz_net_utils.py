@@ -297,7 +297,7 @@ def mode_modules(p, seed, work):
     elif kind == "one_hot":
         classes = p.int(1, 5)
         dim = p.int(0, 2)
-        shape = [p.int(1, 3) for _ in range(3)]
+        shape = [max(p.int(1, 3), 2) for _ in range(3)]
         shape[dim] = 1
         labels = torch.as_tensor(np.random.default_rng(seed).integers(0, classes, shape))
         got = one_hot(labels, classes, dim=dim)

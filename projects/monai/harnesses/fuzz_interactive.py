@@ -211,7 +211,7 @@ def of_label(label, names, name):
 
 def mode_edit_train(p, seed):
     names = names_of(p)
-    shape = [p.int(3, 8), p.int(3, 8), p.int(1, 4)]  # height, width, depth
+    shape = [p.int(3, 8), p.int(3, 8), max(p.int(1, 4), 2)]  # height, width, depth
     label = blobs(p, shape, len([n for n in names if n != "background"]))[None]
     pred = blobs(p, shape, len(names))[None]
     image = np.random.default_rng(seed).random((p.int(1, 2), *shape), dtype=np.float32)

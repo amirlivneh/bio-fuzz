@@ -52,6 +52,18 @@ def sequence(p, length: int) -> str:
     return "".join(p.pick(AMINO_ACIDS + "XG") for _ in range(length))
 
 
+def _layout(length: int, atoms: int) -> np.ndarray:
+    """A fixed place for every atom, so that a short input does not put all atoms on one point.
+
+    The residues follow a helix with 3.8 Angstrom between neighbors, and the atoms of a residue lie around its CA.
+    """
+    around = np.random.default_rng(0).normal(scale=1.5, size=(37, 3))[:atoms]
+    around[:4] = [[-0.5, 1.4, 0.0], [0.0, 0.0, 0.0], [1.5, 0.0, 0.0], [2.1, -1.0, 0.3]][:atoms]  # N, CA, C, O
+    i = np.arange(length)[:, None]
+    trace = np.concatenate([2.3 * np.cos(1.745 * i), 2.3 * np.sin(1.745 * i), 1.5 * i], axis=1)
+    return (trace[:, None] + around).astype(np.float32)
+
+
 def coordinates(p, length: int, atoms: int = 37):
     """``[length, atoms, 3]`` coordinates, with missing atoms as NaN.
 
@@ -60,9 +72,9 @@ def coordinates(p, length: int, atoms: int = 37):
     must give the same answer for the atoms that are there whatever is missing, so the
     mask is drawn as part of the input.
     """
-    scale = p.pick([10.0, 1.0, 100.0, 1e-3, 1e4])
+    scale = p.pick([10.0, 1.0, 30.0, 0.1, 100.0])
     coords = np.asarray(p.floats(length * atoms * 3, -scale, scale), dtype=np.float32)
-    coords = coords.reshape(length, atoms, 3)
+    coords = coords.reshape(length, atoms, 3) + _layout(length, atoms)
     missing = p.int(0, 3)
     harness.feature("coords", "missing", missing, "atoms", atoms)
     if missing == 1:  # only the backbone is resolved
@@ -76,6 +88,8 @@ def coordinates(p, length: int, atoms: int = 37):
             for j in range(atoms):
                 if p.int(0, 7) == 7:
                     coords[i, j] = np.nan
+    if not np.isfinite(coords).any():  # a structure without any atom is not a structure
+        coords[0] = _layout(length, atoms)[0]
     harness.setting("coordinate scale", scale, 10.0)
     harness.profile("coords", coords[np.isfinite(coords)])
     return coords
@@ -85,7 +99,7 @@ def chain(p, min_len: int = 1, max_len: int = 12, atoms: int = 37):
     """A :class:`ProteinChain` and the lines that rebuild it."""
     from esm.utils.structure.protein_chain import ProteinChain
 
-    length = p.int(min_len, max_len)
+    length = max(p.int(min_len, max_len), min(3, max_len))
     seq = sequence(p, length)
     coords = coordinates(p, length, atoms)
     if atoms < 37:

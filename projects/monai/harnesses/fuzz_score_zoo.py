@@ -162,6 +162,8 @@ def data(p, kind, name, metric=False):
 
     if kind in ("seg", "seg1", "seg2", "segw", "labels", "segprob"):
         pred = floats(b * ch * n, -4, 4).reshape(b, ch, *shape)
+        if name in ("SoftclDiceLoss", "SoftDiceclDiceLoss"):  # these take probabilities; raw scores can make the ratio 0/0
+            return c, torch.sigmoid(pred), mask(ch)
         if kind == "segprob":
             return c, torch.softmax(pred, 1) if ch > 1 else torch.sigmoid(pred), mask(ch)
         if kind == "labels" or kind == "segw":

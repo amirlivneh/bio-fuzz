@@ -35,16 +35,19 @@ TMP = tempfile.mkdtemp(prefix="anndata-backed-")
 
 
 def axis_index(p, n):
-    kind = p.pick(["slice", "int", "sorted", "unsorted", "repeated", "mask", "all", "empty", "step_slice"])
+    kind = p.pick(["slice", "int", "sorted", "unsorted", "repeated", "mask", "all", "all", "step_slice"])
     harness.feature("index", kind)
     pos = np.arange(n)
     if n == 0 or kind == "all":
         return slice(None), ":", pos
     if kind == "slice":
         a, b = sorted((p.int(0, n), p.int(0, n)))
+        a, b = (a, b) if a < b else (0, n)  # an empty selection is not worth a finding
         return slice(a, b), f"{a}:{b}", pos[a:b]
     if kind == "step_slice":
         a, b, s = p.int(-n, n), p.int(-n, n), p.pick([2, 3, -1, -2])
+        if not len(pos[a:b:s]):
+            a, b = None, None
         return slice(a, b, s), f"slice({a}, {b}, {s})", pos[a:b:s]
     if kind == "int":
         i = p.int(0, n - 1)
@@ -53,6 +56,7 @@ def axis_index(p, n):
         return np.array([], dtype=np.int64), "np.array([], dtype=np.int64)", pos[[]]
     if kind == "mask":
         m = np.array([p.bool() for _ in range(n)])
+        m[0] |= not m.any()
         return m, f"np.array({m.tolist()!r})", pos[m]
     k = p.int(1, n + 2)
     idx = [p.int(0, n - 1) for _ in range(k)]
@@ -72,7 +76,7 @@ def open_store(p, path):
 
 
 def sparse_ds(p):
-    n, m = p.int(0, 12), p.int(0, 10)
+    n, m = max(p.int(0, 12), 2), max(p.int(0, 10), 2)
     fmt = harness.setting("format", p.pick(["csr", "csc"]), "csr")
     dtype = p.pick(["float32", "float64", "int64", "int32", "bool"])
     dense = adgen.values(p, (n, m), dtype)

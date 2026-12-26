@@ -87,7 +87,7 @@ def case(p, seed, name="case", channels=None, labels=True):
     channels = channels or p.int(1, 3)
     spacing = [p.pick(SPACINGS) for _ in range(3)]
     rng = np.random.default_rng(seed)
-    kind = p.pick(["positive", "signed", "border of zeros", "constant", "all zero"])
+    kind = p.pick(["positive", "signed", "border of zeros", "constant", "positive"])  # an image of zeros only has no foreground to report
     image = rng.integers(1, 60, [channels] + shape).astype(np.float32)
     if kind == "signed":
         image -= 30
@@ -96,8 +96,6 @@ def case(p, seed, name="case", channels=None, labels=True):
         image[:, :, -1:] = 0
     elif kind == "constant":
         image[:] = 7
-    elif kind == "all zero":
-        image[:] = 0
     label = np.zeros(shape, dtype=np.float32)
     layout = p.pick(["blocks", "empty", "full", "random", "two parts"]) if labels else "empty"
     classes = p.int(1, 3)
@@ -500,7 +498,7 @@ def mode_utils(p, seed, work):
             want = "python" if prefix in (None, "None") else prefix.split()[0]
             check(words[0] == want and "train.py" in words, "The Auto3DSeg command builder does not start the command with the prefix", "utils: command prefix", want, cmd)
     elif what == "ccp":
-        shape = [p.int(1, 6) for _ in range(p.pick([3, 2]))]
+        shape = [max(p.int(1, 6), 2) for _ in range(p.pick([3, 2]))]
         mask = rng.random(shape) < p.pick([0.2, 0.5, 0.8, 0.0, 1.0])
         harness.note("mask", dict(shape=shape, voxels=int(mask.sum())))
         with harness.rejects(strict=True) as r:
@@ -528,7 +526,7 @@ def mode_utils(p, seed, work):
               "SummaryOperations does not report the extremes and the mean of the cases", "operations: summary", dict(max=float(values.max() + 2), min=float(values.min()),
               mean=float(values.mean() + 1)), summ)
     else:
-        shape = [p.int(1, 6) for _ in range(3)]
+        shape = [max(p.int(1, 6), 2) for _ in range(3)]
         image = rng.integers(-3, 4, shape).astype(np.float32)
         image[rng.random(shape) < p.pick([0.0, 0.5, 0.9])] = 0
         harness.note("image", dict(shape=shape, seed=seed, above_zero=int((image > 0).sum())))

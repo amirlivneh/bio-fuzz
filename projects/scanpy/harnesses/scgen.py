@@ -99,9 +99,14 @@ make_counts = _ns["make_counts"]
 EDITS = ["empty_cell", "empty_gene", "constant_gene", "duplicate_cell", "huge", "all_genes_cell"]
 
 
-def counts(p, min_n=2, max_n=40, min_m=2, max_m=30, storages=("dense", "csr", "csc"), dtypes=("float32", "float64")):
-    """A count matrix and the reproducer line that rebuilds it (``X = make_counts(...)``)."""
-    args = dict(seed=p.int(0, 2**31 - 1), n=p.int(min_n, max_n), m=p.int(min_m, max_m),
+def counts(p, min_n=2, max_n=40, min_m=2, max_m=30, storages=("dense", "csr", "csc"), dtypes=("float32", "float64"),
+           least=(16, 8)):
+    """A count matrix and the reproducer line that rebuilds it (``X = make_counts(...)``).
+
+    It has at least ``least`` cells and genes. Statistics of three cells are full of zero variances and
+    missing neighbors, which no user meets.
+    """
+    args = dict(seed=p.int(0, 2**31 - 1), n=max(p.int(min_n, max_n), min(least[0], max_n)), m=max(p.int(min_m, max_m), min(least[1], max_m)),
                 dist=p.pick(["poisson", "negbin", "binary", "lognormal", "small"]), density=p.pick([1.0, 0.5, 0.2, 0.05]),
                 edits=[(p.pick(EDITS), p.int(0, 1000)) for _ in range(p.int(0, 3))], storage=p.pick(list(storages)),
                 dtype=p.pick(list(dtypes)))

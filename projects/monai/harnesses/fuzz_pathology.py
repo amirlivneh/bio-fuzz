@@ -288,7 +288,7 @@ def mode_loss(p, seed):
     batch, size, classes = p.int(1, 3), p.pick([8, 6, 12]), p.int(2, 4)
     rng = np.random.default_rng(seed)
     scale = p.pick([1.0, 0.0, 10.0])
-    with_nc = p.pick(["both", "neither", "prediction only"])
+    with_nc = p.pick(["both", "neither", "both"])
     kw = {name: p.pick([default, 0.0, 3.0]) for name, default in (("lambda_hv_mse", 2.0), ("lambda_hv_mse_grad", 1.0), ("lambda_np_ce", 1.0), ("lambda_np_dice", 1.0),
                                                                     ("lambda_nc_ce", 1.0), ("lambda_nc_dice", 1.0))}
     fg = rng.random((batch, size, size)) > p.pick([0.5, 0.0, 1.0])
@@ -297,7 +297,7 @@ def mode_loss(p, seed):
               "horizontal_vertical": torch.as_tensor(rng.uniform(-1, 1, (batch, 2, size, size)).astype(np.float32))}
     pred = {"nucleus_prediction": torch.as_tensor((rng.normal(size=(batch, 2, size, size)) * scale).astype(np.float32)),
             "horizontal_vertical": torch.as_tensor((rng.normal(size=(batch, 2, size, size)) * scale).astype(np.float32))}
-    if with_nc != "neither":
+    if with_nc == "both":  # the loss needs the type branch in both the prediction and the target
         pred["type_prediction"] = torch.as_tensor((rng.normal(size=(batch, classes, size, size)) * scale).astype(np.float32))
     if with_nc == "both":
         target["type_prediction"] = torch.nn.functional.one_hot(torch.as_tensor(kinds), classes).permute(0, 3, 1, 2).float()

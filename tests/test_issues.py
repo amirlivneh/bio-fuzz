@@ -282,3 +282,27 @@ def test_a_new_hit_replaces_a_saved_input_that_stopped_failing():
     assert "[`abc123`]" in issue["body"].split("First seen")[1].split("\n")[0]
     assert STALE_LABEL not in issue["labels"]
     assert mark_reproduction(gh, issue, False, "c2", log=quiet) != "closed as fixed"
+
+
+def test_a_confirmed_issue_stays_open_when_its_saved_input_passes():
+    gh = FakeGitHub()
+    file_issues(_report(), gh, log=quiet)
+    gh.issues[0]["labels"] = ["triage: confirmed"]
+    for expected in ("fixed?", "still fixed?", "still fixed?", "still fixed?"):
+        [(issue, _)] = open_issue_inputs(gh, "monai")
+        assert mark_reproduction(gh, issue, reproduces=False, where="commit x", log=quiet) == expected
+    assert gh.issues[0]["state"] == "open" and STALE_LABEL in gh.issues[0]["labels"]
+
+
+def test_a_behavior_change_is_not_filed():
+    gh = FakeGitHub()
+    done = file_issues(_report(kind="behavior-change"), gh, log=quiet)
+    assert len(done["changed"]) == 1 and not gh.issues
+
+
+def test_a_closed_issue_with_a_fixed_harness_does_not_hide_the_next_bug():
+    gh = FakeGitHub()
+    file_issues(_report(), gh, log=quiet)
+    gh.issues[0].update(state="closed", state_reason="not_planned", labels=["fuzz-finding", "harness-fixed"])
+    done = file_issues(_report(), gh, log=quiet)
+    assert len(done["new"]) == 1 and [i["state"] for i in gh.issues] == ["closed", "open"]

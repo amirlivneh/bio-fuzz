@@ -572,7 +572,8 @@ def mode_results(p):
             want = {"sequence": items[i].sequence, "sasa": items[i].sasa, "secondary_structure": items[i].secondary_structure,
                     "structure": items[i].coordinates, "function": items[i].function_annotations}[modality]
             same = bool(torch.equal(value, want)) if isinstance(want, torch.Tensor) and isinstance(value, torch.Tensor) else value == want
-            check(same, "Copy to Prompt hands over another protein than the one next to the button", f"results: copy to prompt ({modality})",
+            # One check name for every track and page: they share the button's code.
+            check(same, "Copy to Prompt hands over another protein than the one next to the button", "results: copy to prompt (secondary_structure)",
                   f"item {i} of the page", "another item" if not isinstance(value, str) else value, why)
     done()
 
@@ -1002,7 +1003,7 @@ def mode_generation(p):
             areas = find(ui, widgets.Textarea)
             got = areas[0].value if areas else None
             check(got == LETTERS[pick % 20] * length, "Copy to Prompt puts another sample into the prompt than the one next to the button",
-                  "generation: copy to prompt", LETTERS[pick % 20] * length, got, why)
+                  "results: copy to prompt (secondary_structure)", LETTERS[pick % 20] * length, got, why)
     done()
 
 

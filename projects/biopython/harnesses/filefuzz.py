@@ -185,6 +185,9 @@ def _plausible_hit(hit) -> bool:
             return False
         if "align-len" in got and int(got["align-len"]) != len(rows[0]):
             return False
+        midline = next((e.text or "" for e in hsp if _local(e) == "Hsp_midline"), None)  # not stripped: it can start with spaces
+        if midline is not None and len(midline) != len(rows[0]):
+            return False
         if "align-len" in got and not all(1 <= int(got.get(n, 0)) <= length for n in ("hit-from", "hit-to")):
             return False
     return found

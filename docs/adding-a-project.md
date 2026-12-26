@@ -64,7 +64,11 @@ input, or a bug that only empty, tiny or contrived input shows. These causes wer
 | The error comes from reading the damaged input, inside a block that tests what happens afterwards | Read the whole input first, inside `harness.rejects()`, and test only what was accepted |
 | Seeds are cut in the middle, so no seed is a complete file | Shorten test files by whole records |
 | The value is outside the documented range, or a required option is missing | Draw only values that the documentation allows |
-| Input is empty, has one element or one constant value | Start from sizes that people use; test the empty case only if the documentation names it |
+| Input is empty, has one element or one constant value | Start from sizes that people use, for example `max(p.int(0, 9), 2)`; test the empty case only if the documentation names it |
+| All values are equal because the fuzzer ran out of bytes: all atoms on one point, a gene with one value | Add the drawn values to a fixed, realistic base. See `_layout` in `projects/esm/harnesses/esmgen.py` |
+| Rounding decides the result: ties, a value on a bin edge or at a cutoff | Skip values close to the edge, or accept both answers |
+| Two options that nobody combines, such as patches of one voxel with an overlap | Correct one of them after the draw |
+| The function refuses the input, but with another type of error than the test expects | Accept every refusal |
 | The tolerance is a guess | Derive it from the precision and size of the values, or compare in float64 |
 | The reference is wrong or uses another convention | Check the reference on published or hand-computed values first |
 | Values depend on the order of a set, the time, a version string or random numbers | Sort them, remove them, or set the seed |

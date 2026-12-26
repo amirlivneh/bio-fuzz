@@ -294,6 +294,9 @@ def functions(p):
     none = p.int(0, vocab - 1)
     tokenizer = types.SimpleNamespace(depth=depth, vocab_to_index={"<none>": none})
     logits = logits_tensor(p, batch * length * depth, vocab).reshape(batch, length, depth, vocab)
+    top = float(logits[torch.isfinite(logits)].abs().max()) if torch.isfinite(logits).any() else 0.0
+    if top > 50:  # no model gives such logits, and all probabilities would be 0 or 1
+        logits = logits * (50 / top)
     temperature = harness.setting("temperature", p.pick([1.0, 0.5, 2.0]), 1.0)
     threshold = harness.setting("p_none_threshold", p.pick([0.05, 0.0, 0.5, 1.0]), 0.05)
     top_p = harness.setting("top_p", p.pick([1.0, 1.0, 0.9, 0.3]), 1.0)

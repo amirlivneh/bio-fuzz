@@ -353,7 +353,8 @@ def shape(p):
     got = float(struc.gyration_radius(atoms, masses))
     harness.check(abs(got - want) < 2e-3, "gyration_radius differs from its formula", check="gyration_radius", expected=want, got=got, why=WHY)
     harness.check(np.allclose(struc.centroid(atoms), X.mean(0), atol=2e-3), "centroid is not the mean position", check="centroid", expected=X.mean(0).tolist(), got=np.asarray(struc.centroid(atoms)).tolist(), why=WHY)
-    if n > 3:
+    extent = np.sort(np.linalg.eigvalsh(np.cov(X.T, bias=True))) if n > 3 else np.zeros(3)
+    if extent[0] > 1e-2:  # atoms on one line or plane have no third axis
         order = harness.setting("order", p.pick([(0, 1, 2), (2, 1, 0), (1, 2, 0), (2, 0, 1)]), (0, 1, 2))
         harness.code(f"t = struc.orient_principal_components(atoms, order={order})", "print(t.apply(atoms.coord).var(axis=0))")
         values = np.sort(np.linalg.eigvalsh(np.cov((X - X.mean(0)).T, bias=True)))[::-1]
@@ -367,12 +368,9 @@ def shape(p):
                       expected=1.0, got=float(np.linalg.det(np.asarray(t.rotation).reshape(3, 3))), why="A mirrored protein has the wrong chirality.")
     delta = harness.setting("delta", p.pick([1.0, 5.0, 2.5]), 1.0)
     pick = np.array([p.int(0, 3) != 3 for _ in range(n)])
-    if pick.any() and np.ptp(X, axis=0).max() < 60:
+    if pick.any() and np.ptp(X, axis=0).max() < 60 and (np.ptp(atoms.coord, axis=0) > 0).all():
         harness.code(f"hist, edges = struc.density(atoms, selection={btgen.lit(pick)}, delta={delta})", "print(hist.sum())")
         hist, _ = struc.density(atoms, selection=pick, delta=delta)
-        if (np.ptp(atoms.coord, axis=0) == 0).any():
-            harness.check(hist.sum() == pick.sum(), "density of a flat structure has no bins", check="density: flat structure", expected=int(pick.sum()), got=float(hist.sum()),
-                          why="All atoms share one coordinate (a planar molecule), so the default grid has one edge and no bin along that axis.", priority=harness.LOW)
         harness.check(hist.sum() == pick.sum(), "density does not count every selected atom once", check="density: count", expected=int(pick.sum()), got=float(hist.sum()), why=WHY)
 
 

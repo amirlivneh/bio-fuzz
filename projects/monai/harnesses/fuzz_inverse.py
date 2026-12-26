@@ -107,7 +107,7 @@ def close(a, b, tol=1e-4):
 def image(p, seed, dims=None, channels=None):
     """An image with distinct values and an affine that scales, flips and shifts."""
     dims = dims or p.pick([2, 3])
-    shape = [channels or p.int(1, 2)] + [p.int(2, 7) for _ in range(dims)]
+    shape = [channels or p.int(1, 2)] + [max(p.int(2, 7), 4) for _ in range(dims)]  # room for two zooms in a row
     g = torch.Generator().manual_seed(seed)
     data = torch.randperm(int(np.prod(shape)), generator=g).float().reshape(shape) + 1
     affine = torch.eye(dims + 1, dtype=torch.float64)
@@ -328,7 +328,7 @@ def mode_single(p, seed, work):
 
 def mode_heatmap(p, seed, work):
     dims = p.pick([2, 3])
-    shape = [p.int(1, 9) for _ in range(dims)]
+    shape = [max(p.int(1, 9), 2) for _ in range(dims)]
     count = p.int(0, 4)
     pts = []
     for _ in range(count):
@@ -394,7 +394,7 @@ def mode_heatmap(p, seed, work):
         for d in range(dims):
             affine[d, d], affine[d, dims] = scale[d], shift[d]
         world = p.bool() and finite and dims == 3  # world coordinates fail in 2-D: a known finding of the block above
-        other_shape = [p.int(1, 9) for _ in range(dims)]
+        other_shape = [max(p.int(1, 9), 2) for _ in range(dims)]
         shapes = p.pick(["one", "per key", "from the reference"])
         names = p.pick([None, ["first map", "second map"]])
         seen = p.pick([None, ["first seen", "second seen"]])
@@ -695,7 +695,7 @@ def mode_items(p, seed, work):
 
 def mode_normalize(p, seed, work):
     """NormalizeIntensity and its inverse: the inverse gives the image back, also where only non-zero voxels were changed."""
-    channels, shape = p.int(1, 3), [p.int(1, 4) for _ in range(p.pick([2, 3]))]
+    channels, shape = p.int(1, 3), [max(p.int(1, 4), 2) for _ in range(p.pick([2, 3]))]
     count = channels * int(np.prod(shape))
     values = [float(p.pick([0, 0, 1, 2, 3, 5, -2, 7])) + (p.int(0, 9) / 10 if p.int(0, 3) == 0 else 0.0) for _ in range(count)]
     dtype = p.pick([torch.float32, torch.float64, torch.int16])

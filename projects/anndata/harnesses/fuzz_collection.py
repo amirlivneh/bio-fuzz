@@ -45,7 +45,7 @@ WHY = "Training loops read their batches through AnnCollection, so a model would
 
 def build_one(p, i: int, genes, kind: str, shared_cols, same_dtype: bool):
     """One AnnData with the given genes, and its source code."""
-    n = p.int(0, 5) if p.int(0, 7) == 0 else p.int(1, 5)
+    n = max(p.int(0, 5) if p.int(0, 7) == 0 else p.int(1, 5), 2)  # never an empty or one-cell object
     m = len(genes)
     dtype = "float32" if same_dtype else p.pick(["float32", "float64", "int64", "int32"])
     X = adgen.values(p, (n, m), dtype)
@@ -233,8 +233,8 @@ def test_one_input(data: bytes) -> None:
     shared_cols = [(name, k) for name, k in (("batch", "category"), ("n_counts", "float"), ("size", "int"), ("note", "str")) if p.bool()]
     adatas, lines = [], []
     for i in range(count):
-        genes = GENES[: p.int(1, 6)] if same_genes and i == 0 else (list(adatas[0].var_names) if same_genes else
-                                                                    [g for g in (GENES if p.bool() else GENES[::-1]) if p.int(0, 3)] or ["g0"])
+        genes = GENES[: max(p.int(1, 6), 2)] if same_genes and i == 0 else (list(adatas[0].var_names) if same_genes else
+                                                                    [g for g in (GENES if p.bool() else GENES[::-1]) if p.int(0, 3)] or GENES[:2])
         a, src = build_one(p, i, genes, kind, shared_cols, same_dtype)
         adatas.append(a)
         lines += src
@@ -267,7 +267,7 @@ def test_one_input(data: bytes) -> None:
         keys = [p.pick(["a", "b", "x"]) + str(i) for i in range(count)]
         if not as_dict:
             kw["keys"] = keys
-    if p.bool():
+    if p.bool() and count > 1:  # one object needs no unique names
         kw["index_unique"] = p.pick(["-", "_"])
     kw["harmonize_dtypes"] = harness.setting("harmonize_dtypes", p.bool(), True)
     kw["indices_strict"] = harness.setting("indices_strict", p.int(0, 3) != 0, True)

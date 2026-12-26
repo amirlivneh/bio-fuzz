@@ -160,9 +160,10 @@ def mode_types(p):
         every = [coordinates(x) for x in itertools.islice(iter(aligner.align(a, b)), 60)]
         check(last == every[-1], "Index -1 is not the last alignment of the iteration", "types: last alignment", every[-1], last)
         check(len(every) == count, "len() of the alignments is not the number of alignments that the iteration gives", "types: len", len(every), count)
-    with harness.rejects(strict=True):
-        alignments[count]
-        check(False, "An index past the last alignment is accepted", "types: index out of range", "IndexError", "an alignment", MID)
+    if count <= 50:  # an index past the end walks through every alignment, and two repeats can have millions
+        with harness.rejects(strict=True):
+            alignments[count]
+            check(False, "An index past the last alignment is accepted", "types: index out of range", "IndexError", "an alignment", MID)
     # The printed form: both rows without gaps are the aligned parts of the sequences.
     printed = format(first, "")
     if form_a in ("Seq", "MutableSeq") and form_b in ("Seq", "MutableSeq"):  # bytes print as numbers, by design
