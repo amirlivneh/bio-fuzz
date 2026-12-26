@@ -30,8 +30,13 @@ targets:
   integration: {timeout: 60}  # Harmony and scrublet on plain Python while fuzzing
   plots: {timeout: 60}  # dendrograms, layouts and doublet scores behind the figures
   trajectory: {timeout: 60}  # UMAP from PAGA positions
+  matrix_types: {timeout: 60}  # neighbor graphs and diffusion maps
   graph_choice: {timeout: 60}  # UMAP and force-directed layouts
 known_issues: []
 # Seen while the checks were written (see docs/adding-a-project.md).
 known_when_written:
   - {match: "attempt to get argmax of an empty sequence", how: local run, targets: [graph_choice]}
+  - {match: "^wrong result: chunked: whole-number counts$", how: local run, targets: [matrix_types]}
+  - {match: "^ValueError in .*:_set_iroot_via_xroot: matmul", how: local run, targets: [matrix_types]}
+  - {match: "^ValueError in .*:_pearson_residuals: matmul", how: local run, targets: [matrix_types]}
+  - {match: "^AttributeError in .*: 'cs[rc]_array' object has no attribute 'getnnz'", how: local run, targets: [matrix_types]}
