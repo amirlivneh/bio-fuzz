@@ -14,6 +14,7 @@ Each input is a DNA sequence, linear or circular, and one to four enzymes. Check
 6. What an enzyme says about itself: the cut positions drawn by ``elucidate``, ``overhang``,
    ``frequency`` vs the letters of the site, isoschizomers (same site) divided into
    equischizomers and neoschizomers, and compatible ends (same overhang), also for a batch.
+7. The printed map writes each cut above its base in the right row, with the enzymes that cut there.
 """
 
 import re
@@ -91,6 +92,35 @@ def check_facts(e, batch):
     harness.check(set(e.compatible_end(batch)) <= set(batch), f"compatible_end lists enzymes that are not in the batch it was given",
                   check="compatible_end uses the batch", expected=sorted(map(str, batch)), got=sorted(map(str, e.compatible_end(batch)))[:10], priority=harness.MID,
                   why="The batch is how a user says which enzymes are in the freezer.")
+
+
+def check_map(analysis, text, alone):
+    """The labels of the printed map vs the cuts. A map without some label is the job of the ``toolkit`` target."""
+    harness.code("analysis = Restriction.Analysis(Restriction.RestrictionBatch([" + ", ".join(f"Restriction.{e}" for e in alone) + "]), seq)", 'analysis.print_as("map")',
+                 "print(analysis.format_output())")
+    analysis.print_as("map")
+    report = analysis.format_output()
+    at = {}
+    for e, cuts in alone.items():
+        for cut in cuts:
+            at.setdefault(cut, set()).add(str(e))
+    row, labels, top, bottom = 0, [], "", ""
+    lines = report.splitlines()
+    for i, line in enumerate(lines):
+        label = re.fullmatch(r"[ |]*?(\d+)((?: [A-Za-z]\w*)+)", line)
+        if label:
+            labels.append((int(label[1]), row * 60 + label.start(1) + 1, set(label[2].split())))
+        elif line and set(line) == {"|"} and 0 < i < len(lines) - 1 and len(lines[i - 1]) == len(line) == len(lines[i + 1]) and set(lines[i - 1]) <= set("ACGT"):
+            top, bottom, row = top + lines[i - 1], bottom + lines[i + 1], row + 1
+    if not any(alone.values()):
+        return
+    harness.feature("map", row, len(labels))
+    harness.check(top == text and bottom == str(Seq(text).complement()), "The restriction map shows other strands than the DNA has", check="map strands", expected=text, got=top, why=WHY)
+    for position, column, names in labels:
+        if position >= len(text):  # a cut at the very end has no base to the right
+            continue
+        harness.check(column == position and names == at.get(position), "The restriction map shows a cut above another base, or with other enzymes, than search gives",
+                      check="map labels", expected=(position, sorted(at.get(position, ()))), got=(column, sorted(names)), why=WHY)
 
 
 def test_one_input(data: bytes) -> None:
@@ -172,6 +202,8 @@ def test_one_input(data: bytes) -> None:
         if e.ovhg == e.fst5 - e.fst3 - e.size:  # otherwise check_facts reports the cause
             harness.check(sorted(set(got)) == want, f"The cuts of {e} differ from the ones its site {e.site} and cut positions give",
                           check=f"cuts from the site on both strands ({'linear' if linear else 'circular'})", expected=want, got=got, why=WHY)
+    if linear and p.remaining() and p.int(0, 3) == 3:  # after all other draws, so that saved inputs decode as before
+        check_map(analysis, text, alone)
     harness.note("enzyme checked", str(enzymes[0]))
     if set(enzymes[0].site) <= set(IUPACData.ambiguous_dna_values):
         check_facts(enzymes[0], batch)

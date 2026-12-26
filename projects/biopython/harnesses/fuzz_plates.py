@@ -13,6 +13,9 @@ from drawn values and uses them as a program does. The last byte of the input pi
    arithmetic on interpolated curves; the documented refusals.
 4. ``edit``: adding, replacing and removing wells keeps rows and columns right; wrong keys are refused.
 5. ``files``: a plate that is written as JSON and read again equals the plate.
+
+Some inputs also read a CSV file with several plates, as the instrument exports it: every plate keeps its
+own wells, signals and sample data when a program collects the plates in a list.
 """
 
 import io
@@ -396,6 +399,44 @@ def mode_files(p):
     harness.feature("files", f"regular={regular} points={longest}")
 
 
+def csv_plates(p):
+    """A CSV export with one to three plates, in the layout of the files in Biopython's own tests."""
+    lines, want = [], []
+    for number in range(p.int(1, 3)):
+        plate = p.int(1, 20)
+        times = [i / 4 for i in range(p.int(1, 5))]
+        rows, columns = "ABCDEFGH"[:p.int(1, 3)], range(1, p.int(1, 4) + 1)
+        wells = {f"{row}{column:02d}": {t: float(p.int(0, 400)) for t in times} for row in rows for column in columns}
+        fields = {"Data File": f"run_{number + 1}.oka", "Set up Time": f"Oct {number + 1:02d} 2007 3:12 PM", "Position": f"{p.int(1, 25)}-A", "Plate Type": f"PM {plate}-",
+                  "Strain Type": "NOT APPLICABLE", "Sample Number": f"sample {number + 1}", "Strain Name": f"strain {number + 1}", "Strain Number": str(p.int(1, 99)), "Other": ""}
+        lines += [f"{name},{value}" for name, value in fields.items()] + [","]
+        lines.append(",".join(["Hour"] + [f"  {well}" for well in wells]))
+        lines += [",".join([f"{t:g}"] + [f"{signals[t]:g}" for signals in wells.values()]) for t in times] + [","]
+        want.append((f"PM{plate:02d}", fields, wells))
+    text = "\n".join(lines) + "\n"
+    harness.attach("plates.csv", text)
+    harness.note("CSV file", text)
+    harness.code(f"text = {text!r}", "plates = list(phenotype.parse(io.StringIO(text), 'pm-csv'))", "samples = [plate.qualifiers['csv_data']['Strain Name'] for plate in plates]",
+                 "print(samples)", imports=["import io", "from Bio import phenotype"])
+    plates = list(phenotype.parse(io.StringIO(text), "pm-csv"))
+    harness.feature("csv plates", len(want))
+    check([plate.id for plate in plates] == [name for name, _, _ in want], "The plates of a CSV file have other names than the file gives", "csv: plate names",
+          [name for name, _, _ in want], [plate.id for plate in plates])
+    for plate, (name, _, wells) in zip(plates, want):
+        got = {well.id: dict(well) for well in plate}
+        check(got == wells, "A plate that is read from a CSV file has other signals than the file holds", "csv: signals", wells, got)
+    kept = [{k: v for k, v in plate.qualifiers["csv_data"].items() if k not in ("Data File", "Set up Time")} for plate in plates]
+    expected = [{k: v for k, v in fields.items() if k not in ("Data File", "Set up Time")} for _, fields, _ in want]
+    strains, got = [fields["Strain Name"] for fields in expected], [fields.get("Strain Name") for fields in kept]
+    check(got == strains, "Every plate of a CSV file gets the sample data of the last plate", "csv: sample of each plate", strains, got,
+          why="The strain name links a growth curve to a sample. With the wrong name, the curves of one strain are read as those of another.")
+    check(kept == expected, "A plate that is read from a CSV file has other sample data than the file holds", "csv: sample data", expected, kept)
+    harness.code("fields = plates[-1].qualifiers['csv_data']", "missing = [name for name in ('Data File', 'Set up Time') if name not in fields]", "print(missing)")
+    missing = [name for name in ("Data File", "Set up Time") if name not in plates[-1].qualifiers["csv_data"]]
+    check(not missing, "A plate that is read from a CSV file loses the data file name and the set up time", "csv: lost fields", [], missing,
+          why="The data file name says which measurement a plate comes from.")
+
+
 RUN = {"index": mode_index, "well": mode_well, "math": mode_math, "edit": mode_edit, "files": mode_files}
 
 
@@ -405,6 +446,8 @@ def test_one_input(data: bytes) -> None:
     harness.note("mode", mode)
     harness.feature("mode", mode)
     RUN[mode](p)
+    if p.remaining() and p.int(0, 3) == 3:  # after all other draws, so that saved inputs decode as before
+        csv_plates(p)
 
 
 def seeds():
