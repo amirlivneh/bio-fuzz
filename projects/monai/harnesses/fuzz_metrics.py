@@ -14,6 +14,8 @@ fuzzed shapes, class counts, empty classes and voxel spacing, and fuzzed metric 
 5. Normalized surface Dice matches a brute-force count of boundary voxels within the class
    tolerance; a number as ``spacing`` means the same as that number on every axis, with and without
    ``use_subvoxels``; identical masks score 1.
+6. With ``per_component=True`` (a score for each lesion), Dice and the average surface distance of
+   lesions that lie far apart are the mean of the scores of the single lesions.
 """
 
 from biofuzz import harness
@@ -23,6 +25,8 @@ with harness.instrumented_imports("monai"):
     import torch
 
     from monai.metrics import (
+        DiceMetric,
+        SurfaceDistanceMetric,
         compute_average_surface_distance,
         compute_dice,
         compute_hausdorff_distance,
@@ -159,8 +163,60 @@ def surface_dice(p, nd, pred, gt, tp, tg, include_background, first, metric, spa
                               "wrong value misranks models.")
 
 
+def components(p):
+    """``per_component=True``: a mask with a few boxes, each in its own part of the image and predicted with an error of about one voxel."""
+    nd = p.pick([2, 3])
+    count, cell, across = p.int(1, 3), 12, 8
+    truth, pred = np.zeros((count * cell, *[across] * (nd - 1)), np.float32), np.zeros((count * cell, *[across] * (nd - 1)), np.float32)
+    boxes, singles = [], []
+    for k in range(count):
+        true_box = [slice(k * cell + 4, k * cell + 4 + p.int(2, 4)), *[slice(2, 2 + p.int(2, 4)) for _ in range(nd - 1)]]
+        guess = [slice(b.start + p.int(-1, 1), b.stop + p.int(0, 1)) for b in true_box]
+        boxes.append([[(b.start, b.stop) for b in box] for box in (true_box, guess)])
+        one_truth, one_pred = np.zeros_like(truth), np.zeros_like(pred)
+        one_truth[tuple(true_box)] = 1
+        one_pred[tuple(guess)] = 1
+        truth, pred = truth + one_truth, pred + one_pred
+        singles.append((one_pred, one_truth))
+    metric = p.pick(["euclidean", "chessboard", "taxicab"])
+    spacing = [p.pick([1.0, 0.5, 2.0, 1.25]) for _ in range(nd)]
+    symmetric, background = p.bool(), p.bool()
+    kind = p.pick(["surface distance", "Dice"])
+    harness.feature("per component", kind, nd, count)
+    harness.note("lesions (true box and predicted box of each)", boxes)
+    settings = f"include_background={background}, symmetric={symmetric}, distance_metric={metric!r}, per_component=True" if kind != "Dice" else "include_background=False, per_component=True"
+    harness.code(
+        f"truth, pred = torch.zeros(2, *{truth.shape}), torch.zeros(2, *{truth.shape})",
+        *[f"{name}[1][{', '.join(f'{a}:{b}' for a, b in box)}] = 1" for pair in boxes for name, box in zip(("truth", "pred"), pair)],
+        "truth[0], pred[0] = 1 - truth[1], 1 - pred[1]  # the background",
+        f"metric = {'DiceMetric' if kind == 'Dice' else 'SurfaceDistanceMetric'}({settings}, reduction='none')",
+        "value = float(metric(pred[None], truth[None]" + (f", spacing={spacing}" if kind != "Dice" else "") + ")[0, -1])",
+        "print(value)", imports=["import torch", "from monai.metrics import DiceMetric, SurfaceDistanceMetric"])
+    hot = [torch.from_numpy(np.stack([1 - v, v])[None]) for v in (pred, truth)]
+    if kind == "Dice":
+        got = DiceMetric(include_background=False, per_component=True, reduction="none")(*hot)
+        want = float(np.mean([ref_dice(a, b, True) for a, b in singles]))
+    else:
+        got = SurfaceDistanceMetric(include_background=background, symmetric=symmetric, distance_metric=metric, per_component=True, reduction="none")(*hot, spacing=spacing)
+        scores = []
+        for a, b in singles:
+            sp = spacing if metric == "euclidean" else [1.0] * nd
+            one, two = ref_surface_distances(a, b, sp, metric), ref_surface_distances(b, a, sp, metric)
+            scores.append(np.concatenate([one, two]).mean() if symmetric else one.mean())
+        want = float(np.mean(scores))
+    got = float(got[0, -1])
+    harness.check(_close(got, want, 1e-3), f"{kind} for each component is not the mean of the scores of the single lesions", check=f"per component: {kind}", expected=want, got=got,
+                  why="A score for each lesion shows if small lesions are found. A wrong mean hides a missed lesion.")
+
+
 def test_one_input(data: bytes) -> None:
     p = harness.Params(data)
+    whole_masks(p)
+    if p.remaining() and p.int(0, 3) == 3:  # after all other draws, so that saved inputs decode as before
+        components(p)
+
+
+def whole_masks(p):
     nd, pred, gt = _masks(p)
     include_background = p.bool()
     ignore_empty = p.bool()
