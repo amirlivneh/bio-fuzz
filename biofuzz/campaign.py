@@ -486,7 +486,9 @@ def _coverage_run(project: Project, target: str, roots: list[Path], tmp: Path, n
     """
     env = _env(project, target, tmp / "ignored")
     rc = tmp / "coveragerc"
-    rc.write_text("[run]\nsource_pkgs = " + ", ".join(project.packages) + "\n")
+    # Some projects install their own tests with the package. Those lines are no code to fuzz.
+    own_tests = ", ".join(f"**/{p}/**/tests/**" for p in project.packages)
+    rc.write_text(f"[run]\nsource_pkgs = {', '.join(project.packages)}\nomit = {own_tests}\n")
     data = tmp / f".coverage-{name}"
     state = tmp / f"replay-{name}.json"
     env["BIOFUZZ_REPLAY_STATE"] = str(state)

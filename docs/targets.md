@@ -207,3 +207,24 @@ Every Scanpy target fuzzes the settings preset too (`scanpy-v1` and `scanpy-v2-p
 | `databases` | clients of the RCSB PDB, AlphaFold DB, UniProt, NCBI Entrez and PubChem against stand-in servers inside the harness (no request leaves the process): queries keep their meaning, each entry is fetched once at the right address, unknown entries and server errors are reported, pauses follow the server load; the builder of the component dictionary (`setup_ccd.concatenate_ccd`) on a small components file that the stand-in serves: rows of every component in order, missing values, column types, and a round trip through a file |
 | `plots` | alignment plots, sequence logos, dendrograms, feature maps, plasmid maps and atom plots: the texts, boxes and lines read back from the Matplotlib figure are the given data at the right positions and colors |
 | `interfaces` | MolViewSpec views validated with the `molviewspec` package and the Mol* schema; OpenMM topologies and systems read with OpenMM; PyMOL objects, selections and commands read with PyMOL: each holds the atoms, bonds, boxes and selections of the Biotite structure |
+
+**scikit-bio**:
+
+| Target | Oracles |
+|---|---|
+| `seq` | counting, searching, motifs, masks, editing, complement and translation of DNA, RNA and protein vs plain Python and Biopython; interval features stay on their letters |
+| `seq_distance` | every substitution model (JC69, F81, K2P, F84, TN93, LogDet, ...) vs its published formula, for two sequences and for an alignment with gaps |
+| `pair_align` | global, local and semi-global alignment with linear and affine gaps vs a plain Gotoh model and Biopython; all best paths; `align_score` |
+| `align_path` | `AlignPath` and `PairAlignPath`: CIGAR, bits, indices and coordinates vs the alignment they came from |
+| `msa` | `TabularMSA` columns, consensus, conservation, gap counts, selection and joins; sum-of-pairs score |
+| `tree` | `TreeNode` distances, rooting (node, branch, outgroup, midpoint), pruning, Robinson-Foulds and path distances, majority rule vs a plain tree and its splits |
+| `tree_build` | NJ and BioNJ vs plain implementations, UPGMA vs SciPy; GME, BME, NNI and SPR vs least squares or balanced branch lengths, and no better swap is left |
+| `compact_tree` | `BPTree` navigation, batches with both engines, shearing and conversion vs a plain tree; Newick names in quotes; jplace edge numbers |
+| `diversity` | 27 alpha metrics and 16 distances vs their formulas; Faith's PD, `phydiv` and UniFrac vs sums over the branches, with both engines and in blocks |
+| `matrix` | `DistanceMatrix` filtering, order, pairs and names, full and condensed, vs NumPy; delimited and PHYLIP files |
+| `distance_stats` | PERMANOVA, ANOSIM, PERMDISP, Mantel and BIO-ENV vs their formulas and SciPy; p-values vs every possible order of a few samples |
+| `ordination` | PCoA, PCA, CA, RDA and CCA: distances, eigenvalues and scores that multiply back to the table; the ordination file format |
+| `composition` | log ratio transforms, inverses, bases and Aitchison geometry vs their formulas; ANCOM and the Dirichlet-multinomial t-test vs SciPy on the same draws |
+| `seq_files` | FASTA, FASTQ, GenBank, EMBL, Stockholm, CLUSTAL, PHYLIP and GFF3 files exchanged with Biopython in both directions |
+| `annotations` | `IntervalMetadata` steps vs a plain list; `SampleMetadata` vs pandas and SQLite; sample and BLAST tables |
+| `sampling` | subsampling limits and proportions, mixup-style augmentation, the co-speciation test vs SciPy, embeddings vs the plain vectors |

@@ -1,0 +1,26 @@
+name: scikit-bio
+display_name: scikit-bio
+description: Sequences, alignments, trees, diversity and multivariate statistics for biology, with compiled Cython kernels.
+repo: https://github.com/scikit-bio/scikit-bio
+branch: main
+packages: [skbio]
+install:
+  - pip install biopython scipy statsmodels  # the independent references that the checks compare with
+  - pip install numba  # the second engine of many functions
+  - pip install "scikit-bio @ git+https://github.com/scikit-bio/scikit-bio@{commit}"
+# For `biofuzz bisect`: the Cython kernels are compiled in the checkout of each older version.
+build_native: python -m pip install --quiet setuptools cython numpy && python setup.py build_ext --inplace
+known_issues: []
+# Seen while the checks were written (see docs/adding-a-project.md).
+known_when_written:
+  - {match: "^wrong result: pair_align: max_paths$", how: local run, targets: [pair_align]}
+  - {match: "^wrong result: reverse complement: intervals$", how: local run, targets: [seq]}
+  - {match: "^wrong result: samples file: file stays open$", how: local run, targets: [annotations]}
+  - {match: "^wrong result: block_beta_diversity: weighted_unifrac$", how: reported, targets: [diversity]}
+  - {match: "^wrong result: ancom: W \\(corrected\\)$", how: reported, targets: [composition]}
+  - {match: "NoneType' object has no attribute 'length'", how: local run, targets: [tree]}
+  - {match: "can only join an iterable", how: local run, targets: [matrix]}
+  - {match: "Counts cannot contain negative values", how: local run, targets: [sampling]}
+  - {match: "^AssertionError in .*_correspondence_analysis.py:ca", how: local run, targets: [ordination]}
+  - {match: "Requested eigenvalue indices are not valid", how: reported, targets: [ordination]}
+  - {match: "'>' not supported between instances of 'tuple' and 'int'", how: reported, targets: [seq_distance]}
