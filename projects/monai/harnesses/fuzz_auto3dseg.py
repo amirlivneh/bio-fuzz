@@ -530,6 +530,8 @@ def mode_utils(p, seed, work):
         image = rng.integers(-3, 4, shape).astype(np.float32)
         image[rng.random(shape) < p.pick([0.0, 0.5, 0.9])] = 0
         harness.note("image", dict(shape=shape, seed=seed, above_zero=int((image > 0).sum())))
+        harness.code(f"image = np.array({image.tolist()!r}, dtype=np.float32)", "result = get_foreground_image(MetaTensor(torch.as_tensor(image)))", "print(np.asarray(result))",
+                     imports=["import numpy as np", "import torch", "from monai.auto3dseg import get_foreground_image", "from monai.data import MetaTensor"])
         with harness.rejects(strict=True) as r:
             got = np.asarray(get_foreground_image(MetaTensor(torch.as_tensor(image))))
         if not r.ok:

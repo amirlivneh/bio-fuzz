@@ -89,6 +89,8 @@ def normalize_total(p, adata, X):
             return  # rounding decides whether this gene counts as highly expressed
         high = (D > kw["max_fraction"] * c[:, None]).any(0)
         c = D[:, ~high].sum(1)
+        if not c.any():
+            return  # every expressed gene counts as highly expressed, so nothing is left to scale by
     got = scgen.dense(out.X)
     harness.check(bool(np.all(np.isfinite(got))), "normalize_total returns values that are not numbers", check="normalize_total finite",
                   expected="finite values", got=f"{int(np.sum(~np.isfinite(got)))} of {got.size} values are NaN or infinite",
@@ -155,6 +157,8 @@ def scale(p, adata, X):
         out = sc.pp.scale(adata, copy=True, **kw)
     if not r.ok:
         return
+    if mask is not None and mask.sum() < 3:
+        return  # one or two cells have no useful standard deviation
     D = X.astype(np.float64)
     rows = mask if mask is not None else np.ones(adata.n_obs, bool)
     sub = D[rows]

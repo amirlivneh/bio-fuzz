@@ -151,6 +151,8 @@ def combat(p, adata):
                           check="combat shifts with the data", expected=out + 3.0, got=got,
                           why="ComBat removes each gene's mean before it estimates the batch effect, so a shared offset must pass through.")
     elif which == "shuffle":
+        if ((X.max(0) == X.min(0)) & (X[0] != 0)).any():
+            return  # one value other than 0 in every cell: rounding, and so the order, decides whether the variance is 0
         order = np.random.default_rng(p.int(0, 99)).permutation(n)
         b = adata[order].copy()
         harness.code(f"order = {order.tolist()!r}", f"shuffled = sc.pp.combat(adata[order].copy(), {ref('group')!r}, out=True, **{kw!r})")

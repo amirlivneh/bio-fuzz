@@ -289,6 +289,8 @@ def dockq(pc, moved, lines):
     if not r.ok:
         return
     harness.feature("score ran", "dockq")
+    if not all(np.isfinite(c.atom37_positions[:, :3]).all() for c in pc.chain_iter()):
+        return  # DockQ superimposes the backbone: with a few atoms left, the best fit is not unique
     harness.check(abs(result.total_dockq - 1.0) < 2e-2, "the DockQ score between a complex and a moved copy of it is not perfect", check="dockq of a moved copy",
                   expected=1.0, got=result.total_dockq, why="DockQ ranks predicted complexes. A wrong score for a perfect prediction ranks every model wrongly.")
     sequences = [c.sequence for c in pc.chain_iter()]  # equal chains can take each other's place with the same score

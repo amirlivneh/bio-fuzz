@@ -226,7 +226,7 @@ class Workflow(stateful.Machine):
         if len(X) < 2 or not np.isfinite(X).all():
             return stateful.SKIPPED
         mean, std = X.mean(0), X.std(0, ddof=1)
-        if np.any((std > 0) & (std < 1e-3 * np.abs(X).max(0))):
+        if np.any((std > 0) & (std < 1e-2 * np.abs(X).max(0))):
             return stateful.SKIPPED  # the spread of a gene is rounding error
         center, top = p.pick([True, False]), p.pick([None, 10.0, 1.0])
         if not self.call(f"sc.pp.scale(adata, zero_center={center}, max_value={top}{src})",

@@ -41,8 +41,10 @@ PAD = ["constant", "reflect", "replicate", "circular"]
 
 
 class Identity(torch.nn.Module):
+    """A network that returns its input, as a new tensor like every real network: some inferers write into the result."""
+
     def forward(self, x, *a, **k):
-        return x
+        return x.clone()
 
 
 def image(p, ch, shape):

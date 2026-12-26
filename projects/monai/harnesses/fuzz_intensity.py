@@ -225,7 +225,7 @@ def test_one_input(data: bytes) -> None:
                       check="output dtype", expected=str(x.dtype), got=str(got.dtype), priority=harness.MID,
                       why="This transform has no dtype argument, so it should keep the input's precision; "
                           "float64 images silently lose about 9 significant digits.")
-    if kind in ("ScaleIntensityRange", "ScaleIntensityRangePercentiles") and kw["clip"] and a_max > a_min:
+    if kind in ("ScaleIntensityRange", "ScaleIntensityRangePercentiles") and kw["clip"] and a_max - a_min > 1e-6 * max(abs(a_min), abs(a_max)):
         lo_ok = b_lo is None or (got >= b_lo - 1e-5 * max(1.0, abs(b_lo))).all()
         hi_ok = b_hi is None or (got <= b_hi + 1e-5 * max(1.0, abs(b_hi))).all()
         harness.check(lo_ok and hi_ok,

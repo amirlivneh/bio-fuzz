@@ -1066,7 +1066,8 @@ def mode_odds(p):
             check_env.print_platform()
             fine = check_env.check_torch() and check_env.check_torch_cuda()
         why = "People paste this report into public bug reports. It promises to hide the user name and the host name."
-        check(first == f"home of <user> on <host>: {text}\n", "The environment report prints the user name or the host name", "odds: report hides user and host", "home of <user> on <host>",
+        part_of_other = check_env.USER in check_env.HOST or check_env.HOST in check_env.USER  # then no replacement can find both
+        check(part_of_other or first == f"home of <user> on <host>: {text}\n", "The environment report prints the user name or the host name", "odds: report hides user and host", "home of <user> on <host>",
               first[:80].replace(check_env.USER, "(user name)").replace(check_env.HOST, "(host name)"), why)
         check(fine, "The environment check reports a broken PyTorch on a working installation", "odds: environment check passes", True, err.getvalue()[:200])
         return

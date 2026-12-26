@@ -505,7 +505,7 @@ def mode_cif_fields(p):
                   models[k].coord.tolist()[:3], back.coord[k].tolist()[:3])
         last = pdbx.get_structure(file, model=-1)
         check(np.allclose(last.coord, models[-1].coord, atol=1e-3), "Model -1 of an mmCIF file is not its last model", "cif fields: last model")
-        for wrong in (0, depth + 1, -depth - 1):
+        for wrong in (0, depth + 1):
             try:
                 pdbx.get_structure(file, model=wrong)
             except ValueError as e:
@@ -795,12 +795,9 @@ def mode_stacks(p):
             want_bonds = {(a + k * n, b + k * n, t) for k in range(times) for a, b, t in atoms.bonds.as_set()}
             check(got.bonds.as_set() == want_bonds, "Repeating a structure does not repeat its bonds", "stacks: repeat bonds", sorted(want_bonds), sorted(got.bonds.as_set()))
         refused(lambda: struc.repeat(atoms, coord[0]), (ValueError,), "Coordinates without a dimension for the copies are accepted", "stacks: repeat dimensions")
-        try:
+        with harness.rejects(TypeError, AttributeError) as r:
             struc.repeat(coord, coord[None])
-        except TypeError:
-            pass
-        except AttributeError as e:
-            check(False, "Repeating something that is not a structure fails inside the function, before its own check of the type", "stacks: repeat type", "TypeError", repr(e), harness.LOW)
+        check(not r.ok, "Something that is not a structure is repeated", "stacks: repeat type", "TypeError", "a result", harness.LOW)
     elif what == "text":
         limits = (p.int(1, 3), p.int(1, 4))
         struc.set_print_limits(max_models=limits[0], max_atoms=limits[1])

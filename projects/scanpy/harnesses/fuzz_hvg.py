@@ -130,6 +130,7 @@ def hvg(p, adata, preset):
         with np.errstate(invalid="ignore"):
             want = (m > mn) & (m < mx) & (d > md) & (d < np.inf)
         near = np.isclose(m, mn) | np.isclose(m, mx) | np.isclose(d, md)  # rounding decides for these genes
+        near |= ~np.isfinite(d)  # equal genes in one bin: their spread is 0 or a rounding error, and Scanpy takes NaN as 0
         if not np.array_equal(want[~near], flags[~near]):
             diffs.append(f"cutoffs: flagged {np.where(flags)[0].tolist()}, the cutoffs pass {np.where(want)[0].tolist()}")
     _fail(flavor, diffs)

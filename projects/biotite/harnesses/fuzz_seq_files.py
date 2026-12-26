@@ -120,13 +120,13 @@ def test_one_input(data: bytes) -> None:
             harness.code(f"record = file[{i}]", f"file[{i}] = record")
             with harness.rejects() as r:
                 file[i] = items[i]
-            if r.ok:
+            if r.ok and not set("\t\n\r") & set(items[i].type):  # a feature type is a word, never text with a tab
                 want = items[i]
                 with harness.rejects() as r:
                     got = file[i]
                 harness.check(r.ok, "A GFF3 record cannot be read any more after it is written", check="GFF3 record can be read again", expected=want, got=str(r.error), priority=harness.LOW,
                               why="The type of a feature is decoded when a file is read, but not encoded when it is written.")
-                clean = lambda x: None if x is None else x.strip()  # noqa: E731 - the writer strips the names
+                clean = lambda x: None if x is None or x.strip() == "." else x.strip()  # noqa: E731 - the writer strips the names, and "." means none
                 harness.check((clean(want.seqid), clean(want.source), want.type.strip(), want.start, want.end, want.strand, want.phase, want.attributes)
                               == (got.seqid, got.source, got.type, got.start, got.end, got.strand, got.phase, got.attributes) or want.attributes != got.attributes and _odd(want),
                               "A GFF3 record changes when it is replaced by itself", check="GFF3 record replaced by itself", expected=want, got=got, why=WHY)
@@ -135,7 +135,10 @@ def test_one_input(data: bytes) -> None:
         if len({len(v) for _, v in items}) == 1:
             with harness.rejects() as r:
                 alignment = clustal.get_alignment(file)
-            if r.ok:
+            # a protein made only of letters that also name mixed bases (ARKVN) is read as DNA: the format does not name its alphabet
+            letters = [set(v) - set("-") for v in alignment.get_gapped_sequences()] if r.ok else []
+            unclear = any(x <= set("ACGTUNRYSWKMBDHVX") and not x <= set("ACGTUN") for x in letters)
+            if r.ok and not unclear:
                 harness.code("alignment = clustal.get_alignment(file)", "new = clustal.ClustalFile()", "clustal.set_alignment(new, alignment, list(file))")
                 new = clustal.ClustalFile()
                 clustal.set_alignment(new, alignment, [k for k, _ in items])
@@ -155,7 +158,7 @@ def _odd(record):
 
 def genbank(file, option, kind):
     ends = [i for i, line in enumerate(file.lines) if line.startswith("//")]
-    if len(ends) > 1 or any(line.strip() for line in (file.lines[ends[0] + 1:] if ends else [])):
+    if len(ends) > 1 or any(line for line in (file.lines[ends[0] + 1:] if ends else [])):
         return  # several records: those are for MultiFile
     fields = [file[i] for i in range(len(file))]
     again = gb.GenBankFile.read(io.StringIO(text_of(file)))

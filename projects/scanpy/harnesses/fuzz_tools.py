@@ -571,6 +571,12 @@ def several_outputs(p, adata):
         form = p.pick(["mapping", "mapping", "accessor", "unknown name", "same place", "wrong kind", "not an accessor", "a number"])
         harness.feature("out form", f"{tool} {form}")
 
+        def same_result(got, want):
+            if tool == "pca" and np.shape(got) == np.shape(want):  # rounding rotates components with the same variance
+                fixed = scgen.distinct(start.X, np.shape(want)[1])
+                got, want = np.asarray(got)[:, fixed], np.asarray(want)[:, fixed]
+            return _same_value(got, want)
+
         def place(i, kind=None, key=None):
             kind = kind or kinds[i][0]
             key = key or f"m_{names[i]}"
@@ -611,7 +617,7 @@ def several_outputs(p, adata):
             harness.check("mine" in after[kind], f"sc.{where}.{tool}(out={acc!r}) does not write its first result there", check=f"one accessor names the first result ({tool})",
                           expected="mine", got=sorted(after[kind] - before[kind]), why=why)
             store = adata.layers if kind == "layer" else getattr(adata, kind)
-            harness.check(_same_value(store["mine"], value[0]), f"sc.{where}.{tool}(out={acc!r}) stores another first result than out=True returns",
+            harness.check(same_result(store["mine"], value[0]), f"sc.{where}.{tool}(out={acc!r}) stores another first result than out=True returns",
                           check=f"one accessor: same first result ({tool})", why=why)
             added = set().union(*(after[k] - before[k] for k in after))
             harness.check(all(str(k) == "mine" or str(k).startswith("mine_") for k in added), f"sc.{where}.{tool}(out={acc!r}) writes a result under a name that does not follow the accessor",
@@ -646,7 +652,7 @@ def several_outputs(p, adata):
             store = adata.layers if kind == "layer" else getattr(adata, kind)
             if value[i] is None or key not in store:
                 continue
-            harness.check(_same_value(store[key], value[i]), f"sc.{where}.{tool}(out=mapping) stores another {names[i]} than out=True returns",
+            harness.check(same_result(store[key], value[i]), f"sc.{where}.{tool}(out=mapping) stores another {names[i]} than out=True returns",
                           check=f"a mapping: same {names[i]} ({tool})", why=why)
         harness.check(_same_value(adata.X, start.X), f"sc.{where}.{tool}(out=mapping) also changes X", check=f"a mapping leaves X alone ({tool})", why=why)
 

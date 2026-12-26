@@ -188,9 +188,10 @@ def uns_value(p, depth: int = 0):
         return v, repr(v)
     if kind == 4:
         a = values(p, (p.int(0, 4),), p.pick(["float64", "int64", "bool"]))
+        a = a if a.size else np.ones(1, a.dtype)  # nobody stores an empty array on purpose
         return a, _lit(a)
     if kind == 5:
-        v = [p.pick(["a", "b", ""]) for _ in range(p.int(0, 3))]
+        v = [p.pick(["a", "b", ""]) for _ in range(p.int(0, 3))] or ["a"]
         return np.array(v, dtype=object), f"np.array({v!r}, dtype=object)"
     if kind == 6:
         a = values(p, (p.int(1, 3), p.int(1, 3)), "float64")

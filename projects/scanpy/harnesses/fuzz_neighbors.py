@@ -9,7 +9,7 @@ Each input draws expression data, the settings preset, and one of:
    the centered data (exact solvers); dense and sparse input give the same variances.
 2. ``sc.pp.neighbors`` (``n_neighbors``, ``metric``, ``method``, ``transformer``, ``use_rep``):
    each cell's stored distances are exactly its ``n_neighbors - 1`` smallest distances computed by
-   brute force with SciPy; connectivities are symmetric and in [0, 1].
+   brute force with SciPy; connectivities are symmetric and in [0, 1] when no two cells are equal.
 3. ``sc.tl.umap``, ``sc.tl.tsne``, ``sc.tl.diffmap``, ``sc.tl.draw_graph``, ``sc.tl.dpt``: finite
    coordinates of the right shape, the same seed gives the same result; diffusion eigenvalues
    are at most 1 and sorted; pseudotime is 0 at the root and in [0, 1] elsewhere. UMAP and graph
@@ -23,6 +23,7 @@ import warnings
 
 import numpy as np
 import scipy.sparse as sp
+from scipy.sparse.csgraph import connected_components
 from scipy.spatial.distance import cdist
 from sklearn.metrics import pairwise_distances
 
@@ -84,13 +85,15 @@ def pca(p, adata):
     load = adata.varm[key("PCs")][cols].astype(np.float64)
     var_rep = np.asarray(adata.uns["pca"]["variance"], dtype=float)
     diffs = []
+    C = Xs - Xs.mean(0) if kw["zero_center"] else Xs
+    if np.abs(C).max() <= 1e-3 * np.abs(Xs).max():
+        return  # genes that hardly vary: rounding decides the components
     if scores.shape != (n, k) or load.shape != (int(cols.sum()), k):
         diffs.append(f"shapes: X_pca {scores.shape}, PCs {load.shape}, expected ({n}, {k}) and ({int(cols.sum())}, {k})")
     else:
         gram = load.T @ load
         if not close(gram, np.eye(k), atol=1e-3):
             diffs.append(f"loadings are not orthonormal: PCs.T @ PCs = {np.round(gram, 4).tolist()}")
-        C = Xs - Xs.mean(0) if kw["zero_center"] else Xs
         rounding = 1e-6 * np.abs(Xs).max() * np.sqrt(Xs.shape[1])  # of float32 data that is centered
         if rounding < 1e-3 * np.abs(scores).max() and not close(C @ load, scores, rtol=1e-2, atol=1e-3 * (1 + np.abs(scores).max())):
             diffs.append("X_pca is not the (centered) data times the loadings")
@@ -110,6 +113,22 @@ def pca(p, adata):
     harness.check(not diffs, "sc.pp.pca: " + (diffs[0].split(":")[0] if diffs else ""), check=f"pca {kw['svd_solver']}",
                   expected="properties of PCA", got="; ".join(diffs)[:1500],
                   why="PCA coordinates are the input of the neighbor graph, clustering and every embedding.")
+
+
+def ordinary_cells(X, metric):
+    """True when no two cells are equal for the metric and every distance is defined.
+
+    Real data has no equal cells, and no cells without counts after the usual filters. With them a kernel width is 0,
+    or a cosine or correlation distance is undefined, and the weights of the graph are not meaningful.
+    """
+    size = np.abs(X).max(1)
+    if metric in ("cosine", "correlation") and not (size > 0).all():
+        return False
+    if metric == "correlation" and not (X.std(1) > 1e-3 * size).all():
+        return False
+    with np.errstate(all="ignore"):
+        apart = cdist(X, X, metric={"manhattan": "cityblock"}.get(metric, metric))[~np.eye(len(X), dtype=bool)]
+    return bool(np.isfinite(apart).all() and apart.min() > 1e-4 * apart.max())
 
 
 def neighbors(p, adata, preset):
@@ -153,13 +172,14 @@ def neighbors(p, adata, preset):
                 diffs.append(f"cell {i}: neighbor distances {np.round(got, 5).tolist()}, brute force gives {np.round(want, 5).tolist()}")
                 break
     Cd = scgen.dense(Cn)
-    if not close(Cd, Cd.T, atol=1e-6):
-        diffs.append("connectivities are not symmetric")
-    if Cd.size and (np.nanmin(Cd) < -1e-9 or np.nanmax(Cd) > 1 + 1e-6 or not np.all(np.isfinite(Cd))):
-        diffs.append(f"connectivities outside [0, 1]: min {np.nanmin(Cd)}, max {np.nanmax(Cd)}")
     harness.check(not diffs, "sc.pp.neighbors: " + (diffs[0].split(":")[0] if diffs else ""), check=f"neighbors {metric} {method}",
                   expected="brute-force nearest neighbors", got="; ".join(diffs)[:1500],
                   why="The neighbor graph decides the clusters and the embeddings; wrong neighbors merge or split cell types.")
+    if ordinary_cells(X, metric):
+        ok = np.all(np.isfinite(Cd)) and Cd.min(initial=0) >= -1e-9 and Cd.max(initial=0) <= 1 + 1e-6 and close(Cd, Cd.T, atol=1e-6)
+        harness.check(ok, "The connectivities of sc.pp.neighbors are not symmetric, or not in [0, 1]", check="neighbors: weights of the graph",
+                      expected="finite symmetric weights between 0 and 1", got=f"min {np.nanmin(Cd)}, max {np.nanmax(Cd)}, largest difference to the transpose {np.nanmax(np.abs(Cd - Cd.T))}",
+                      why="The neighbor graph decides the clusters and the embeddings.")
     # tail draw: the same graph from the stored distances
     given = p.pick(["none", "sparse", "dense", "callable metric"])
     rows = np.diff(D.tocsr().indptr)
@@ -179,6 +199,8 @@ def neighbors(p, adata, preset):
     with harness.rejects(strict=True) as r:
         sc.pp.neighbors(other, distances=D.copy() if given == "sparse" else pairwise_distances(X), n_neighbors=k, method=method)
     if not r.ok:
+        return
+    if not ordinary_cells(X, metric if given == "sparse" else "euclidean"):
         return
     again = scgen.dense(other.obsp["connectivities"])
     # Scanpy keeps n_neighbors - 1 distances per cell, so the graph may differ in weights from the first one.
@@ -234,6 +256,8 @@ def embeddings(p, adata, preset):
     if not r.ok:
         return
     if tool == "dpt":
+        if connected_components(adata.obsp["connectivities"], directed=False)[0] > 1:
+            return  # no path from the root to some cells, and a part of one or two cells has no scale of its own
         pt = out.obs[slot].to_numpy(float)
         finite = pt[np.isfinite(pt)]
         harness.check(abs(pt[adata.uns["iroot"]]) < 1e-9 and (finite.size == 0 or (finite.min() >= -1e-9 and finite.max() <= 1 + 1e-9)),
@@ -253,6 +277,9 @@ def embeddings(p, adata, preset):
     if tool in ("umap", "diffmap", "tsne"):
         Y2 = np.asarray(call(adata).obsm[key_], dtype=float)
         same = close(Y, Y2, rtol=1e-4, atol=1e-5) or (tool == "diffmap" and close(np.abs(Y), np.abs(Y2), rtol=1e-4, atol=1e-5))
+        # UMAP starts from eigenvectors of the graph. They are not unique for equal cells, for one neighbor per cell, or for a separate part of a few cells.
+        parts = np.bincount(connected_components(adata.obsp["connectivities"], directed=False)[1])
+        same |= tool == "umap" and (k < 4 or len(parts) > 1 and parts.min() < 8 or not ordinary_cells(scgen.dense(adata.X), "euclidean"))
         harness.check(same, f"sc.tl.{tool} gives different coordinates for the same seed", check=f"{tool} reproducible",
                       expected="the same coordinates", got=f"max difference {np.max(np.abs(Y - Y2)) if Y.shape == Y2.shape else 'shape'}")
     if tool in ("umap", "draw_graph") and p.bool():

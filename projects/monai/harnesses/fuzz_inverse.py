@@ -166,7 +166,7 @@ def lossy_step(p, dims, keys):
         pix = [p.pick([1.0, 2.0, 0.5, 1.3]) for _ in range(dims)]
         return f"Spacing({pix})", Spacingd(keys, pixdim=pix, mode=p.pick(["bilinear", "nearest"]))
     if kind == "crop":
-        size = [p.int(1, 6) for _ in range(dims)]
+        size = [max(p.int(1, 6), 2) for _ in range(dims)]
         return f"CenterSpatialCrop({size})", CenterSpatialCropd(keys, roi_size=size)
     if dims == 3:
         code = p.pick(["RAS", "LPS", "SAR", "PIL", "ALI"])
@@ -746,7 +746,8 @@ def mode_normalize(p, seed, work):
         sub = float(part[mask].mean()) if sub is None else (sub[index] if index is not None else sub)
         if div is None:
             div = float(part[mask].std(unbiased=False))
-            div = 1.0 if div == 0 else div
+            if div <= 1e-6 * float(part[mask].abs().max()):
+                return  # one value in every voxel: its standard deviation is 0 or a rounding error, see the intensity target
         else:
             div = div[index] if index is not None else div
         part[mask] = (part[mask] - sub) / div

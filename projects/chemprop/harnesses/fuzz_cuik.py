@@ -23,6 +23,7 @@ molecules.
 5. A SMILES that ``make_mol`` refuses is not turned into a graph without an error.
 """
 
+import re
 from pathlib import Path
 
 from biofuzz import harness
@@ -127,8 +128,8 @@ def _compare_rows(kind, what, want, got, blocks, labels):
     row, col = (int(x) for x in np.argwhere(bad)[0])
     name, a, b = next(((n, a, b) for n, a, b in blocks if a <= col < b), ("features", 0, want.shape[1]))
     harness.check(False, f"cuik-molmaker and the Python featurizer disagree on the {name} of {labels(row)}",
-                  # one finding for all parts of a reaction's bond row: they are wrong together
-                  check=f"cuik {kind} {what} features: {'bond type' if what == 'bond' and 'reaction' in kind else name.split(',')[0]}", expected=want[row, a:b], got=got[row, a:b],
+                  # one finding for all parts of a reaction's bond row, and for every way to pass the reaction: they are wrong together
+                  check="cuik reaction dataset bond features: bond type" if what == "bond" and "reaction" in kind else f"cuik {kind} {what} features: {name.split(',')[0]}", expected=want[row, a:b], got=got[row, a:b],
                   why=WHY)
 
 
@@ -426,7 +427,7 @@ def test_one_input(data: bytes) -> None:
     lines = [ln.strip() for ln in text.split("\n")]
     lines = [ln for ln in lines if ln and " " not in ln and "\t" not in ln][:MAX_LINES]
     # RDKit versions differ on the bonds "$" and "~", and on whether ":0]" is an atom map. Neither says anything about chemprop.
-    lines = [ln.replace(":0]", "]") for ln in lines if not set(ln) & set("$~")]
+    lines = [re.sub(r"(:0+)+\]", "]", ln) for ln in lines if not set(ln) & set("$~")]
     if not lines:
         return
     rxns = [ln for ln in lines if ln.count(">") == 2]

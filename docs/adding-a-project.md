@@ -87,6 +87,15 @@ input, or a bug that only empty, tiny or contrived input shows. These causes wer
 | Two runs with one seed differ, because the algorithm is not reproducible for equal rows | Repeat the call, and compare only when the repeat agrees |
 | One bug fails on several lines, or with another error for each input | Report it under one check name, or let the input reach one of the lines |
 | The result is of another type than the test expects, such as a list instead of text | Check the type before the comparison |
+| Two rows, atoms or images are equal, or a row is empty: a kernel width is 0, or a cosine or correlation distance is undefined | Check the property only when all rows differ. See `ordinary_cells` in `projects/scanpy/harnesses/fuzz_neighbors.py` |
+| Two components have the same variance, so rounding rotates them | Compare only the components that `scgen.distinct` names |
+| A gene has one value other than 0 in all cells: rounding decides whether its variance is 0 | Leave it out. Compare the spread with the size of the values, not with 0 |
+| The settings leave nothing to work on: all genes are excluded, the mask has one cell, the crop has one voxel | Skip these settings |
+| The graph falls into parts, and the start lies in a part of one or two cells | Check that the graph is connected first |
+| The test network returns its input itself, and the function writes into the result | Return a copy, as a real network does |
+| The expected order comes from the test and not from the call | Build the expected value in the order of the arguments |
+| The format does not say what its letters or marks mean: `ARKVN` is also DNA with mixed bases, and `.` means none in GFF3 | Skip such text, or compare what it means |
+| One replacement leaves a new match: `:0:0]` becomes `:0]` | Remove all of them with one pattern |
 
 The daily review closes such issues and fixes their harness: [Reviewing new issues](issue-review.md).
 

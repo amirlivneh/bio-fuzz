@@ -80,6 +80,15 @@ def reference_stats(X, gmask, rmask, method, tie_correct):
     return z, 2 * stats.norm.sf(np.abs(z))
 
 
+def constant_genes(X, gmask, rmask):
+    """Genes with one value other than 0 in all cells of both groups: rounding decides whether their variance is 0."""
+    flat = np.ones(X.shape[1], bool)
+    for rows in (X[gmask], X[rmask]):
+        if len(rows):
+            flat &= np.ptp(rows, axis=0) <= 1e-5 * np.abs(rows).max(0)
+    return flat & (np.abs(X[gmask | rmask]).max(0, initial=0) > 0)
+
+
 def close(a, b, rtol=1e-3, atol=1e-4):
     a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
     return a.shape == b.shape and bool(np.allclose(a, b, rtol=rtol, atol=atol, equal_nan=True))
@@ -139,7 +148,7 @@ def test_one_input(data: bytes) -> None:
         n_top = min(n_top, adata.n_vars)
         labels = adata.obs["group"].to_numpy()
         pool = np.isin(labels, kw.get("groups") or cats)
-        diffs = []
+        diffs, constant = [], False
         for g in tested:
             got_names = list(names[g])
             scores = np.asarray(res["scores"][g], dtype=float)
@@ -154,14 +163,17 @@ def test_one_input(data: bytes) -> None:
             rmask = (labels == reference) if reference != "rest" else ~gmask
             if method != "logreg":
                 want_s, want_p = reference_stats(X, gmask, rmask, method, kw.get("tie_correct", False))
-                if not close(want_s[idx], scores, rtol=2e-3, atol=2e-3):
+                flat = constant_genes(X, gmask, rmask) if method.startswith("t-test") else np.zeros(adata.n_vars, bool)
+                constant |= bool(flat.any())
+                sure = ~flat[idx]
+                if not close(want_s[idx][sure], scores[sure], rtol=2e-3, atol=2e-3):
                     diffs.append(f"group {g}: scores {np.round(scores, 4).tolist()}, expected {np.round(want_s[idx], 4).tolist()}")
                 pv = np.asarray(res["pvals"][g], dtype=float)
-                if not close(want_p[idx], pv, rtol=5e-3, atol=1e-6):
+                if not close(want_p[idx][sure], pv[sure], rtol=5e-3, atol=1e-6):
                     diffs.append(f"group {g}: pvals {pv.tolist()}, expected {want_p[idx].tolist()}")
                 adj_want = bh(want_p) if kw["corr_method"] == "benjamini-hochberg" else np.minimum(want_p * adata.n_vars, 1)
                 pa = np.asarray(res["pvals_adj"][g], dtype=float)
-                if not close(adj_want[idx], pa, rtol=5e-3, atol=1e-6):
+                if not flat.any() and not close(adj_want[idx], pa, rtol=5e-3, atol=1e-6):
                     diffs.append(f"group {g}: pvals_adj {pa.tolist()}, expected {adj_want[idx].tolist()}")
                 if gmask.any() and rmask.any():
                     mg, mr = X[gmask].mean(0), X[rmask].mean(0)
@@ -179,7 +191,7 @@ def test_one_input(data: bytes) -> None:
                       why="Marker genes and their p-values are how clusters are named and how findings are reported.")
         action = p.pick(["storage", "df", "filter", "illico", "mask"])
         harness.feature("then", action)
-        if action == "storage" and method != "logreg":
+        if action == "storage" and method != "logreg" and not constant:
             other = adata.copy()
             other.X = scgen.dense(other.X) if sp.issparse(other.X) else sp.csr_matrix(other.X)
             sc.tl.rank_genes_groups(other, groupby, **kw)
