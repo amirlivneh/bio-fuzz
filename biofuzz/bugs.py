@@ -34,6 +34,8 @@ _HINT = re.compile(r"[.;]? Did you (?:mean|forget)\b.*$")  # Python adds it only
 _NAME = r"[\w.]+(?:\[[^\]=]*\])?"
 _ASSIGNED = re.compile(rf"{_NAME}(?:\s*,\s*{_NAME})*\s*=\s*(?!=)(?=\S)")
 _NO_STATE = re.compile(r": ('[\w.]+' object has no attribute '_\w+')")
+# int() and float() of the same text: a line that reads whole and decimal numbers gives both
+_NOT_A_NUMBER = re.compile(r"(?:invalid literal for int\(\) with base N|could not convert string to float): '\.\.\.'")
 FRAME_KINDS = ("hang in ", "native crash in ", "out of memory in ")
 
 
@@ -98,13 +100,15 @@ def _family(signature: str, bug: str) -> str:
     """A crash key without the function, for functions of one file that fail in the same way.
 
     They do when the failing statement is the same, whatever it assigns to, or when the same private attribute
-    of the same class is missing: the object is not in the state that all of them expect."""
+    of the same class is missing: the object is not in the state that all of them expect. A text that is no number
+    is one failure of a line, whether the line reads whole or decimal numbers."""
     try:
         where, line, library, message = json.loads(bug)
     except ValueError:
         return bug
     if not line:
         return bug
+    message = _NOT_A_NUMBER.sub("not a number: '...'", message)
     place = where.rsplit(":", 1)[0]
     missing = _NO_STATE.search(signature)
     return json.dumps([place, missing.group(1)] if missing else [place, _ASSIGNED.sub("", line, count=1) if

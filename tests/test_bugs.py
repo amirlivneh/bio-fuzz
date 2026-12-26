@@ -84,6 +84,15 @@ def test_one_issue_for_a_crash_from_two_targets_with_two_messages():
     assert len(gh.issues) == 2
 
 
+def test_a_line_that_reads_whole_and_decimal_numbers_gives_one_issue():
+    gh = FakeGitHub()
+    line = "value = np.array(value, dtype)"
+    issues.file_issues(_crash(message="invalid literal for int() with base 10: ''", line=line), gh, log=quiet)
+    assert issues.file_issues(_crash(message="could not convert string to float: ''", line=line), gh, log=quiet)["known"]
+    issues.file_issues(_crash(message="could not convert string to float: ''", line="float(value)"), gh, log=quiet)
+    assert len(gh.issues) == 2
+
+
 def test_an_issue_without_a_key_is_found_by_its_traceback():
     gh = FakeGitHub()
     report = _crash(traceback=f'Traceback (most recent call last):\n  File "/w/monai/x.py", line 3, in clean\n    {LINE}\n    ~~~^^^\nKeyError: \'AB\'')
