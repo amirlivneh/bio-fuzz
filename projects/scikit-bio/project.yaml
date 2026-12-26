@@ -45,3 +45,5 @@ known_when_written:
   - {match: "^wrong result: matrix equality: diagonal$", how: local run, targets: [measures]}
   - {match: "^wrong result: permdisp: all axes$", how: read, targets: [settings]}
   - {match: "^wrong result: paired_subsamples: missing values match$", how: read, targets: [settings]}
+  - {match: "^wrong result: alpha_diversity: number type .McIntosh.$", how: local run, targets: [number_types]}
+  - {match: "^wrong result: alpha_diversity: number type .finite Simpson.$", how: local run, targets: [number_types]}

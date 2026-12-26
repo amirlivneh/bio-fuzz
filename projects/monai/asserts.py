@@ -38,6 +38,22 @@ def input_unchanged(f):
     return {"script": script, "then": '\nassert np.array_equal(x, before, equal_nan=True), f"expected the input {before}, got {x}"\n'}
 
 
+def whole_numbers(f):
+    """The values of the float32 image, rounded or limited where the transform returns the type of the image."""
+    kind = re.search(r"^found, want = run\('(\w+)'\)", f["reproducer"], re.MULTILINE)
+    if not kind:
+        return None if "boxes = " in f["reproducer"] else """
+difference = np.abs(found - want).max()
+assert difference < 0.01, f"expected the values of the float32 image, got values that differ by up to {difference}"
+"""
+    return f"""
+limits = np.iinfo("{kind.group(1)}")
+limited = np.clip(want, limits.min, limits.max)  # a fix may also limit the values to what the type can hold
+difference = np.minimum(np.abs(found - want), np.abs(found - limited)).max()
+assert difference <= {0.01 if "ScaleIntensityRange" in f["reproducer"] else 1.5}, f"expected the values of the float32 image, got values that differ by up to {{difference}}"
+"""
+
+
 PROOFS = {
     "casts: every norm layer wrapped": """
 norms = sum(isinstance(m, (nn.modules.batchnorm._BatchNorm, nn.modules.instancenorm._InstanceNorm)) for m in net.modules())
@@ -113,4 +129,6 @@ assert np.array_equal(after, before), f"expected that the call leaves the {befor
 difference = np.abs(found - want).max()
 assert difference < 2e-3 * max(1, np.abs(want).max()), f"expected a spike at every location, got values that differ by up to {difference}"
 """,
+    # number_types
+    "whole numbers: *": whole_numbers,
 }

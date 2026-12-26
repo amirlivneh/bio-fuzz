@@ -79,4 +79,12 @@ known_when_written:
   - {match: "^wrong result: input unchanged: monai_to_itk_ddf$", how: local run, targets: [inputs_kept]}
   - {match: "^TypeError in .*: can't assign a tuple to a torch.FloatTensor", how: local run, targets: [inputs_kept]}
   - {match: "^wrong result: KSpaceSpikeNoise: default intensity$", how: read, targets: [inputs_kept]}
+  - {match: "^wrong result: whole numbers: ScaleIntensityRange$", how: local run, targets: [number_types]}
+  - {match: "^wrong result: whole numbers: ShiftIntensity$", how: local run, targets: [number_types]}
+  - {match: "^wrong result: whole numbers: RandHistogramShift$", how: local run, targets: [number_types]}
+  - {match: "^wrong result: whole numbers: random smooth fields$", how: local run, targets: [number_types]}
+  - {match: "^wrong result: whole numbers: SobelGradients$", how: local run, targets: [number_types]}
+  - {match: "^wrong result: whole numbers: ImageFilter$", how: local run, targets: [number_types]}
+  - {match: "^wrong result: whole numbers: AddExtremePointsChannel$", how: local run, targets: [number_types]}
+  - {match: "^wrong result: whole numbers: box centers$", how: local run, targets: [number_types]}
 known_issues: []
