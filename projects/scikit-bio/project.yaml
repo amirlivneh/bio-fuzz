@@ -13,6 +13,7 @@ build_native: python -m pip install --quiet setuptools cython numpy && python se
 known_issues: []
 # Seen while the checks were written (see docs/adding-a-project.md).
 known_when_written:
+  - {match: "^wrong result: (find_with_regex: places|sources: written gzip file)$", how: read, targets: [helpers]}
   - {match: "^wrong result: embed: proteins$", how: read, targets: [other_files]}
   - {match: "^wrong result: blast columns: (BTOP|title)$", how: read, targets: [other_files]}
   - {match: "_vector_to_protein.* got an unexpected keyword argument 'cls'", how: local run, targets: [other_files]}
