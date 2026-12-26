@@ -22,6 +22,8 @@ plain strings first, and compares every answer with the strings. Modes:
 6. ``matrix``: ``substitution_matrices.Array`` (a NumPy array indexed by letters) vs NumPy:
    lookup by letter, arithmetic, ``select``, transposition, and reading back its printed form;
    every built-in matrix reads back from its printed form.
+7. ``other_rows`` (after another mode): the same indexing for an alignment of lists (three-letter residue
+   names, as in the tutorial) and for an alignment with a row on the reverse strand.
 """
 
 import io
@@ -485,11 +487,68 @@ def mode_matrix(p):
 RUN = {"table": mode_table, "edit": mode_edit, "map": mode_map, "reference": mode_reference, "score": mode_score, "matrix": mode_matrix}
 
 
+THREE = {"A": "ALA", "C": "CYS", "G": "GLY", "T": "THR"}
+
+
+def other_rows(p):
+    """Rows and columns of an alignment whose sequences are lists, or with a row on the reverse strand, against a plain table."""
+    kind = p.pick(["lists", "reverse strand"])
+    rows = table(p, DNA, count=p.int(2, 3), width=p.int(4, 20))
+    n, width = len(rows), len(rows[0])
+    coordinates = Alignment.parse_printed_alignment([r.encode() for r in rows])[1]
+    harness.feature("other rows", kind)
+    harness.note("rows", rows)
+    plain = [r.replace("-", "") for r in rows]
+    if kind == "lists":
+        want = [[THREE.get(c) for c in r] for r in rows]
+        sequences = [[THREE[c] for c in s] for s in plain]
+        source = repr(sequences)
+        sequences = [list(s) for s in sequences]
+    else:
+        want = list(rows)
+        back = p.int(0, n - 1)
+        coordinates[back] = len(plain[back]) - coordinates[back]
+        plain[back] = plain[back][::-1].translate(COMPLEMENT)
+        sequences, source = [Seq(s) for s in plain], f"[Seq(s) for s in {plain!r}]"
+    harness.code(f"alignment = Alignment({source}, np.array({coordinates.tolist()!r}))", imports=IMPORTS)
+    aln = Alignment(sequences, coordinates)
+
+    def pick(line, columns):
+        return "".join(line[k] for k in columns) if isinstance(line, str) else [line[k] for k in columns]
+
+    i, j = p.int(0, n - 1), p.int(0, width - 1)
+    a, b = sorted((p.int(0, width), p.int(0, width)))
+    step = p.pick([2, 3, -1])
+    chosen = sorted({p.int(0, width - 1) for _ in range(p.int(1, 4))})
+    letter = want[i][j] if want[i][j] is not None else "-"
+    for name, call, get, expected in (
+        ("row", f"alignment[{i}]", lambda: aln[i], want[i]),
+        ("one letter", f"alignment[{i}, {j}]", lambda: aln[i, j], letter),
+        ("row slice", f"alignment[{i}, {a}:{b}]", lambda: aln[i, a:b], want[i][a:b]),
+        ("row slice with a step", f"alignment[{i}, ::{step}]", lambda: aln[i, ::step], want[i][::step]),
+        ("chosen columns of a row", f"alignment[{i}, {chosen}]", lambda: aln[i, chosen], pick(want[i], chosen)),
+        ("block", f"alignment[:, {a}:{b}][{i}]", lambda: aln[:, a:b][i], want[i][a:b]),
+        ("every second column", f"alignment[:, ::2][{i}]", lambda: aln[:, ::2][i], want[i][::2]),
+    ):
+        if name in ("block", "every second column"):
+            picked = range(a, b) if name == "block" else range(0, width, 2)
+            keep = [k for k in picked if any(w[k] not in (None, "-") for w in want)]  # a column of gaps only may go away
+            if len(keep) < len(picked) or not keep:
+                continue
+        got = get()
+        if got != expected:
+            harness.code(f"part = {call}", "print(part)")
+        what = "lists" if kind == "lists" else "sequences with a reverse strand"
+        check(got == expected, f"{name.capitalize()} of an alignment of {what} is wrong", f"{kind}: {name}", expected, got)
+
+
 def test_one_input(data: bytes) -> None:
     p = harness.Params(data)
     mode = p.pick(MODES)
     harness.feature("mode", mode)
     RUN[mode](p)
+    if p.remaining() and p.int(0, 3) == 3:  # after all other draws, so that saved inputs decode as before
+        other_rows(p)
 
 
 def seeds():

@@ -153,6 +153,8 @@ back = PhyloXML.Sequence.from_seqrecord(record).to_seqrecord()
 
 
 PROOFS = {
+    # alignment_ops
+    **{name: lambda f: f"\nassert part == {f['expected']}, f\"expected {f['expected']}, got {{part!r}}\"\n" for name in ("lists: *", "reverse strand: *")},
     "words: printed words": printed_words,
     "nmr: predictNOE": predicted_noe,
     "coding: gap columns": last_call("columns"),
