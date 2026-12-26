@@ -106,6 +106,8 @@ input, or a bug that only empty, tiny or contrived input shows. These causes wer
 | One value lies exactly on a border that the drawing or the format chooses, such as a gene that ends where a line of the figure ends | Skip this value. With random genes on a genome it almost never happens. See `linked_tracks` in `projects/biopython/harnesses/fuzz_graphics.py` |
 | A bug that one check reports also changes a later result, such as the saved file | Test for the cause when the later check fails, and use the name of the first check. See `foreign_atoms` in `projects/biopython/harnesses/fuzz_structure_edit.py` |
 | A wrong value changes from call to call (memory that was never set), so the first check passes by chance and a later one fails | Give the same check name to every check that can meet this value. See `_compare_rows` in `projects/chemprop/harnesses/fuzz_cuik.py` |
+| Two readers get one file in different ways: one opens it as UTF-8, the test decodes it as Latin-1 for the other | Give both readers the same encoding and the same line ends, for example with `io.TextIOWrapper(io.BytesIO(body))` |
+| Two calls spell one result differently, and the documentation says so: Biopython writes RNA with U for a record and with T for its sequence | Compare what both spellings mean. See `as_dna` in `projects/biopython/harnesses/fuzz_seqio_files.py` |
 | A name or a type holds only marks that the format uses itself: a sequence called `*` in ClustalW, a percent sign in a GFF3 type | Skip such names |
 
 The daily review closes such issues and fixes their harness: [Reviewing new issues](issue-review.md).

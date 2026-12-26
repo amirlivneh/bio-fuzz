@@ -219,7 +219,7 @@ def use(name, rec, opt, body):
         # Biopython has two readers for this format: one keeps the file in memory, one reads it step by step.
         with harness.rejects() as r:
             mod, _ = reader("genepop")
-            whole = mod(io.StringIO(filefuzz.text(body)))
+            whole = mod(io.TextIOWrapper(io.BytesIO(body)))  # the same encoding and line ends as open(), which the other reader uses
         # The format wants a name for every individual; the readers are free to differ on a line without one.
         if r.ok and all(name.strip() for pop in whole.populations for name, _ in pop):
             harness.check([len(p) for p in whole.populations] == [len(p) for p in rec["populations"]],
