@@ -14,6 +14,9 @@ Each input draws expression data, the settings preset, and one of:
    coordinates of the right shape, the same seed gives the same result; diffusion eigenvalues
    are at most 1 and sorted; pseudotime is 0 at the root and in [0, 1] elsewhere. UMAP and graph
    layouts also start from positions that the caller gives by array, name or accessor.
+4. ``sc.pp.neighbors`` with a neighbor search object of the caller that returns the same exact
+   neighbors in the layout of scikit-learn, of RAPIDS, with the cell itself last, or with more
+   candidates for some cells: the connectivities and the distances do not depend on the layout.
 """
 
 import warnings
@@ -310,6 +313,93 @@ def start_positions(p, adata, tool, preset, seed):
                       check="umap starting positions by name and by array agree", expected="the same coordinates", got=f"max difference {np.max(np.abs(Y - other))}", why=why)
 
 
+class OwnSearch:
+    """A neighbor search of the caller, in the form of a scikit-learn transformer. It finds the exact neighbors and returns them in one of the layouts that real libraries use."""
+
+    def __init__(self, layout, n_neighbors, metric, extra):
+        self.layout, self.n_neighbors, self.metric, self.extra = layout, n_neighbors, metric, extra
+
+    def get_params(self, deep=True):
+        return {"n_neighbors": self.n_neighbors, "metric": self.metric}
+
+    def set_params(self, **kw):
+        return self
+
+    def fit_transform(self, x):
+        x = np.asarray(scgen.dense(x), dtype=np.float64)
+        with np.errstate(all="ignore"):
+            full = cdist(x, x, metric=self.metric)
+        k, indices, data, indptr = self.n_neighbors, [], [], [0]
+        for i in range(x.shape[0]):
+            others = [j for j in np.argsort(full[i], kind="stable") if j != i]
+            if self.layout == "self first":  # scikit-learn: the cell itself, then its neighbors
+                take = [i, *others[: k - 1]]
+            elif self.layout == "no self":  # RAPIDS: only the neighbors
+                take = others[: k - 1]
+            elif self.layout == "self last":
+                take = [*others[: k - 1], i]
+            else:  # an approximate search that returns more candidates for some cells
+                take = others[: k - 1 + (self.extra if i % 2 else 0)]
+            indices += take
+            data += [0.0 if j == i else float(full[i, j]) for j in take]
+            indptr.append(len(indices))
+        return sp.csr_matrix((np.asarray(data), np.asarray(indices, dtype=np.int32), np.asarray(indptr, dtype=np.int32)), shape=(x.shape[0],) * 2)
+
+
+def own_transformer(p, adata, preset):
+    """``sc.pp.neighbors`` with a neighbor search object of the caller: every layout of the same neighbors gives the same graph."""
+    n = adata.n_obs
+    k = p.int(2, max(2, min(n, 12)))
+    metric = p.pick(["euclidean", "cityblock", "chebyshev"])
+    method, knn = "umap", True  # "gauss" with a search object gives a graph that is not symmetric: the older neighbors check reports that
+    layout = p.pick(["no self", "self last", "more candidates", "self first"])
+    asked = p.pick([k, 15, 3])  # the search object decides; the argument must not matter
+    why = ("Users plug in faster neighbor searches (RAPIDS, Annoy, FAISS). Each library lays out its result differently. Clustering and embeddings must not depend on "
+           "the layout of the same neighbors.")
+    harness.note("own transformer", dict(layout=layout, n_neighbors=k, metric=metric, method=method, knn=knn, n_neighbors_argument=asked))
+    harness.code("# adata and other are two copies of the data from the start of this script",
+                 "# OwnSearch(layout, k, metric): fit_transform returns the exact k - 1 neighbors of each cell as a sparse distance matrix, in the named layout",
+                 f"sc.pp.neighbors(adata, n_neighbors={asked}, transformer=OwnSearch({layout!r}, {k}, {metric!r}), use_rep='X', method={method!r}, knn={knn})",
+                 f"sc.pp.neighbors(other, transformer=OwnSearch('self first', {k}, {metric!r}), use_rep='X', method={method!r}, knn={knn})",
+                 "print(abs(adata.obsp['connectivities'] - other.obsp['connectivities']).max())")
+    X = np.asarray(scgen.dense(adata.X), dtype=np.float64)
+    if not np.isfinite(X).all():
+        return
+    other = adata.copy()
+    with np.errstate(all="ignore"):
+        twins = int((cdist(X, X, metric=metric) == 0).sum()) > n
+    if twins and layout == "more candidates":  # Scanpy drops the zero distance between equal cells from such a result: real data has no equal cells
+        return
+    extra = p.int(1, 3)
+    with harness.rejects(strict=True) as r:
+        sc.pp.neighbors(adata, n_neighbors=asked, transformer=OwnSearch(layout, k, metric, extra), use_rep="X", method=method, knn=knn, rng=0)
+        sc.pp.neighbors(other, transformer=OwnSearch("self first", k, metric, 0), use_rep="X", method=method, knn=knn, rng=0)
+    if not r.ok:
+        return
+    params = adata.uns["neighbors"]["params"]
+    harness.check(params["n_neighbors"] == k and params["method"] == method, "The stored parameters do not name the neighbor count of the search object", check="own transformer: stored parameters",
+                  expected=dict(n_neighbors=k, method=method), got=dict(params), why=why)
+    got_c, want_c = scgen.dense(adata.obsp["connectivities"]), scgen.dense(other.obsp["connectivities"])
+    harness.check(got_c.shape == want_c.shape and close(got_c, want_c, rtol=1e-5, atol=1e-6), f"The connectivities depend on the layout of the search result ({layout} against self first)",
+                  check="own transformer: connectivities do not depend on the layout", expected="the same graph", got=f"max difference {np.abs(got_c - want_c).max() if got_c.shape == want_c.shape else got_c.shape}",
+                  why=why)
+    harness.check(np.all(np.isfinite(want_c)) and np.allclose(want_c, want_c.T, atol=1e-6) and want_c.min() >= 0 and want_c.max() <= 1 + 1e-6, "The connectivities are not symmetric, or not in [0, 1]",
+                  check="own transformer: connectivities are symmetric", expected="symmetric, in [0, 1]", got=f"range {want_c.min()} to {want_c.max()}", why=why)
+    want_d = scgen.dense(other.obsp["distances"])
+    if knn:
+        with np.errstate(all="ignore"):
+            full = cdist(X, X, metric=metric)
+        rows_ok = all(np.allclose(np.sort(want_d[i][want_d[i] > 0]), np.sort(full[i][np.arange(n) != i])[: k - 1][np.sort(full[i][np.arange(n) != i])[: k - 1] > 0], rtol=1e-6, atol=1e-9)
+                      for i in range(n))
+        harness.check(rows_ok, "The stored distances are not the k - 1 smallest distances that the search object returned", check="own transformer: distances are the nearest ones",
+                      expected="the k - 1 smallest distances of each cell", got="other distances", why=why)
+    if layout != "more candidates":
+        got_d = scgen.dense(adata.obsp["distances"])
+        harness.check(got_d.shape == want_d.shape and close(got_d, want_d, rtol=1e-6, atol=1e-9), f"The stored distances depend on the layout of the search result ({layout} against self first)",
+                      check="own transformer: distances do not depend on the layout", expected="the same distances", got=f"max difference {np.abs(got_d - want_d).max() if got_d.shape == want_d.shape else got_d.shape}",
+                      why=why)
+
+
 def test_one_input(data: bytes) -> None:
     p = harness.Params(data)
     preset = harness.setting("preset", p.pick(["scanpy-v1", "scanpy-v2-preview"]), "scanpy-v1")
@@ -320,10 +410,12 @@ def test_one_input(data: bytes) -> None:
     harness.code(*lines, "adata.X = adata.X.log1p() if sp.issparse(adata.X) else np.log1p(adata.X)", f"sc.settings.preset = {preset!r}",
                  imports=scgen.IMPORTS)
     harness.note("data", f"{adata.n_obs} cells x {adata.n_vars} genes, {type(adata.X).__name__}")
-    old = scgen.preset()
+    old, start = scgen.preset(), adata.copy()
     scgen.use_preset(preset)
     try:
         fn(p, adata) if fn is pca else fn(p, adata, preset)
+        if p.remaining() and p.int(0, 3) == 3:  # after all other draws, so that saved inputs decode as before
+            own_transformer(p, start, preset)
     finally:
         scgen.use_preset(old)
 
