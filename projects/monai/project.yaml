@@ -43,6 +43,7 @@ targets:
   federated: {timeout: 60}
   parts: {timeout: 60}
   toolbox: {timeout: 60}  # the first picture loads Matplotlib fonts
+  options: {timeout: 60}
 # Bugs that were known when their test was written: the issue says so (docs/adding-a-project.md).
 known_when_written:
   - {match: "^wrong result: (SurfaceDistanceMetric|SurfaceDiceMetric): ignored class is not averaged$", how: local run, targets: [ignore_index]}
@@ -50,4 +51,13 @@ known_when_written:
   - {match: "^wrong result: arguments: SliceInferer$", how: read, targets: [inferers]}
   - {match: "^wrong result: recon: coil maps normalised$", how: local run, targets: [net_utils]}
   - {match: '^TypeError in .*: JSONEncoder.__init__\(\) got an unexpected keyword argument ''default_flow_style''$', how: local run, targets: [auto3dseg]}
+  - {match: "^wrong result: flash attention in evaluation$", how: read, targets: [options]}
+  - {match: "^wrong result: flash attention mask$", how: read, targets: [options]}
+  - {match: "^wrong result: attention_dtype$", how: read, targets: [options]}
+  - {match: "^wrong result: erode and dilate per channel$", how: read, targets: [options]}
+  - {match: "^wrong result: components per mask$", how: read, targets: [options]}
+  - {match: "^wrong result: checkpoint with strict_shape$", how: read, targets: [options]}
+  - {match: "^wrong result: several slides by resolution$", how: read, targets: [options]}
+  - {match: "^wrong result: timestep transform$", how: read, targets: [options]}
+  - {match: "^wrong result: deformation of size zero$", how: read, targets: [options]}
 known_issues: []

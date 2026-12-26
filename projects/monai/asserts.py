@@ -92,6 +92,15 @@ assert error < 2e-3, f"expected the image, with an error below 0.002, got an err
 accepted = FastMRIReader().verify_suffix("file1000001.h5")
 assert accepted, f"expected True, got {accepted}"
 """},
+    # options
+    "flash attention in evaluation": '\nassert change < 1e-4, f"expected the same output in evaluation mode, got values that differ by up to {change}"\n',
+    "flash attention mask": lambda f: (
+        {"fails": "RuntimeError"} if "RuntimeError" in f["got"] else '\nassert change < 1e-4, f"expected the output of the ordinary attention, got values that differ by up to {change}"\n'
+    ),
+    "attention_dtype": {"fails": "RuntimeError"},
+    "several slides by resolution": {"fails": "ValueError"},
+    "timestep transform": '\nassert error < 1, f"expected the timesteps of the formula, got an error of {error}"\n',
+    "deformation of size zero": '\nassert change < 0.01, f"expected the same image, got a change of up to {change}"\n',
     "arguments: *": """
 assert difference < 1e-3, f"expected the output of the network with these arguments, got values that differ by up to {difference}"
 """,
