@@ -42,3 +42,4 @@ known_when_written:
   - {match: "^AssertionError in .*_correspondence_analysis.py:ca", how: local run, targets: [ordination, table_formats]}
   - {match: "Requested eigenvalue indices are not valid", how: reported, targets: [ordination]}
   - {match: "'>' not supported between instances of 'tuple' and 'int'", how: reported, targets: [seq_distance]}
+  - {match: "^wrong result: matrix equality: diagonal$", how: local run, targets: [measures]}

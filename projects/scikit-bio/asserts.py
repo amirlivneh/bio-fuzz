@@ -30,4 +30,6 @@ assert first == second, f"expected the same estimate twice, got {first} and {sec
     [f.metadata["gene"], sorted([a, b, bool(x), bool(y)] for (a, b), (x, y) in zip(f.bounds, f.fuzzy))]
     for f in back.interval_metadata.query()
 )"""),
+    # measures
+    "matrix equality: diagonal": '\nassert not found, "expected unequal matrices, because their diagonals differ"\n',
 }

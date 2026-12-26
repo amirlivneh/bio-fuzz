@@ -220,6 +220,7 @@ Every Scanpy target fuzzes the settings preset too (`scanpy-v1` and `scanpy-v2-p
 | `interfaces` | MolViewSpec views validated with the `molviewspec` package and the Mol* schema; OpenMM topologies and systems read with OpenMM; PyMOL objects, selections and commands read with PyMOL: each holds the atoms, bonds, boxes and selections of the Biotite structure |
 | `options` | the options that other targets leave alone: hydrogen bonds between two selections, lDDT with masks and filters, moves from vector to vector, introns in CIGAR strings, background frequencies, values for missing CIF cells, gap letters, surfaces of chosen atoms |
 | `conversions` | the options that name what to convert: models of a stack as RDKit conformers and back by number, extra annotations as atom properties, residue and chain starts with extra categories, records of an SD file, other gap letters in FASTA, the three limits of `find_stacking_interactions` for two rings |
+| `matrices` | helpers that no other target calls: transposed and positional substitution matrices (same scores, same best alignment), `dict_from_str`, `is_symmetric`, `select_from_kmers` of the four selectors vs `select`, splitting and fusing k-mers |
 
 **scikit-bio**:
 
@@ -240,6 +241,7 @@ Every Scanpy target fuzzes the settings preset too (`scanpy-v1` and `scanpy-v2-p
 | `helpers` | alignment shortcuts vs the general functions; `find_with_regex` vs Python's `re`; compressed files, paths and lists of lines as sources; the draws and the result of power analysis; node counts and indexes of trees |
 | `table_formats` | the same counts as pandas, polars, NumPy, BIOM and AnnData tables give the same diversity, ordination, tests and synthetic samples; the `table_output` option changes no numbers |
 | `options` | options that no other target sets: translation in every reading frame and genetic code, `to_definites`, wildcards and codes of `to_indices`, compact symmetric matrices with a diagonal, weighted `mean_and_std` and `scale`, the orders of `traverse`, `vlr(robust=True)`, clipped embeddings, metadata column types and missing-value terms |
+| `measures` | public functions that no other target calls: `subset`, `bipart`, `compare_subsets` and `compare_biparts` vs sets built from the tips, `osd`, `rclr_inv`, compact and full copies of a distance matrix, equality of compact matrices, `randdm`, questions about the letters of a sequence, `michaelis_menten_fit` |
 | `tree_build` | NJ and BioNJ vs plain implementations, UPGMA vs SciPy; GME, BME, NNI and SPR vs least squares or balanced branch lengths, and no better swap is left |
 | `compact_tree` | `BPTree` navigation, batches with both engines, shearing and conversion vs a plain tree; Newick names in quotes; jplace edge numbers |
 | `diversity` | 27 alpha metrics and 16 distances vs their formulas; Faith's PD, `phydiv` and UniFrac vs sums over the branches, with both engines and in blocks |
