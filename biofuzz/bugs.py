@@ -31,7 +31,8 @@ _FRAME = re.compile(r'^\s*File "([^"]+)", line \d+, in (\S+)\n(?!\s*File ")[ \t]
 _ANY_FRAME = re.compile(r'^\s*File "([^"]+)", line \d+, in (\S+)$', re.MULTILINE)
 _CHAINED = re.compile(r"\n(?:The above exception was the direct cause|During handling of the above exception)[^\n]*\n")
 _HINT = re.compile(r"[.;]? Did you (?:mean|forget)\b.*$")  # Python adds it only when it prints the traceback
-_ASSIGNED = re.compile(r"[\w.]+(?:\[[^\]=]*\])?\s*=\s*(?!=)(?=\S)")
+_NAME = r"[\w.]+(?:\[[^\]=]*\])?"
+_ASSIGNED = re.compile(rf"{_NAME}(?:\s*,\s*{_NAME})*\s*=\s*(?!=)(?=\S)")
 _NO_STATE = re.compile(r": ('[\w.]+' object has no attribute '_\w+')")
 FRAME_KINDS = ("hang in ", "native crash in ", "out of memory in ")
 

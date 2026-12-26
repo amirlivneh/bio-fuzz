@@ -146,6 +146,12 @@ def test_hang_signature_uses_the_frames_all_samples_share(monkeypatch):
     assert harness.classify(e)[1] == "hang in Bio/pairwise2.py:_recover_alignments"
 
 
+def test_hang_signature_names_the_loop_and_not_the_line_reader_it_calls():
+    parser = [("/s/Bio/SearchIO/hmmer3_text.py", "_parse_hit")]
+    sample = parser + [("/s/Bio/SearchIO/_utils.py", "read_forward")]
+    assert harness.stable_frames([sample, sample]) == parser
+
+
 def test_replay_stops_at_the_memory_limit(tmp_path):
     import os
     import subprocess

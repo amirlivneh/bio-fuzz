@@ -196,6 +196,8 @@ def test_functions_of_a_file_that_fail_alike_are_one_bug():
     assert _keys(("AssertionError", "_start_a", empty, ""), ("AssertionError", "_end_b", empty, "")) == 1
     number = "invalid literal for int() with base 10: "
     assert _keys(("ValueError", "a", "self._hsp.gaps = int(self._text)", number + "'x'"), ("ValueError", "b", "self._stat[\"n\"] = int(self._text)", number + "''")) == 1
+    many = "too many values to unpack (expected 2)"
+    assert _keys(("ValueError", "a", 'hit, place = text.split(":")', many), ("ValueError", "a", 'query, start = text.split(":")', many)) == 1
     gone = "'Handler' object has no attribute '{}'"
     assert _keys(("AttributeError", "a", "self._hsp.gaps = 1", gone.format("_hsp")), ("AttributeError", "b", "x = self._hsp", gone.format("_hsp"))) == 1
     assert _keys(("AttributeError", "a", "self._hsp.gaps = 1", gone.format("_hsp")), ("AttributeError", "a", "self._stat.n = 1", gone.format("_stat"))) == 2

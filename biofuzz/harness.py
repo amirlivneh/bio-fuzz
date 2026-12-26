@@ -115,6 +115,11 @@ HANG_SAMPLES = 10  # stack samples taken of a hang ...
 HANG_SAMPLE_SECONDS = 0.1  # ... this far apart
 
 
+# Functions that read the next line and return at once. A reader that waits for a line that never comes calls one
+# of them all the time, so every sample can land in it, but the endless loop is in the caller.
+LINE_READERS = {"read_forward"}  # Biopython's SearchIO
+
+
 def stable_frames(samples: Sequence[Sequence[tuple[str, str]]]) -> list[tuple[str, str]]:
     """The (filename, function) frames, outermost first, that every stack sample shares.
 
@@ -131,6 +136,8 @@ def stable_frames(samples: Sequence[Sequence[tuple[str, str]]]) -> list[tuple[st
         while n < min(len(common), len(s)) and tuple(common[n]) == tuple(s[n]):
             n += 1
         common = common[:n]
+    while len(common) > 1 and common[-1][1] in LINE_READERS:
+        common.pop()
     return common
 
 
