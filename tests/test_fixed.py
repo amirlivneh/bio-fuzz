@@ -188,3 +188,14 @@ def test_a_stopped_input_is_searched_from_the_first_failure():
     assert fixed.failed_at(issue) == "b" * 40
     issue["labels"] = [{"name": issues.STALE_LABEL}]
     assert fixed.failed_at(issue) == "a" * 40
+
+
+def test_a_duplicate_that_a_person_completed_gets_its_fix_named(make, tmp_path, monkeypatch):
+    history, ids, _ = make("bug", "fine")
+    _add_target(history.project)
+    monkeypatch.setattr(fixed, "History", lambda *a, **kw: history)
+    issue = {**_closed(2, ids[0], marker="biofuzz-duplicate-of: #1 demo|t|x"), "state_reason": "completed"}
+    api = lambda method, path, body=None: [issue] if path.startswith("issues?") else issue.update(body or {})
+    for searched in ([2], []):
+        assert sorted(fixed.run(history.project, api, ids[-1], tmp_path, Path("python"), log=lambda *_: None)) == searched
+    assert "### Fixed by" in issue["body"]

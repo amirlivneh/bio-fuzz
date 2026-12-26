@@ -243,7 +243,7 @@ def _signature(issue: dict) -> str:
 
 
 def not_planned_issues(api, project: Project, history: History, dev: str, only: list[int] | None) -> list[tuple[dict, bytes]]:
-    """Issues closed as not planned that a later upstream commit may have fixed.
+    """Issues closed as not planned, or as completed by a person, that a later upstream commit may have fixed.
 
     That is: upstream changed a file that the issue names, or the issue is a duplicate of one that is fixed. A wrong
     result without a traceback names no file, so it is searched only by hand (``only``)."""
@@ -254,7 +254,9 @@ def not_planned_issues(api, project: Project, history: History, dev: str, only: 
     for issue in listed:
         text = issue.get("body") or ""
         parts, saved = _signature(issue).split("|", 2), issues._INPUT_RE.search(text)
-        if (issue.get("state_reason") not in ("not_planned", "duplicate") or only and issue["number"] not in only or not saved
+        if issue.get("state_reason") == "completed" and (issues._FIXED_RE.search(text) or issues.FIND_FIX in text):
+            continue
+        if (only and issue["number"] not in only or not saved
                 or len(parts) < 3 or parts[0] != project.name or parts[2].startswith(issues.BEHAVIOR_CHANGE)
                 or issues.HARNESS_FIXED_LABEL in issues._label_names(issue)):  # the check was wrong, not the project
             continue
@@ -286,7 +288,8 @@ def run(project: Project, api, dev: str, root: Path, python: Path, seconds: floa
     deadline, done = time.time() + seconds, {}
     history = History(project, root / project.name, python, log=log)
     todo = closed_issues(api, project, only)
-    rest = not_planned_issues(api, project, history, dev, only)
+    waiting = {i["number"] for i, _ in todo}
+    rest = [x for x in not_planned_issues(api, project, history, dev, only) if x[0]["number"] not in waiting]
     not_planned = {i["number"] for i, _ in rest}
     todo += rest
     if shard:
@@ -330,7 +333,7 @@ def run(project: Project, api, dev: str, root: Path, python: Path, seconds: floa
             continue
         done[number] = fix
         if rejected and (fix.cause != "commit" or fix.result.status in ("unstable", "oldest")):
-            log(f"#{number}: closed as not planned, and no commit up to {dev[:10]} fixed it")
+            log(f"#{number}: not closed by the check for fixed issues, and no commit up to {dev[:10]} fixed it")
             issues.mark_not_fixed(api, issue, dev, dry_run=dry_run)
             continue
         if fix.cause == "none":  # fuzzing reopens the issue if it finds the bug again
