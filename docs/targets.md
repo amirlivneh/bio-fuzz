@@ -13,6 +13,7 @@
 | `model` | same prediction after renumbering atoms, rewriting the SMILES, batching, and save/load; matches an independent NumPy implementation of the MPNN equations (differential) |
 | `train_config` | `chemprop train` + `chemprop predict` over random but valid flag combinations |
 | `uncertainty` | conformal calibrators reach their promised coverage and use the documented score rank; NLL evaluators vs their formulas; z-scaling |
+| `options` | options that no other target sets: `ExpectedNormalizedErrorEvaluator` and `CalibrationAreaEvaluator` with chosen bins and missing targets vs their formulas; a model that scales extra descriptors itself vs scaled descriptors, also after saving; `MultiHotAtomFeaturizer.v1` with another largest atomic number |
 | `mol_atom_bond` | `MolAtomBondMPNN` (molecule, atom and bond predictions from one network) over message passing, predictor kinds, constrainers and extra descriptors: one row per atom and bond, batching does not matter, constrained predictions sum to the constraint, save and reload, finite training loss |
 | `mab_cli` | `chemprop train` + `chemprop predict` for mol-atom-bond models over datasets, task types, target groups, constraints, extras and uncertainty methods, and prediction with chemprop's shipped example models: one row per molecule, one value per atom and bond, same file twice |
 | `convert` | `chemprop convert`: a chemprop 1 checkpoint with fuzzed settings (bond or atom messages, depth, aggregation, layers, tasks, two molecules, reaction with solvent) predicts after conversion what its old weights give in an independent NumPy implementation; chemprop's example chemprop 1 model vs its stored predictions; a 2.0 model file converted to 2.1 predicts the same values; graphs rebuilt through the export tree helpers |
@@ -216,6 +217,7 @@ Every Scanpy target fuzzes the settings preset too (`scanpy-v1` and `scanpy-v2-p
 | `plots` | alignment plots, sequence logos, dendrograms, feature maps, plasmid maps and atom plots: the texts, boxes and lines read back from the Matplotlib figure are the given data at the right positions and colors |
 | `interfaces` | MolViewSpec views validated with the `molviewspec` package and the Mol* schema; OpenMM topologies and systems read with OpenMM; PyMOL objects, selections and commands read with PyMOL: each holds the atoms, bonds, boxes and selections of the Biotite structure |
 | `options` | the options that other targets leave alone: hydrogen bonds between two selections, lDDT with masks and filters, moves from vector to vector, introns in CIGAR strings, background frequencies, values for missing CIF cells, gap letters, surfaces of chosen atoms |
+| `conversions` | the options that name what to convert: models of a stack as RDKit conformers and back by number, extra annotations as atom properties, residue and chain starts with extra categories, records of an SD file, other gap letters in FASTA, the three limits of `find_stacking_interactions` for two rings |
 
 **scikit-bio**:
 

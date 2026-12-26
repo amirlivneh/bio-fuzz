@@ -69,3 +69,6 @@ known_issues:
   - match: "^hang in chemprop/utils/utils.py:make_mol$"
     reason: RDKit's SMILES sanitization runs for minutes on some long garbage strings (an RDKit issue, not chemprop's).
     link: https://github.com/rdkit/rdkit/issues
+# Seen while the checks were written (see docs/adding-a-project.md).
+known_when_written:
+  - {match: "^wrong result: ence: missing targets$", how: local run, targets: [options]}

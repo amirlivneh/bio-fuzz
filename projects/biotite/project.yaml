@@ -29,3 +29,6 @@ targets:
   seq_files: {max_len: 16384}
   struct_files: {max_len: 16384, timeout: 60}
 known_issues: []
+# Seen while the checks were written (see docs/adding-a-project.md).
+known_when_written:
+  - {match: "^wrong result: conformer numbers$", how: local run, targets: [conversions]}
