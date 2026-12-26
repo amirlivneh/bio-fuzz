@@ -49,6 +49,12 @@ assert wrapped == norms, f"expected a cast around each of the {norms} norm layer
 opened, closed = (sum(event[0] == kind for event in events) for kind in ("push", "pop"))
 assert opened == closed, f"expected {opened} closed ranges, got {closed}"
 """,
+    **{f"{name}: ignored class is not averaged": """
+assert ignored.isnan().all(), f"expected no score for the ignored class, got {ignored.tolist()}, and {float(value)} as the average"
+""" for name in ("SurfaceDistanceMetric", "SurfaceDiceMetric")},
+    "AsymmetricUnifiedFocalLoss: loss of the other voxels": """
+assert abs(float(value) - float(expected)) < 1e-4, f"expected {float(expected)}, got {float(value)}"
+""",
     "* vs SimpleITK*": vs_simpleitk,
     # bundle
     "dots: nested write through a reference": {"fails": "KeyError"},

@@ -43,4 +43,8 @@ targets:
   federated: {timeout: 60}
   parts: {timeout: 60}
   toolbox: {timeout: 60}  # the first picture loads Matplotlib fonts
+# Bugs that were known when their test was written: the issue says so (docs/adding-a-project.md).
+known_when_written:
+  - {match: "^wrong result: (SurfaceDistanceMetric|SurfaceDiceMetric): ignored class is not averaged$", how: local run, targets: [ignore_index]}
+  - {match: "^wrong result: AsymmetricUnifiedFocalLoss: loss of the other voxels$", how: local run, targets: [ignore_index]}
 known_issues: []
