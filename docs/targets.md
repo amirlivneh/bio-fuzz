@@ -222,6 +222,7 @@ Every Scanpy target fuzzes the settings preset too (`scanpy-v1` and `scanpy-v2-p
 | `align_path` | `AlignPath` and `PairAlignPath`: CIGAR, bits, indices and coordinates vs the alignment they came from |
 | `msa` | `TabularMSA` columns, consensus, conservation, gap counts, selection and joins; sum-of-pairs score |
 | `tree` | `TreeNode` distances, rooting (node, branch, outgroup, midpoint), pruning, Robinson-Foulds and path distances, majority rule vs a plain tree and its splits |
+| `tree_edit` | Chains of `TreeNode` edits vs the same edits on a plain tree, with `find`, `lca` and `path` after each one; copies; values of nodes and branches when the root moves; name lookups in every round of `shuffle`; walks; taxonomies, NCBI tables, linkage matrices and arrays |
 | `tree_build` | NJ and BioNJ vs plain implementations, UPGMA vs SciPy; GME, BME, NNI and SPR vs least squares or balanced branch lengths, and no better swap is left |
 | `compact_tree` | `BPTree` navigation, batches with both engines, shearing and conversion vs a plain tree; Newick names in quotes; jplace edge numbers |
 | `diversity` | 27 alpha metrics and 16 distances vs their formulas; Faith's PD, `phydiv` and UniFrac vs sums over the branches, with both engines and in blocks |

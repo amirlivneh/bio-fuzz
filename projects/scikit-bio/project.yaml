@@ -13,6 +13,9 @@ build_native: python -m pip install --quiet setuptools cython numpy && python se
 known_issues: []
 # Seen while the checks were written (see docs/adding-a-project.md).
 known_when_written:
+  - {match: "^wrong result: shuffle: find$", how: read, targets: [tree_edit]}
+  - {match: "^wrong result: find_all: called again$", how: read, targets: [tree_edit]}
+  - {match: "^wrong result: unrooted_copy: values of the branches$", how: read, targets: [tree_edit]}
   - {match: "^wrong result: pair_align: max_paths$", how: local run, targets: [pair_align]}
   - {match: "^wrong result: reverse complement: intervals$", how: local run, targets: [seq]}
   - {match: "^wrong result: samples file: file stays open$", how: local run, targets: [annotations]}
