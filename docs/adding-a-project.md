@@ -91,6 +91,7 @@ input, or a bug that only empty, tiny or contrived input shows. These causes wer
 | Two runs with one seed differ, because the algorithm is not reproducible for equal rows | Repeat the call, and compare only when the repeat agrees |
 | One bug fails on several lines, or with another error for each input | Report it under one check name, or let the input reach one of the lines |
 | Two functions that a test checks separately share the line with the bug: a reversed slice of a `sparse_dataset` and of a backed object | Give both the same check name for the inputs that reach this line. See `backwards` in `projects/anndata/harnesses/fuzz_backed.py` |
+| A new check in one target meets a bug that a check of another target already reports | Search the open issues of the function first, and skip that case in the new check. See `back` in `other_rows` of `projects/biopython/harnesses/fuzz_alignment_ops.py` |
 | One line reads whole and decimal numbers, so the same bad text gives two messages (`invalid literal for int()`, `could not convert string to float`) | Nothing to do: the bug key treats both messages as one (`_NOT_A_NUMBER` in `biofuzz/bugs.py`) |
 | The result is of another type than the test expects, such as a list instead of text | Check the type before the comparison |
 | Two rows, atoms or images are equal, or a row is empty: a kernel width is 0, or a cosine or correlation distance is undefined | Check the property only when all rows differ. See `ordinary_cells` in `projects/scanpy/harnesses/fuzz_neighbors.py` |

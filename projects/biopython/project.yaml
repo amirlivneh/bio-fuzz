@@ -67,7 +67,7 @@ known_when_written:
   - {match: "^RuntimeError in .*TwoBitIO.py:__getitem__", how: local run, targets: [fields]}
   - {match: "^ValueError in .*Align/sam.py:(_read_next_alignment|<genexpr>)", how: read, targets: [fields]}
   - {match: "^AttributeError in .*Align/stockholm.py:format_alignment: .* 'column_annotations'$", how: local run, targets: [align_write]}
-  - {match: "^wrong result: (lists: every second column|reverse strand: block)$", how: local run, targets: [alignment_ops]}
+  - {match: "^wrong result: lists: every second column$", how: local run, targets: [alignment_ops]}
   - {match: "^wrong result: other ids after (del|a copy)$", how: read, targets: [search_results]}
   - {match: "^wrong result: vectors: (m2rotaxis of a half turn|rotmat is a rotation \\(opposite vectors\\))$", how: read, targets: [internal_coords]}
   - {match: "^wrong result: mapall: lifted rows \\(reverse strand\\)$", how: read, targets: [alignment_ops]}

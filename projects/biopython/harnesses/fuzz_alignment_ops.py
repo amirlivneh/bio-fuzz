@@ -502,6 +502,7 @@ def other_rows(p):
     harness.feature("other rows", kind)
     harness.note("rows", rows)
     plain = [r.replace("-", "") for r in rows]
+    back = None
     if kind == "lists":
         want = [[THREE.get(c) for c in r] for r in rows]
         sequences = [[THREE[c] for c in s] for s in plain]
@@ -539,6 +540,10 @@ def other_rows(p):
             picked = range(a, b) if name == "block" else range(0, width, 2)
             keep = [k for k in picked if any(w[k] not in (None, "-") for w in want)]  # a column of gaps only may go away
             if len(keep) < len(picked) or not keep:
+                continue
+            # A block that holds a reverse row next to gaps only comes back empty. The align_files target reports this bug for any alignment.
+            if name == "block" and back is not None and any(want[back][k] != "-" for k in picked) and not any(
+                    want[back][k] != "-" and any(want[m][k] != "-" for m in range(n) if m != back) for k in picked):
                 continue
         got = get()
         if got != expected:
