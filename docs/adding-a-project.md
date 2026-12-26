@@ -53,6 +53,10 @@
    PROOFS = {"f matches reference": ("value", "mylib.f(x)[0]")}
    ```
 
+   Give `harness.code` every step as code, also the odd value that causes the failure. A step in a comment
+   (`# a nested list stored in uns`) gives a script that passes while the bug exists. After such a correction, start
+   the `refresh-scripts` workflow with the issue numbers. It then also renews the scripts of crashes and hangs.
+
    For bugs that need several calls on one object or file, write a `stateful.Machine` instead of
    `test_one_input`. The start of [`biofuzz/stateful.py`](../biofuzz/stateful.py) has an example and the rules.
 

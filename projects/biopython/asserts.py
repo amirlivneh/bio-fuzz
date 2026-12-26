@@ -121,7 +121,46 @@ assert {f["expected"]} in report.getvalue(), f"expected the enzyme {f["expected"
 """}
 
 
+def printed_words(f):
+    line, row = (0, 0) if "first line" in f["summary"] else (2, 1)
+    return f"""
+words = [word for word in str(alignments[0]).splitlines()[{line}].split() if set(word) != {{"-"}}]
+end = alignments[0].coordinates[{row}][-1]
+aligned = list(alignments[0].sequences[{row}][end - len(words):end])
+assert words == aligned, f"expected the words {{aligned}}, which end the aligned part, got {{words}}"
+"""
+
+
+def predicted_noe(f):
+    line = printed(f)[0]
+    fields, shift = ast.literal_eval(f["expected"])
+    return f"""
+fields = {line}.split()
+shift = float(fields.pop(peaks.datalabels.split().index("15N2.P") + 1))
+assert fields == {fields} and abs(shift - {shift}) < 1e-6, f"expected {fields} and a mean shift of {shift}, got {{fields}} and {{shift}}"
+"""
+
+
+def phyloxml_names(f):
+    want = ast.literal_eval(f["expected"])
+    return {"script": f"""from Bio.Phylo import PhyloXML
+from Bio.Seq import Seq
+from Bio.SeqRecord import SeqRecord
+
+record = SeqRecord(Seq("ACGT"), id={want[0]!r}, name={want[1]!r})
+back = PhyloXML.Sequence.from_seqrecord(record).to_seqrecord()
+""", "then": ("names", "[back.id, back.name]")}
+
+
 PROOFS = {
+    "words: printed words": printed_words,
+    "nmr: predictNOE": predicted_noe,
+    "coding: gap columns": last_call("columns"),
+    "text: search": lambda f: ("found", f"[list(hit) for hit in {printed(f)[0]}]"),
+    "column slice equals row slices": ("rows", "[str(part[i]) for i in range(len(part))]"),
+    "no ids kept after reading Mauve": lambda f: ("ids", printed(f)[0], f"back = {printed(f, -2)[0]}"),  # this read leaves the ids
+    "overhang length from the cuts": ("length", "e.ovhg"),
+    "phyloxml: seqrecord names": phyloxml_names,
     **{f"symmetry copy: {name} moves the atoms back": '\nassert distance < 1, f"expected atoms that land on the chain, got a distance of {distance:.2f} Angstrom at a reported RMSD of {sup.get_rms():.3f}"\n'
        for name in ("QCPSuperimposer", "SVDSuperimposer")},
     "kcluster error is set": '\nassert error < 1e300, f"expected the sum of the distances to the centers, got {error}"\n',

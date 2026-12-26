@@ -144,7 +144,8 @@ def mode_genome(p):
             links.append(CrossLink(a, b, colors.Color(1, 0, 0, 0.3), colors.black, flip))
         else:
             links.append(CrossLink((ta, 5, 40), (tb, 30, 90), colors.lightblue, None, flip))
-        lines.append("# plus one cross-link between the first feature of two tracks" if how == "features" else
+        first = "next(f for s in diagram.tracks[{}].get_sets() if hasattr(s, 'get_features') for f in s.get_features())"
+        lines.append(f"diagram.cross_track_links = [CrossLink({first.format(tracks[0])}, {first.format(tracks[1])}, colors.Color(1, 0, 0, 0.3), colors.black, {flip})]" if how == "features" else
                      "diagram.cross_track_links = [CrossLink((diagram.get_tracks()[0], 5, 40), (diagram.get_tracks()[-1], 30, 90), colors.lightblue)]")
         diagram.cross_track_links = links
     fmt = p.pick(["linear", "circular"])

@@ -39,6 +39,16 @@ def input_unchanged(f):
 
 
 PROOFS = {
+    "casts: every norm layer wrapped": """
+norms = sum(isinstance(m, (nn.modules.batchnorm._BatchNorm, nn.modules.instancenorm._InstanceNorm)) for m in net.modules())
+wrapped = sum(isinstance(m, CastToFloat) for m in net.modules())
+assert wrapped == norms, f"expected a cast around each of the {norms} norm layers, got {wrapped}"
+""",
+    "casts: cast_all keeps other values": '\nassert out[1] is not None, "expected the second value of the tuple, got None"\n',
+    "ranges: a failing call closes its range": """
+opened, closed = (sum(event[0] == kind for event in events) for kind in ("push", "pop"))
+assert opened == closed, f"expected {opened} closed ranges, got {closed}"
+""",
     "* vs SimpleITK*": vs_simpleitk,
     # bundle
     "dots: nested write through a reference": {"fails": "KeyError"},

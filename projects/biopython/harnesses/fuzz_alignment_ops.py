@@ -368,6 +368,7 @@ def mode_score(p):
             with harness.rejects(strict=True) as r, warnings.catch_warnings(record=True) as warned:
                 warnings.simplefilter("always")
                 fogsaa.mode = "fogsaa"
+                harness.code("aligner.mode = 'fogsaa'", f"print(aligner.score({s1!r}, {s2!r}))")
                 other = fogsaa.score(s1, s2)
             # FOGSAA warns when the scores are outside the range in which it is exact.
             if r.ok and not warned and not use_matrix:
@@ -463,6 +464,7 @@ def mode_matrix(p):
         a.format("%.1f" if dims == 1 else ""), str(a), repr(a)
     keys = list(alphabet) if dims == 1 else [(x, y) for x in alphabet for y in alphabet]
     flat = dict(zip(keys, data.ravel().tolist()))
+    harness.code("print(pickle.loads(pickle.dumps(matrix)), matrix.transpose(), matrix.copy())", imports=["import pickle"])
     with harness.rejects(strict=True) as r:
         listed, pickled, flipped, copied = dict(a.items()), pickle.loads(pickle.dumps(a)), a.transpose(), a.copy()
     if r.ok:
@@ -471,6 +473,7 @@ def mode_matrix(p):
               data.tolist(), np.array(pickled).tolist())
         check(np.array_equal(np.array(flipped), data.T) and np.array_equal(np.array(copied), data) and copied.alphabet == alphabet,
               "transpose() or copy() of a letter-indexed array gives other values", "matrix: transpose and copy", data.T.tolist(), np.array(flipped).tolist())
+    harness.code(f"matrix.update({{{keys[0]!r}: 1.5}})")
     with harness.rejects(strict=True) as r:
         a.update({keys[0]: 1.5})
     if r.ok:

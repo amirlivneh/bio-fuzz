@@ -235,13 +235,16 @@ def cmd_verify_issues(a) -> int:
 
 
 def cmd_refresh_scripts(a) -> int:
-    """Give the scripts of open wrong-result issues an assert, from a new replay of the saved input."""
+    """Give the scripts of open wrong-result issues an assert, from a new replay of the saved input.
+
+    The issues named with ``--issue`` can also be crashes and hangs: they get the harness's current script when it shows the failure.
+    """
     project = load_project(a.project)
     api = _api(a)
     counts: dict[str, int] = {}
     for issue, data in sorted(issues.open_issue_inputs(api, project.name), key=lambda x: x[0]["number"]):
         target, sig = issues.issue_signature(issue).split("|", 2)[1:]
-        if target not in project.targets or not sig.startswith("wrong result") or a.issue and issue["number"] not in a.issue:
+        if target not in project.targets or (issue["number"] not in a.issue if a.issue else not sig.startswith("wrong result")):
             continue
         for _ in range(8 if a.issue else 1):  # a bug can show in some runs only
             _, finding = _replay_alone(project, target, data)
@@ -250,7 +253,7 @@ def cmd_refresh_scripts(a) -> int:
         if not finding or finding.get("signature") != sig:
             state = "left alone: its input gives another result now"
         else:
-            what = campaign.add_assert(project, finding)
+            what = (campaign.add_assert if sig.startswith("wrong result") else campaign.check_script)(project, finding)
             state = f"{issues.update_script(api, issue, finding, dry_run=a.dry_run)} ({what})"
         print(f"#{issue['number']} {issue['title']}: {state}", flush=True)
         counts[state.split(" (")[0]] = counts.get(state.split(" (")[0], 0) + 1

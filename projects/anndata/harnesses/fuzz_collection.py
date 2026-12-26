@@ -173,7 +173,7 @@ def _rows(x):
     return np.asarray(adgen._dense(x), dtype=np.float64)
 
 
-def check_view(view, want, opos, vpos, what, kw, scale=1.0, strict=True):
+def check_view(view, want, opos, vpos, what, kw, scale=1.0, strict=True, var="view"):
     """A subset holds the rows ``opos`` and columns ``vpos`` of the stacked data."""
     diffs = []
     names = [want["obs_names"][i] for i in opos]
@@ -206,6 +206,7 @@ def check_view(view, want, opos, vpos, what, kw, scale=1.0, strict=True):
     if view.obsm is not None:
         for key in view.obsm.keys():
             if key in want["obsm"]:
+                harness.code(f"print({var}.obsm[{key!r}])")
                 with harness.rejects(strict=True):
                     got = view.obsm[key]
                     same(got.to_numpy() if isinstance(got, pd.DataFrame) else got, want["obsm"][key][opos], f"obsm[{key!r}]")
@@ -338,7 +339,7 @@ def test_one_input(data: bytes) -> None:
                 view2 = view[o2, v2]
             if r.ok:
                 again = strict or not (len(o2pos) > 1 and np.any(np.diff(opos[o2pos]) < 0))
-                check_view(view2, want, opos[o2pos], vpos[v2pos], "a subset of a subset", kw, scale, again)
+                check_view(view2, want, opos[o2pos], vpos[v2pos], "a subset of a subset", kw, scale, again, "view2")
         elif action == "to_adata" and len(opos) and strict_here:
             if p.bool():
                 harness.code("full = dc.to_adata()")

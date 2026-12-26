@@ -727,18 +727,23 @@ def mode_system(p, seed, work):
         norms = {"batch": [nn.BatchNorm1d, nn.BatchNorm2d, nn.BatchNorm3d][dims - 1], "instance": [nn.InstanceNorm1d, nn.InstanceNorm2d, nn.InstanceNorm3d][dims - 1]}
         picks = [p.pick(["batch", "instance", "group", "none"]) for _ in range(p.int(1, 3))]
         torch.manual_seed(p.int(0, 999))
-        layers = []
+        layers, sources = [], []
         for i, name in enumerate(picks):
             layers.append(conv(1 if i == 0 else 2, 2, 1))
+            sources.append(f"nn.Conv{dims}d({1 if i == 0 else 2}, 2, 1)")
             if name in norms:
                 layers.append(norms[name](2, affine=True))
+                sources.append(f"nn.{norms[name].__name__}(2, affine=True)")
             elif name == "group":
                 layers.append(nn.GroupNorm(1, 2))
+                sources.append("nn.GroupNorm(1, 2)")
             layers.append(nn.ReLU())
+            sources.append("nn.ReLU()")
         net = nn.Sequential(*layers).eval()
         x = torch.rand([2, 1] + [p.int(2, 4)] + [p.int(1, 4) for _ in range(dims - 1)], generator=g)  # instance norm needs more than one voxel
         harness.note("settings", dict(dims=dims, norms=picks, input=list(x.shape)))
-        harness.code(f"# a network of {dims}D convolutions with these norm layers: {picks}", "want = net(x)", "add_casts_around_norms(net)", "got = net(x)")
+        harness.code(f"net = nn.Sequential({', '.join(sources)}).eval()", f"x = torch.rand({list(x.shape)})", "want = net(x)", "add_casts_around_norms(net)", "got = net(x)",
+                     imports=["import torch", "from torch import nn", "from monai.networks.utils import CastToFloat, add_casts_around_norms, cast_all"])
         with torch.no_grad():
             want = net(x)
         keys = set(net.state_dict())
@@ -783,6 +788,7 @@ def mode_system(p, seed, work):
               f"SiLU(inplace={inplace}) and None", repr(made))
         extra = p.pick(["a number", "a list", "text"])
         value = {"a number": 3, "a list": [half], "text": "name"}[extra]
+        harness.code(f"out = cast_all((torch.rand(3, 2).half(), {'[torch.rand(3, 2).half()]' if extra == 'a list' else repr(value)}))", "print(out[1])")
         got = cast_all((half, value))
         harness.check(got[1] is not None, f"cast_all replaces {extra} in a tuple by None", check="casts: cast_all keeps other values", expected=repr(value)[:80], got=repr(got[1]),
                       priority=harness.LOW, why="CastToFloatAll passes every result of the wrapped module through cast_all, so such a result is lost.")

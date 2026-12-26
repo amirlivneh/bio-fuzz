@@ -463,7 +463,10 @@ def mode_mmtf(p):
     level = p.pick(["structure", "structure", "model", "chain"])
     entity = structure if level == "structure" else structure[0] if level == "model" else structure[0][atoms[0].chain]
     harness.note("written entity", level)
-    harness.code("io = MMTFIO()", f"io.set_structure(structure)  # written entity: {level}", "io.save('fuzz.mmtf')", "back = MMTFParser.get_structure('fuzz.mmtf')",
+    if not hasattr(structure, "header"):
+        harness.code("del structure.header  # a structure from StructureBuilder has none")
+    source = {"structure": "structure", "model": "structure[0]", "chain": f"structure[0][{atoms[0].chain!r}]"}[level]
+    harness.code("io = MMTFIO()", f"io.set_structure({source})", "io.save('fuzz.mmtf')", "back = MMTFParser.get_structure('fuzz.mmtf')",
                  imports=["from Bio.PDB.mmtf import MMTFIO, MMTFParser"])
     writer.set_structure(entity)
     with harness.rejects(strict=True) as r:
@@ -795,6 +798,7 @@ def mode_fragments(p):
         victim = next(a for a in atoms if a.name == "CA")
         atoms = [a for a in atoms if a is not victim]
         harness.note("residue without a C-alpha atom", (victim.chain, victim.resseq))
+        harness.code(f"structure[{victim.model}][{victim.chain!r}][{(victim.het, victim.resseq, victim.icode)!r}].detach_child('CA')")
     structure = to_structure(atoms)
     model = structure[0]
     harness.code(f"mapper = FragmentMapper(structure[0], lsize={size}, flength={length}, fdir='.')", imports=["from Bio.PDB.FragmentMapper import FragmentMapper"])
@@ -842,6 +846,8 @@ def mode_align(p):
     r2 = [res for res in m2["B"] if res.id[0] == " "]
     s1, s2 = "".join(ONE[r.resname] for r in r1), "".join(ONE[r.resname] for r in r2)
     harness.note("sequences of the two models", (s1, s2))
+    harness.code(*[f"{var} = PDBParser(QUIET=True).get_structure('{var}', io.StringIO(\"\"\"\\\n{pdb_text(model)}\"\"\"))[0]" for var, model in (("m1", m1), ("m2", m2))],
+                 imports=["import io", "from Bio.PDB import PDBParser"])
     kind = p.pick(["rows", "rows", "alignment", "automatic", "aligner"])
     harness.note("alignment given as", kind)
     imports = ["from Bio.PDB.StructureAlignment import StructureAlignment", "from Bio.Align import MultipleSeqAlignment, PairwiseAligner"]
@@ -866,7 +872,9 @@ def mode_align(p):
         msa = MultipleSeqAlignment([SeqRecord(Seq(r), id=f"s{k}") for k, r in enumerate([extra, rows[0], rows[1]] if not swap else [rows[1], extra, rows[0]])])
         si, sj = (1, 2) if not swap else (2, 0)
         given = msa if kind == "rows" else msa.alignment
-        harness.code(f"rows = {[str(r.seq) for r in msa]!r}", f"sa = StructureAlignment(MultipleSeqAlignment(...rows...), m1, m2, si={si}, sj={sj})", imports=imports)
+        harness.code(f"rows = {[str(r.seq) for r in msa]!r}", "msa = MultipleSeqAlignment([SeqRecord(Seq(row), id=f's{k}') for k, row in enumerate(rows)])",
+                     f"sa = StructureAlignment(msa{'' if kind == 'rows' else '.alignment'}, m1, m2, si={si}, sj={sj})",
+                     imports=imports + ["from Bio.Seq import Seq", "from Bio.SeqRecord import SeqRecord"])
         with harness.rejects(strict=True) as r:
             sa = StructureAlignment(given, m1, m2, si=si, sj=sj)
         if not r.ok:

@@ -68,3 +68,11 @@ def test_a_bug_that_shows_in_some_runs_gets_several_tries(monkeypatch):
     monkeypatch.setattr(asserts, "outcome", lambda *_: next(ends))
     f = wrong("f()\n", [1], [2])
     assert asserts.add(f, {"f": {"script": "f()\n", "then": "assert f() == 1", "tries": 5}}) == "assert added"
+
+
+def test_the_script_of_a_crash_counts_only_when_it_shows_that_crash():
+    crash = {"kind": "crash", "signature": "ValueError in demo/io.py:read: no number", "reproducer": "int('x')\n"}
+    assert asserts.shows_error(crash) == "the script ends with ValueError" and crash["asserts"] is True
+    passes = {**crash, "reproducer": "# read a file without a number\n"}
+    del passes["asserts"]
+    assert "passed" in asserts.shows_error(passes) and "asserts" not in passes

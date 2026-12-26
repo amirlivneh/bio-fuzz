@@ -322,7 +322,8 @@ def test_one_input(data: bytes) -> None:
     harness.note("reader", f"{module}.{func}")
     harness.note("file", body[:400])
     harness.attach("input.txt", filefuzz.text(body))
-    harness.code(f"import {module}", f"print({module}.{func}(open('input.txt')))")
+    call = f"{module}.{func}(open('input.txt'))"
+    harness.code(f"import {module}", f"print({'list(' + call + ')' if func == 'parse' else call})")
     if name == "bgzf" and opt & 1:
         bgzf_round_trip(body[:3000])
         return

@@ -195,6 +195,10 @@ def test_one_input(data: bytes) -> None:
         paths = []
         shutil.rmtree(TMP, ignore_errors=True)
         os.makedirs(TMP)
+        named = ", ".join(f"'in{i}.{fmt}'" for i in range(count))
+        harness.code(*[f"a{i}.write_{fmt}('in{i}.{fmt}')" for i in range(count)],
+                     f"concat_on_disk([{named}], 'out.{fmt}', axis={axis!r}, " + ", ".join(f"{k}={v!r}".replace("nan", "np.nan") for k, v in kw.items()) + ")",
+                     imports=["from anndata.experimental import concat_on_disk"])
         with harness.rejects(strict=True) as r2:
             for i, a in enumerate(adatas):
                 path = os.path.join(TMP, f"in{i}.{fmt}")
@@ -205,8 +209,7 @@ def test_one_input(data: bytes) -> None:
             concat_on_disk(paths, out_path, axis=axis_value(concat_on_disk, axis), **disk_kw)
         if not r2.ok:
             return
-        harness.code(f"concat_on_disk([...{fmt} files...], 'out.{fmt}', axis={axis!r}, ...)",
-                     imports=["from anndata.experimental import concat_on_disk"])
+        harness.code(f"back = ad.read_{fmt}('out.{fmt}')")
         back = ad.read_h5ad(out_path) if fmt == "h5ad" else ad.read_zarr(out_path)
         diffs = adgen.differences(out, back, check_uns=False, check_raw=False, strict_dtypes=False)
         _fail("on disk differs from in memory", diffs)

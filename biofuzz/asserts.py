@@ -330,8 +330,9 @@ def outcome(script: str, files: dict[str, str] | None = None, checkout: Path | N
         Path(tmp, "script.py").write_text(script, encoding="utf-8")
         if not _files(work, files or {}):
             return "bad file name"
-        if checkout and Path(checkout, "tests").is_dir() and not Path(work, "tests").exists():
-            Path(work, "tests").symlink_to(Path(checkout, "tests").resolve())
+        for name in ("tests", "Tests"):  # Biopython's folder has a capital letter
+            if checkout and Path(checkout, name).is_dir() and not Path(work, name).exists():
+                Path(work, name).symlink_to(Path(checkout, name).resolve())
         rc, err = _run([str(Path(tmp, "script.py"))], work, SECONDS)
     if rc is None:
         return "timeout"
@@ -430,6 +431,19 @@ def _scripts(script: str, proof: Proof, finding: dict) -> tuple[str, str] | None
     if name != expr:
         lines = [*lines, f"{name} = {expr}"]
     return _join(bare, lines + comparison(name, vals)), _join(bare, lines + comparison(name, vals, twin=True))
+
+
+def shows_error(finding: dict, checkout: Path | None = None) -> str:
+    """How the script of a crash or a hang ends. ``finding["asserts"]`` is set only when the script shows that failure.
+
+    A script that ends in another way lacks a step of the harness, so an issue keeps the script that it has.
+    """
+    end = outcome(finding.get("reproducer") or "", finding.get("files"), checkout)
+    want = "timeout" if finding.get("kind") == "hang" else finding.get("signature", "").split(" in ")[0].rsplit(".", 1)[-1]
+    if end != want:
+        return f"kept: the script ends with {end}, not with {want}"
+    finding["asserts"] = True
+    return f"the script ends with {end}"
 
 
 def _reported(end: str, finding: dict) -> bool:

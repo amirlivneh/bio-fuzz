@@ -324,7 +324,9 @@ def mode_formats(p):
             clade.name = f"inner{i}"
     text0 = tree.format("newick").strip()
     harness.note("tree", text0)
-    harness.code(f"tree = Phylo.read(io.StringIO({text0!r}), 'newick')", *([f"Phylo.write(tree, 'tree.rdf', 'cdao', **{kwargs!r})", "back = Phylo.read('tree.rdf', 'cdao')", "print([(tip.name, tip.branch_length) for tip in back.get_terminals()])"] if fmt == "cdao" else
+    lengths = [clade.branch_length for clade in tree.find_clades()]
+    unset = [f"for clade, length in zip(tree.find_clades(), {lengths!r}):  # Newick text shows a missing length as 0", "    clade.branch_length = length"] if None in lengths else []
+    harness.code(f"tree = Phylo.read(io.StringIO({text0!r}), 'newick')", *(["\n".join(unset)] if unset else []), *([f"Phylo.write(tree, 'tree.rdf', 'cdao', **{kwargs!r})", "back = Phylo.read('tree.rdf', 'cdao')", "print([(tip.name, tip.branch_length) for tip in back.get_terminals()])"] if fmt == "cdao" else
                    ["handle = io.StringIO()", f"Phylo.write(tree, handle, {fmt!r}, **{kwargs!r})", "handle.seek(0)", f"print(Phylo.read(handle, {fmt!r}))"]), imports=IMPORTS)
     before = edges(tree)
     folder = tempfile.mkdtemp(prefix="biofuzz-phylo-") if fmt == "cdao" else None  # the CDAO writer needs a file with a name

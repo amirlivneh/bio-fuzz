@@ -724,9 +724,17 @@ def assert_findings(project: Project, findings: Path, total_seconds: int = 600) 
             path.write_text(json.dumps(rec, indent=2))
 
 
-def add_assert(project: Project, finding: dict) -> str:
+def _checkout(project: Project) -> Path | None:
     checkout = Path("upstream") / project.name
-    return asserts.add(finding, asserts.load(project.harness_dir.parent), checkout.resolve() if checkout.is_dir() else None)
+    return checkout.resolve() if checkout.is_dir() else None
+
+
+def add_assert(project: Project, finding: dict) -> str:
+    return asserts.add(finding, asserts.load(project.harness_dir.parent), _checkout(project))
+
+
+def check_script(project: Project, finding: dict) -> str:
+    return asserts.shows_error(finding, _checkout(project))
 
 
 def run_target(project: Project, target: str, seconds: int, corpus_root: Path, out_root: Path,

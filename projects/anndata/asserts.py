@@ -89,7 +89,62 @@ assert names == [{rows}, {cols}], f"expected [{rows}, {cols}], got {{names}}"
 """}
 
 
+def writeable(f):
+    """``unwriteable()`` against what the writer does. The writer can refuse, so its call goes into the assert."""
+    script = f["reproducer"]
+    start = script.index("print(adata.unwriteable(")
+    ask, write = script[start:].strip().splitlines()
+    return {"script": script[:start], "then": f"""
+unwriteable = {ask[len("print("):-1]}
+try:
+    {write}
+    refused = False
+except Exception:
+    refused = True
+assert bool(unwriteable) == refused, f"expected unwriteable() to be {{refused}}, got {{unwriteable}}"
+"""}
+
+
+def jax_twin(f):
+    return {"fails": shown(f, "got").split(":")[0]}
+
+
+def stacked(name):
+    """The first difference between a subset of a collection and the same rows and columns in NumPy."""
+    def proof(f):
+        first = re.match(r"(X|layers\['[^']*'\]|obsm\['[^']*'\]): shape \(.*?\), expected (\(.*?\))(?:;|$)", shown(f, "got"))
+        return first and f"""
+assert {name}.{first[1]}.shape == {first[2]}, f"expected shape {first[2]}, got {{{name}.{first[1]}.shape}}"
+"""
+    return proof
+
+
+def deleted_key(f):
+    slot, key = re.search(r"target\.(\w+)(?:\.pop\(|\[)('[^']*')[\])]$", f["reproducer"].strip()).groups()
+    return f"""
+keys = list(target.{slot}.keys())
+assert {key} not in keys, f"expected no key {key.strip(chr(39))}, got {{keys}}"
+"""
+
+
+def on_disk(f):
+    first = re.match(r"(X|(?:layers|obsm|varm|obsp|varp)\['[^']*'\])\b", shown(f, "got"))
+    return first and f"""
+want, got = (np.asarray(x.toarray() if sp.issparse(x) else x, dtype=float) for x in (out.{first[1]}, back.{first[1]}))
+assert np.array_equal(got, want, equal_nan=True), f"expected {{want.tolist()}}, got {{got.tolist()}}"
+"""
+
+
 PROOFS = {
+    # object
+    "unwriteable agrees with write*": writeable,
+    "other library: * runs": jax_twin,
+    "The assignment del_key keeps the rest": deleted_key,
+    # collection
+    "collection[cells, genes] values": stacked("view"),
+    "a subset of a subset values": stacked("view2"),
+    # concat
+    "concat on disk differs from in memory": on_disk,
     # indexing
     "*indexing equals NumPy indexing*": subset,
     # merge

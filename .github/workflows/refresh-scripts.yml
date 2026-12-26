@@ -1,6 +1,7 @@
 # Let the scripts of the open wrong-result issues fail with an assert (biofuzz/asserts.py). New issues get such
 # scripts when they are filed. Run this by hand after a change of the scripts or of projects/*/asserts.py.
 # It replays the saved input of each issue and changes only the script in the issue.
+# Crashes and hangs are renewed only when their numbers are given.
 
 name: refresh-scripts
 

@@ -183,7 +183,8 @@ def mode_graph(p):
     for a, b, label in sorted(edges, key=lambda e: (e[0], e[1], str(e[2]))):
         net.add_interaction(a, b, label)
     net.add_species("Z")
-    harness.code("# Network(nodes) with the same edges as interactions")
+    harness.code(f"net = Network({nodes!r})", *[f"net.add_interaction({a!r}, {b!r}, {label!r})" for a, b, label in sorted(edges, key=lambda e: (e[0], e[1], str(e[2])))],
+                 "print(net, net.species(), net.interactions())", "reactions = []", imports=["from Bio.Pathway import Network, Reaction, System"])
     check(sorted(net.species()) == sorted(nodes + ["Z"]) and set(net.interactions()) == want_labels, "Network does not list its species and interactions",
           "network: species and interactions", (sorted(nodes + ["Z"]), sorted(map(str, want_labels))), (sorted(net.species()), sorted(map(str, net.interactions()))))
     for n in nodes:
@@ -198,7 +199,7 @@ def mode_graph(p):
     for _ in range(p.int(1, 3)):
         amounts = {s: p.int(-3, 3) for s in NODES if p.bool()}
         reaction = Reaction(amounts, catalysts=[p.pick(["E1", "E2"])] * p.int(0, 2), reversible=p.int(0, 1), data=p.pick([None, "note"]))
-        harness.code(f"r = Reaction({amounts!r})", "print(r, r.reverse(), r.species())")
+        harness.code(f"r = Reaction({amounts!r}, catalysts={list(reaction.catalysts)!r}, reversible={reaction.reversible!r})", "print(r, r.reverse(), r.species())", "reactions.append(r)")
         kept = {s: v for s, v in amounts.items() if v != 0}
         check(reaction.reactants == kept and sorted(reaction.species()) == sorted(kept), "Reaction keeps a species with coefficient 0 or drops another one",
               "reaction: species", kept, reaction.reactants)
@@ -317,10 +318,11 @@ def mode_nmr(p):
     want_parts[columns.index("15N2.L") + 1] = origin_rows[0]["15N2.L"]
     average = sum(float(row["15N2.P"]) for row in origin_rows) / len(origin_rows)
     got_parts = line.split()
-    same = len(got_parts) == len(want_parts) and all(g == w for i, (g, w) in enumerate(zip(got_parts, want_parts)) if i != columns.index("15N2.P") + 1)
-    check(same and abs(float(got_parts[columns.index("15N2.P") + 1]) - average) < 1e-6,
-          "predictNOE does not put the origin residue's label and mean shift into the peak of the detected residue", "nmr: predictNOE", (want_parts[:9], average),
-          got_parts[:9])
+    shift = columns.index("15N2.P") + 1
+    same = len(got_parts) == len(want_parts) and all(g == w for i, (g, w) in enumerate(zip(got_parts, want_parts)) if i != shift)
+    check(same and abs(float(got_parts[shift]) - average) < 1e-6,
+          "predictNOE does not put the origin residue's label and mean shift into the peak of the detected residue", "nmr: predictNOE", (want_parts[:shift] + want_parts[shift + 1:], average),
+          (got_parts[:shift] + got_parts[shift + 1:], float(got_parts[shift])))
 
 
 # --- scop -------------------------------------------------------------------------------------------------------------

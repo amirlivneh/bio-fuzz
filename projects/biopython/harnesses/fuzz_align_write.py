@@ -437,7 +437,7 @@ def test_rewrite(p, fmt):
     harness.note("file", f"Tests/{REWRITE[key][0]}/{name}")
     harness.feature("rewrite", fmt, name)
     harness.code(f"alignments = Align.parse('Tests/{REWRITE[key][0]}/{name}', {fmt!r})", "stream = io.StringIO()", f"Align.write(alignments, stream, {fmt!r}{', ' + repr(style[0]) if style else ''})",
-                 f"back = list(Align.parse(io.StringIO(stream.getvalue()), {fmt!r}))")
+                 f"back = list(Align.parse(io.StringIO(stream.getvalue()), {fmt!r}))", imports=["import io", "from Bio import Align"])
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         try:

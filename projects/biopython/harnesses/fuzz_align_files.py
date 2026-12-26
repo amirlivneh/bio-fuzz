@@ -70,6 +70,7 @@ def use_new(aln, opt):
     if n_cols >= 2 and n_rows >= 1:
         a, b = (opt % n_cols) // 2, n_cols - (opt % n_cols) // 3
         if a < b:
+            harness.code(f"part = alignments[0][:, {a}:{b}]")
             with harness.rejects() as r:
                 part = rows(aln[:, a:b])
             if r.ok:

@@ -908,7 +908,10 @@ def profiling_ranges(p, rng):
     nvtx_module._nvtx = Recorder()
     Range.name_counter.clear()  # the counter is shared by all ranges of the process
     x = torch.as_tensor(rng.random((1, 3, 4)), dtype=torch.float32)
-    harness.code(f"# kind {kind}, Range(name={name!r})", imports=["from monai.utils.nvtx import Range"])
+    # The script stands in for NVTX in the same way, so it needs no CUDA. Only the failing call has its own lines below.
+    harness.code("events = []", "", "class Recorder:", "    def rangePushA(self, name):", "        events.append(('push', name))", "", "    def rangePop(self):",
+                 "        events.append(('pop',))", "", "nvtx._nvtx = Recorder()  # stands in for NVTX, which needs CUDA", *([] if kind == "error" else [f"# kind {kind}, Range(name={name!r})"]),
+                 imports=["import monai.utils.nvtx as nvtx"] + ["from monai.utils.nvtx import Range"])
     try:
         if kind == "module":
             net = torch.nn.Linear(4, 2)
@@ -991,6 +994,8 @@ def profiling_ranges(p, rng):
                 def forward(self, value):
                     raise KeyError("no such key")
 
+            harness.code("class Failing(torch.nn.Module):", "    def forward(self, value):", "        raise KeyError('no such key')", "", f"marked = Range({name!r})(Failing())",
+                         "try:", "    marked(torch.rand(1))", "except KeyError:", "    pass", imports=["import torch"])
             marked = Range(name)(Failing())
             events.clear()
             try:

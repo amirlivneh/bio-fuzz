@@ -474,17 +474,20 @@ def categories(p, adata):
                       check="subset keeps parent colors", expected=stored, got=parent, why=WHY)
 
 
-ODD = [("a set", lambda: {1, 2}), ("an object", lambda: object()), ("bytes", lambda: b"ab"), ("None", lambda: None),
-       ("a complex number", lambda: 1 + 2j), ("a nested list", lambda: [[1, 2], [3]]), ("a tuple", lambda: (1, "a")),
-       ("a mixed list", lambda: [1, "a"]), ("a date", lambda: pd.Timestamp("2024-01-01")), ("a Series", lambda: pd.Series([1, 2])),
-       ("an integer key", lambda: {1: 2}), ("a 3-D array", lambda: np.zeros((2, 2, 2))), ("a masked array", lambda: np.ma.masked_array([1, 2], [0, 1])),
-       ("an AnnData", lambda: ad.AnnData(shape=(1, 1))), ("a reference", lambda: A.obs["x"])]
+# name -> (source text for the script, value)
+ODD = [("a set", "{1, 2}", lambda: {1, 2}), ("an object", "object()", lambda: object()), ("bytes", "b'ab'", lambda: b"ab"), ("None", "None", lambda: None),
+       ("a complex number", "1 + 2j", lambda: 1 + 2j), ("a nested list", "[[1, 2], [3]]", lambda: [[1, 2], [3]]), ("a tuple", "(1, 'a')", lambda: (1, "a")),
+       ("a mixed list", "[1, 'a']", lambda: [1, "a"]), ("a date", "pd.Timestamp('2024-01-01')", lambda: pd.Timestamp("2024-01-01")),
+       ("a Series", "pd.Series([1, 2])", lambda: pd.Series([1, 2])), ("an integer key", "{1: 2}", lambda: {1: 2}),
+       ("a 3-D array", "np.zeros((2, 2, 2))", lambda: np.zeros((2, 2, 2))),
+       ("a masked array", "np.ma.masked_array([1, 2], [0, 1])", lambda: np.ma.masked_array([1, 2], [0, 1])),
+       ("an AnnData", "ad.AnnData(shape=(1, 1))", lambda: ad.AnnData(shape=(1, 1))), ("a reference", "A.obs['x']", lambda: A.obs["x"])]
 
 
 def writeable(p, adata):
     """unwriteable() says whether the write functions accept the object."""
     if p.bool():
-        what, make = p.pick(ODD)
+        what, text, make = p.pick(ODD)
         where = p.pick(["uns", "uns_nested", "obs", "obsm"])
         harness.note("odd value", f"{what} in {where}")
         value = make()
@@ -502,12 +505,15 @@ def writeable(p, adata):
                 adata.obsm["odd"] = value
             if not r.ok:
                 return
-        harness.code(f"# {what} stored in {where}")
+        harness.code({"uns": f"adata.uns['odd'] = {text}", "uns_nested": f"adata.uns['odd'] = {{'inner': {text}}}",
+                      "obs": f"adata.obs['odd'] = [{text}] * adata.n_obs", "obsm": f"adata.obsm['odd'] = {text}"}[where])
     fmt = p.pick(["h5ad", "zarr"])
     compat = p.pick([None, ad.WriteCompat.V0_14, ad.WriteFeatures.ACCESSOR, ad.WriteFeatures.INDEXED_KEYS])
     kw = {} if compat is None else {"compat": compat}
     store = harness.setting("store_type", p.pick([{"h5ad": "h5", "zarr": "zarr"}[fmt], None]), None)
-    harness.code(f"print(adata.unwriteable(store_type={store!r}))", f"adata.write_{fmt}('out.{fmt}')")
+    compat_text = "" if compat is None else f"ad.{type(compat).__name__}.{compat.name}"
+    harness.code(f"print(adata.unwriteable(store_type={store!r}{', compat=' + compat_text if compat_text else ''}))",
+                 f"adata.write_{fmt}('out.{fmt}'{', compat=' + compat_text if compat_text else ''})")
     verdict = adata.unwriteable(store_type=store, **kw)
     path = os.path.join(TMP, f"out.{fmt}")
     shutil.rmtree(path, ignore_errors=True) if os.path.isdir(path) else (os.path.exists(path) and os.remove(path))
@@ -904,7 +910,11 @@ def other_library(p, adata):
     name = p.pick(list(ops))
     text, op = ops[name]
     harness.feature("other library", name)
-    harness.code("import jax", "jax.config.update('jax_enable_x64', True)", "# the same object with every array as a JAX array (jax.numpy.asarray)", f"result = {text}")
+    harness.code("import jax", "jax.config.update('jax_enable_x64', True)", 
+                 f"X = jax.numpy.asarray({dense.tolist()!r})".replace("nan", "np.nan"),
+                 f"adata = ad.AnnData(X, obs=pd.DataFrame(index={obs_names!r}), var=pd.DataFrame(index={var_names!r}))",
+                 "adata.layers['twice'] = X * 2", "adata.obsm['first'] = X[:, :1]", "adata.varm['top'] = X[:1].T",
+                 "adata.obsp['pairs'] = X @ X.T", "adata.varp['pairs'] = X.T @ X", *[x.strip() for x in f"{'' if '; ' in text else 'result = '}{text}".split("; ")])
     why = "anndata accepts arrays of other array libraries. The same operation must give the same values there, or a GPU pipeline differs from its CPU twin."
     try:
         want = _snapshot(op(twin(lambda v: v.copy())))
