@@ -35,7 +35,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import bugs, harness, search
+from . import asserts, bugs, harness, search
 from .project import Project
 
 DONE_RE = re.compile(r"#(\d+)\s+(?:DONE|INITED|NEW|REDUCE|pulse)\s+cov: (\d+) ft: (\d+) corp: (\d+)/")
@@ -673,6 +673,21 @@ def minimize_findings(project: Project, target: str, findings: Path, total_secon
         print(f"minimized {rec['signature'][:80]}: {rec['input_len']} -> {new['input_len']} bytes", flush=True)
 
 
+def assert_findings(project: Project, findings: Path, total_seconds: int = 600) -> None:
+    """Let the scripts of wrong results fail with an ``assert`` where that is possible, see :mod:`biofuzz.asserts`."""
+    deadline = time.time() + total_seconds
+    for path in sorted(findings.glob("finding-*.json")):
+        rec = json.loads(path.read_text())
+        if rec.get("kind") == "wrong-result" and rec.get("reproducer") and time.time() < deadline:
+            print(f"[biofuzz] script of {rec['signature']}: {add_assert(project, rec)}", flush=True)
+            path.write_text(json.dumps(rec, indent=2))
+
+
+def add_assert(project: Project, finding: dict) -> str:
+    checkout = Path("upstream") / project.name
+    return asserts.add(finding, asserts.load(project.harness_dir.parent), checkout.resolve() if checkout.is_dir() else None)
+
+
 def run_target(project: Project, target: str, seconds: int, corpus_root: Path, out_root: Path,
                upstream_commit: str = "", coverage: bool = True, workers: int | None = None,
                plateau: int | None = None) -> dict:
@@ -809,6 +824,7 @@ def run_target(project: Project, target: str, seconds: int, corpus_root: Path, o
         minimize(project, target, corpus, seeds)
         cov = measure_coverage(project, target, corpus, seeds, out) if coverage else {}
         minimize_findings(project, target, findings)
+        assert_findings(project, findings)
     for p in findings.iterdir():  # leftover slow-unit-* files are not findings
         if p.is_file() and not p.name.startswith("finding-"):
             p.unlink()

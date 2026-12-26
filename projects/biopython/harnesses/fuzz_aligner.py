@@ -391,6 +391,7 @@ def mode_strand(p):
             sub = first[:, i:j]
         if r.ok and j > i:
             got_sub = [str(sub[0]), str(sub[1])]
+            harness.code(f"columns = alignment[:, {i}:{j}]", "print(columns[0], columns[1])")
             check(got_sub == [rows[0][i:j], rows[1][i:j]], "A column range of an alignment on the reverse strand has other rows than the same range of the printed rows", "strand: columns",
                   [rows[0][i:j], rows[1][i:j]], got_sub)
     # Order: alignments of the same sequences compare by their coordinates.

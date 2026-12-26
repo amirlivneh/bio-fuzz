@@ -411,7 +411,11 @@ def outputs(p, adata):
             return set(adata.obs.columns), set(adata.obsm), set(adata.uns)
 
         before = places()
-        harness.code(f"value = sc.tl.{tool}(adata, ..., out=True)", f"sc.tl.{tool}(adata, ..., out=A.{kind}['mine'])")
+        args = {"leiden": f"rng={seed}, flavor='igraph', n_iterations=2, directed=False", "score_genes": f"{genes!r}, ctrl_size=1, n_bins=2, rng={seed}",
+                "umap": f"rng={seed}, maxiter=2", "diffmap": f"n_comps={min(4, n - 1)}, rng={seed}", "draw_graph": f"random_state={seed}, layout='fr'",
+                "tsne": f"rng={seed}, use_rep='X', perplexity=2", "embedding_density": "basis='umap'"}[tool]
+        harness.code(*(["sc.tl.umap(adata, rng=0, maxiter=2)"] if tool == "embedding_density" else []), f"value = sc.tl.{tool}(adata, {args}, out=True)",
+                     f"sc.tl.{tool}(adata, {args}, out=A.{kind}['mine'])", imports=["from anndata.acc import A"])
         with harness.rejects(strict=True) as r:
             value = call(out=True)
         if not r.ok:

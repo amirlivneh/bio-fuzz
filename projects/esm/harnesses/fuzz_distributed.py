@@ -175,6 +175,7 @@ def layouts(p):
                   check="axial shift", expected=int(np.ravel_multi_index(moved, shape, order=order)), got=got,
                   why="The ring exchange sends each block to the neighbour this function names.")
     new_shape = tuple(p.int(1, 4) for _ in shape)
+    harness.code(f"strides = utils.update_exhaustive_strides({shape!r}, layout.strides, {new_shape!r})")
     strides = update_exhaustive_strides(shape, layout.strides, new_shape)
     again = LayoutMap(tuple(int(s) for s in strides), new_shape)
     reference = cls(new_shape)

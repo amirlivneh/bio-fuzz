@@ -188,6 +188,7 @@ def _retest_kept_inputs(project, api, issue: dict, a) -> int:
         if f.get("reproduced") is False:
             continue
         f.pop("note", None)
+        campaign.add_assert(project, f)
         k = project.suppressed(target, f["signature"])
         found.append({**f, "target": target, "known_when_written": project.known(target, f["signature"]),
                       **({"suppressed": {"reason": k.reason, "link": k.link}} if k else {})})
@@ -230,6 +231,27 @@ def cmd_verify_issues(a) -> int:
         print(f"#{issue['number']} {issue['title']}: {state}")
         if state == "closed as fixed":
             _retest_kept_inputs(project, api, issue, a)
+    return 0
+
+
+def cmd_refresh_scripts(a) -> int:
+    """Give the scripts of open wrong-result issues an assert, from a new replay of the saved input."""
+    project = load_project(a.project)
+    api = _api(a)
+    counts: dict[str, int] = {}
+    for issue, data in sorted(issues.open_issue_inputs(api, project.name), key=lambda x: x[0]["number"]):
+        target, sig = issues.issue_signature(issue).split("|", 2)[1:]
+        if target not in project.targets or not sig.startswith("wrong result") or a.issue and issue["number"] not in a.issue:
+            continue
+        _, finding = _replay_alone(project, target, data)
+        if not finding or finding.get("signature") != sig:
+            state = "left alone: its input gives another result now"
+        else:
+            what = campaign.add_assert(project, finding)
+            state = f"{issues.update_script(api, issue, finding, dry_run=a.dry_run)} ({what})"
+        print(f"#{issue['number']} {issue['title']}: {state}", flush=True)
+        counts[state.split(" (")[0]] = counts.get(state.split(" (")[0], 0) + 1
+    print(counts)
     return 0
 
 
@@ -443,6 +465,13 @@ def main(argv=None) -> int:
     s.add_argument("--limit", type=int, default=0, help="close at most this many")
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(fn=cmd_close_duplicates)
+
+    s = sub.add_parser("refresh-scripts", help="let the scripts of open wrong-result issues fail with an assert")
+    s.add_argument("project")
+    s.add_argument("--repo", default="")
+    s.add_argument("--issue", type=int, action="append", help="only this issue (can be given more than once)")
+    s.add_argument("--dry-run", action="store_true")
+    s.set_defaults(fn=cmd_refresh_scripts)
 
     s = sub.add_parser("verify-issues", help="replay open issues' inputs; flag the ones that stopped failing")
     s.add_argument("project")

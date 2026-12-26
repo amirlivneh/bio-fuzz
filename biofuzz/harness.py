@@ -56,7 +56,7 @@ import traceback
 import zlib
 from typing import Any, Callable, Iterable, Iterator, Sequence
 
-from . import bugs, search
+from . import asserts, bugs, search
 
 REPLAY = "--replay" in sys.argv or "--digest" in sys.argv
 _OFFLINE = REPLAY or any(f in sys.argv for f in ("--reproduce", "--finding", "--minimize", "--prepare"))
@@ -688,6 +688,7 @@ def finding_record(exc: BaseException, data: bytes, target: str = "") -> dict:
             difference=_difference(exc.expected, exc.got),
             expected=None if exc.expected is None else _short(exc.expected),
             got=None if exc.got is None else _short(exc.got),
+            values=asserts.values(exc.expected, exc.got),
         )
     return rec
 

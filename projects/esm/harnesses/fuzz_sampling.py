@@ -74,7 +74,7 @@ def nucleus(p):
     top_p = harness.setting("top_p", p.pick([0.9, 0.0, 0.5, 1.0, 0.999]), 0.9)
     original = logits.clone()
     harness.code(f"logits = torch.tensor({np.round(logits.numpy(), 4).tolist()!r})",
-                 f"kept = top_p_logits(logits.clone(), top_p={top_p!r})", imports=IMPORTS)
+                 f"kept = top_p_logits(logits, top_p={top_p!r})", imports=IMPORTS)
     with harness.rejects(strict=True) as r:
         got = top_p_logits(logits, top_p=top_p)
     if not r.ok:
@@ -117,7 +117,7 @@ def draw(p):
     mask_invalid = harness.setting("mask_logits_of_invalid_ids", p.bool(), True)
     original = logits.clone()
     harness.code(f"logits = torch.tensor({np.round(logits.numpy(), 4).tolist()!r})",
-                 f"ids = sample_logits(logits.clone(), temperature={temperature!r}, "
+                 f"ids = sample_logits(logits, temperature={temperature!r}, "
                  f"valid_ids={valid_ids!r}, top_p={top_p!r}, "
                  f"mask_logits_of_invalid_ids={mask_invalid})", imports=IMPORTS)
     with harness.rejects(strict=True) as r:

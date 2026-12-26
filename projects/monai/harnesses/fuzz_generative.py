@@ -652,7 +652,7 @@ def mode_vista(p, seed, work):
     coords = torch.tensor([[[float(p.int(0, size[k] - 1)) for k in range(3)] for _ in range(n_points)] for _ in range(batch)])
     labels = torch.tensor([[p.pick([1, 0, 1, -1]) for _ in range(n_points)] for _ in range(batch)])
     harness.note("points", {"size": size, "coords": coords.tolist(), "labels": labels.tolist()})
-    start = "from monai.networks.nets.vista3d import VISTA3D\nnet = VISTA3D(torch.nn.Identity(), torch.nn.Identity(), torch.nn.Identity())"
+    start = "import torch\nfrom monai.networks.nets.vista3d import VISTA3D\nnet = VISTA3D(torch.nn.Identity(), torch.nn.Identity(), torch.nn.Identity())"
     if which == "patch":
         lo = [p.int(0, size[k] - 2) for k in range(3)]
         hi = [p.int(lo[k] + 1, size[k]) for k in range(3)]

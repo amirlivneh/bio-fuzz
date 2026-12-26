@@ -359,7 +359,7 @@ def fast(p, msa, rows, headers, how):
             keep_query = p.bool()
             named = p.bool()
             parts = [FastMSA(msa.array, list(msa.headers) if named else None) for _ in range(p.int(1, 3))]
-            harness.code(f"stacked = FastMSA.stack([fast] * {len(parts)}, remove_query_from_later_msas={not keep_query})", imports=IMPORTS)
+            harness.code(*([] if named else ["fast = FastMSA(msa.array, None)"]), f"stacked = FastMSA.stack([fast] * {len(parts)}, remove_query_from_later_msas={not keep_query})", imports=IMPORTS)
             try:
                 stacked = FastMSA.stack(parts, remove_query_from_later_msas=not keep_query)
             except AssertionError as e:

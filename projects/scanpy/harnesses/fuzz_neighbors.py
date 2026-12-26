@@ -163,7 +163,7 @@ def neighbors(p, adata, preset):
         return
     harness.feature("distances given", given)
     other = adata.copy()
-    harness.code(f"sc.pp.neighbors(other, distances=adata.obsp['distances'], n_neighbors={k}, method={method!r})")
+    harness.code("other = adata.copy()", f"sc.pp.neighbors(other, distances=adata.obsp['distances']{'' if given == 'sparse' else '.toarray()'}, n_neighbors={k}, method={method!r})")
     if given == "callable metric":
         with harness.rejects(TypeError) as r:
             sc.pp.neighbors(other, distances=D.copy(), n_neighbors=k, method=method, metric=lambda a, b: 0.0)

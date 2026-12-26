@@ -1,0 +1,76 @@
+"""How the scripts in Scanpy's issues assert the correct result, see biofuzz.asserts.load."""
+
+import ast
+import re
+
+from biofuzz.asserts import shown
+
+
+def ingest_labels(f):
+    cells = re.findall(r"new cell (\d+): .*? are all np\.str_\('(.*?)'\)", shown(f, "got"))
+    return f"""
+expected = {dict((int(cell), label) for cell, label in cells)}  # new cell: the one label that its nearest reference cells carry
+labels = {{cell: query.obs["group"].iloc[cell] for cell in expected}}
+assert labels == expected, f"expected {{expected}}, got {{labels}}"
+"""
+
+
+def close(name, want, got, rtol, atol):
+    return f"""
+{name} = np.abs({got} - {want}).max()
+assert np.allclose({got}, {want}, rtol={rtol}, atol={atol}), f"expected the same values, got a difference of {{{name}}}"
+"""
+
+
+def gene_statistics(rtol, atol, other_storage=False):
+    """``df`` and ``df2`` hold the same statistics of the genes. The check names the columns that differ."""
+    def proof(f):
+        column = next(iter(ast.literal_eval(shown(f, "expected"))))
+        text = close("difference", f'df["{column}"]', f'df2["{column}"]', rtol, atol)
+        if not other_storage:
+            return text
+        call = re.search(r"^df = (.*)$", f["reproducer"], re.MULTILINE).group(1).replace("(adata,", "(other,")
+        return f"""
+other = adata.copy()
+other.X = other.X.toarray() if sp.issparse(other.X) else sp.csr_matrix(other.X)
+df2 = {call}{text}"""
+    return proof
+
+
+def constant_gene(f):
+    """The documentation: a constant gene stays as it is, or becomes 0."""
+    rows = f["values"]["expected"]
+    if any(row != rows[0] for row in rows):
+        return None
+    matrix = "adata.layers['kept']" if "layer=" in f["reproducer"] else "adata.X"
+    return f"""
+X = {matrix}.toarray() if sp.issparse({matrix}) else {matrix}
+constant = X[0, X.min(axis=0) == X.max(axis=0)]  # the genes that have one value in all cells
+expected = {[round(x, 6) for x in rows[0]]}
+assert np.allclose(constant, expected, rtol=0, atol=1e-3), f"expected {{expected}}, got {{constant}}"
+"""
+
+
+def stored(f):
+    kind = re.search(r"out=A\.(\w+)\['mine'\]", f["reproducer"]).group(1)
+    return f"""
+stored = adata.{kind}["mine"]
+assert np.allclose(stored, value, atol=1e-5, equal_nan=True), f"expected {{np.asarray(value)[0]}} for the first cell, got {{np.asarray(stored)[0]}}"
+"""
+
+
+PROOFS = {
+    "out=True equals the stored result (*": stored,
+    "neighbors: graph from given distances (*": """
+weights = other.obsp["connectivities"]
+weights = weights.toarray() if sp.issparse(weights) else weights
+assert np.isfinite(weights).all(), f"expected finite weights, got {weights}"
+""",
+    "ingest label of unanimous neighbors": ingest_labels,
+    "combat ignores a gene expressed nowhere": close("difference", "out", "wider", "1e-4", "1e-6"),
+    "hvg storage agree": gene_statistics("1e-3", "1e-4", other_storage=True),
+    "hvg cell order": gene_statistics("1e-4", "1e-6"),
+    "hvg single batch": ("genes", 'df2.index[df2["highly_variable"]].tolist()'),
+    "scale of a constant gene": constant_gene,
+    "combat leaves X writable": {"fails": "ValueError"},
+}

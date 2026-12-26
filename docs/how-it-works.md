@@ -102,8 +102,15 @@ Each new finding opens one issue in this repository (never upstream), labelled `
 * **How it was found**: at once by the test, or after many inputs (see below);
 * the input, described (for example the transforms, image shape and affine, or the SMILES and flags);
 * a **standalone reproducer** script that needs only the project, plus a one-line replay of the raw
-  fuzzer input;
+  fuzzer input. For a wrong result the script ends with an `assert` of the correct value: it fails while the
+  bug exists and passes after the fix (see below);
 * environment, traceback and fuzzer details in collapsed sections.
+
+The `assert` comes from the values that the failed check compared, with a tolerance for decimals. bio-fuzz runs the
+new script before it files the issue: the script must fail with the expected value and pass with the actual value in
+its place ([`biofuzz/asserts.py`](../biofuzz/asserts.py)). A script that already ends with an error stays as it is. When
+no assert passes this test, the script keeps its `print` and the issue says so. The `refresh-scripts` workflow, started
+by hand, does the same for the open issues.
 
 Later runs keep each issue current: a known finding updates "Last seen" and the hit count; an issue
 closed as *completed* is reopened if the bug comes back; *not planned* stops tracking, unless the issue also has the label `harness-fixed`. Before

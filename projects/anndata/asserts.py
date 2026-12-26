@@ -1,0 +1,99 @@
+"""How the scripts in anndata's issues assert the correct result, see biofuzz.asserts.load."""
+
+import re
+
+from biofuzz.asserts import shown
+
+SLOT = r"(?:layers|obsm|varm|obsp|varp)\['[^']*'\]"
+
+
+def subset(f):
+    """``<what> <got>, expected <want>``: the first difference between a subset and the same rows and columns in NumPy."""
+    first = re.match(rf"(obs_names|var_names|X|{SLOT}) (\[.*?\]), expected (\[.*?\])(?:;|$)", shown(f, "got"))
+    if not first:
+        return None
+    what, _, want = first.groups()
+    if what.endswith("_names"):
+        return f"""
+names = sub.{what}.tolist()
+assert names == {want}, f"expected {want}, got {{names}}"
+"""
+    return f"""
+values = sub.{what}.toarray() if sp.issparse(sub.{what}) else np.asarray(sub.{what})
+expected = np.array({want.replace("nan", "np.nan")})
+assert np.array_equal(values, expected, equal_nan=True), f"expected {{expected.tolist()}}, got {{values.tolist()}}"
+"""
+
+
+def dask_concat(f):
+    slot = re.match(rf"(X|{SLOT}):", shown(f, "got"))
+    return slot and f"""
+expected, got = (np.asarray(x, dtype=float) for x in (want.{slot[1]}, out.{slot[1]}))
+assert np.array_equal(got, expected, equal_nan=True), f"expected {{expected.tolist()}}, got {{got.tolist()}}"
+"""
+
+
+def lazy_concat(f):
+    first = re.match(r"(obs|var): columns (\[.*?\]) became \[", shown(f, "got"))
+    return first and f"""
+columns = list(out.{first[1]}.columns)
+assert columns == {first[2]}, f"expected columns {first[2]}, got {{columns}}"
+"""
+
+
+def extra_columns(f):
+    axis = re.search(r"no (obs|var) columns", shown(f, "expected")).group(1)
+    return f"""
+columns = list(out.{axis}.columns)
+assert columns == list(want.{axis}.columns), f"expected columns {{list(want.{axis}.columns)}}, got {{columns}}"
+"""
+
+
+def raw_of(name):
+    """``raw`` is there although it was removed, or the reverse."""
+    def proof(f):
+        return {"raw was not None": f'\nassert {name}.raw is not None, "expected raw, got None"\n',
+                "raw was None": f'\nassert {name}.raw is None, "expected no raw, got one"\n',
+                "raw.X was not None and became NoneType": f'\nassert {name}.raw.X is not None, "expected the matrix of raw, got None"\n'}.get(shown(f, "got"))
+    return proof
+
+
+def lazy_shape(f):
+    dim = dict(map(tuple, f["notes"]))["Dataset2D"]
+    return "shape", f"list(adata.{dim}.shape)"
+
+
+def hdf_names(f):
+    X, key, rows, cols = re.search(r"# matrix\.h5 holds (.*?) under '(\w+)', row_names (\[.*?\]) and col_names (\[.*?\])\n", f["reproducer"]).groups()
+    return {"script": f"""import anndata as ad
+import h5py
+import numpy as np
+
+with h5py.File("matrix.h5", "w") as file:
+    file["{key}"] = {X}
+    file["row_names"] = np.array({rows}, dtype="S")
+    file["col_names"] = np.array({cols}, dtype="S")
+back = ad.io.read_hdf("matrix.h5", "{key}")
+""", "then": f"""
+names = [list(back.obs_names), list(back.var_names)]
+assert names == [{rows}, {cols}], f"expected [{rows}, {cols}], got {{names}}"
+"""}
+
+
+PROOFS = {
+    # indexing
+    "*indexing equals NumPy indexing*": subset,
+    # merge
+    "concat of Dask arrays equals concat in memory": dask_concat,
+    "lazy concat without merge drops the other axis' columns": extra_columns,
+    # lifecycle
+    "a backed object stays backed when X is replaced": '\nassert adata.isbacked, "expected an object that is backed by its file, got one in memory"\n',
+    "a file keeps its raw*": raw_of("found"),
+    "a file keeps its data after a refused write": raw_of("found"),
+    "* keeps its raw*": raw_of("adata"),
+    # arrays
+    "concat": lazy_concat,
+    "lazy frame shape": lazy_shape,
+    # files
+    "read_hdf names": hdf_names,
+}

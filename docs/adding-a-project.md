@@ -45,6 +45,14 @@
        harness.run(test_one_input)
    ```
 
+   In an issue, the `print` of the script becomes an `assert` when its value is the one that `check` got. When the script
+   shows the wrong value in another way, say how to compute it in `projects/<name>/asserts.py`
+   ([`biofuzz/asserts.py`](../biofuzz/asserts.py) lists the forms). The names are those of `check=`:
+
+   ```python
+   PROOFS = {"f matches reference": ("value", "mylib.f(x)[0]")}
+   ```
+
    For bugs that need several calls on one object or file, write a `stateful.Machine` instead of
    `test_one_input`. The start of [`biofuzz/stateful.py`](../biofuzz/stateful.py) has an example and the rules.
 

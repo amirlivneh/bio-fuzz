@@ -1,0 +1,75 @@
+"""How the scripts in MONAI's issues assert the correct result, see biofuzz.asserts.load."""
+
+import math
+import re
+
+from biofuzz.asserts import shown
+
+
+def vs_simpleitk(f):
+    """The images agree where the output grid lies inside the input image. The check shows NaN for the other voxels."""
+    if "ref = sitk." not in f["reproducer"] or f["values"] is None:
+        return None
+
+    def flags(x):
+        return [flags(v) for v in x] if isinstance(x, list) else int(not (isinstance(x, float) and math.isnan(x)))
+
+    return f"""
+inside = np.array({flags(f["values"]["expected"])}, dtype=bool)  # the voxels that lie inside the input image
+result, expected = out[0].numpy(), sitk.GetArrayFromImage(ref).T
+difference = np.abs(result - expected)[inside].max()
+assert difference <= 0.05, f"expected the values of SimpleITK, got a difference of {{difference}}"
+"""
+
+
+def dict_output(f):
+    keys = re.search(r"\[.*\]", shown(f, "expected")).group(0)
+    return f"""
+keys = sorted(out)
+assert keys == {keys}, f"expected the outputs {keys}, got {{keys}}"
+"""
+
+
+def input_unchanged(f):
+    first = re.search(r"^x = .*$", f["reproducer"], re.MULTILINE)
+    if not first:
+        return None
+    script = f["reproducer"].replace(first.group(0), first.group(0) + "\nbefore = x.copy()", 1)
+    return {"script": script, "then": '\nassert np.array_equal(x, before, equal_nan=True), f"expected the input {before}, got {x}"\n'}
+
+
+PROOFS = {
+    "* vs SimpleITK*": vs_simpleitk,
+    # bundle
+    "dots: nested write through a reference": {"fails": "KeyError"},
+    # losses
+    "focal loss formula *": ("value", "loss.detach().numpy()"),
+    "generalized dice loss formula*": ("value", "loss.detach().numpy().reshape(-1)"),
+    # sliding_window
+    "tuple output": '\nassert isinstance(out, tuple) and len(out) == 2, f"expected a tuple of 2 tensors, got {type(out)}"\n',
+    "dict output": dict_output,
+    # spatial, intensity
+    "lazy voxels": """
+lazy = Compose(t.transforms, lazy=True)(img)
+assert np.array_equal(lazy.numpy(), out.numpy()), f"expected the voxels of the eager run, {out.numpy()}, got {lazy.numpy()}"
+""",
+    "input unchanged": input_unchanged,
+    # inferers
+    "exact: rflow path end": """
+import torch
+
+image, noise = torch.zeros(1, 1, 2, 2), torch.ones(1, 1, 2, 2)
+steps = scheduler.timesteps
+start = steps[0] / scheduler.num_train_timesteps
+x = (1 - start) * image + start * noise
+for now, then in zip(steps, torch.cat((steps[1:], torch.zeros(1)))):
+    x, _ = scheduler.step(image - noise, now, x, then)  # with the exact velocity the last step ends on the image
+error = float((x - image).abs().max())
+assert error < 2e-3, f"expected the image, with an error below 0.002, got an error of {error}"
+""",
+    # readers
+    "fastmri: suffix": {"script": "from monai.apps.reconstruction.fastmri_reader import FastMRIReader\n", "then": """
+accepted = FastMRIReader().verify_suffix("file1000001.h5")
+assert accepted, f"expected True, got {accepted}"
+"""},
+}

@@ -1,0 +1,77 @@
+# Let the scripts of the open wrong-result issues fail with an assert (biofuzz/asserts.py). New issues get such
+# scripts when they are filed. Run this by hand after a change of the scripts or of projects/*/asserts.py.
+# It replays the saved input of each issue and changes only the script in the issue.
+
+name: refresh-scripts
+
+on:
+  workflow_dispatch:
+    inputs:
+      project:
+        description: Only this project (empty = all)
+        default: ""
+      issues:
+        description: Only these issue numbers (separated by spaces; empty = all)
+        default: ""
+      dry_run:
+        description: Only list what would change
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: refresh-scripts
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install -e .
+      - id: m
+        env:
+          PROJECT: ${{ inputs.project }}
+        run: |
+          echo "matrix=$(biofuzz matrix --resolve ${PROJECT:+--project "$PROJECT"} \
+            | jq -c '[.include[] | {project, commit, python}] | unique')" >> "$GITHUB_OUTPUT"
+
+  refresh:
+    name: refresh ${{ matrix.project }}
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      issues: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python || '3.12' }}
+      - name: Install PyTorch (CPU) and bio-fuzz
+        run: |
+          python -m pip install --upgrade pip uv
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -e .
+      - name: Install ${{ matrix.project }} at ${{ matrix.commit }}
+        run: |
+          biofuzz show projects/${{ matrix.project }} --commit ${{ matrix.commit }} \
+            | jq -r '.install[]' | while read -r cmd; do echo "+ $cmd"; bash -ec "$cmd"; done
+      - name: Renew the scripts
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ISSUES: ${{ inputs.issues }}
+        run: |
+          biofuzz refresh-scripts projects/${{ matrix.project }} --repo "${{ github.repository }}" \
+            ${{ inputs.dry_run && '--dry-run' || '' }} $(printf -- "--issue %s " $ISSUES | grep -oE -- "--issue [0-9]+" | tr "\n" " ")

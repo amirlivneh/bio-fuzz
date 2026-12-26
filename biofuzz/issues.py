@@ -59,6 +59,7 @@ EVIDENCE_LABELS = {
     "validation-error": ("bfdadc", "The project rejects the input on purpose; a defect only if the input is documented as valid"),
     "behavior-change": ("f9d0c4", "A result differs between the latest release and the development branch"),
 }
+NO_ASSERT = "This script has no `assert`. The correct result is described above."
 _PRIO_RE = re.compile(r"<!-- biofuzz-priority: (\w+) -->")
 _READY_RE = re.compile(r"<!-- biofuzz-readiness:start -->.*?<!-- biofuzz-readiness:end -->", re.DOTALL)
 _BISECT_RE = re.compile(r"<!-- biofuzz-bisect:start (\w*) -->.*?<!-- biofuzz-bisect:end -->", re.DOTALL)
@@ -77,6 +78,7 @@ _BUG_RE = re.compile(r"<!-- biofuzz-bug: (.+?) -->")
 _VARIANT_RE = re.compile(r"<!-- biofuzz-variant: (\S+) (\S+) ([A-Za-z0-9+/=]+) -->\n?")
 _VARIANTS_LINE_RE = re.compile(r"^- Other inputs with this failure: .*\n", re.MULTILINE)
 _DUPLICATE_RE = re.compile(r"<!-- biofuzz-duplicate-of: #(\d+) (.+?) -->")
+_SCRIPT_RE = re.compile(r"(^### Reproduce\n(?:(?!^### ).)*?^```python\n)(.*?)\n```\n(?:\n" + re.escape(NO_ASSERT) + r"\n)?", re.DOTALL | re.MULTILINE)
 _TRACEBACK_RE = re.compile(r"<summary>Traceback</summary>\s*```\n(.*?)\n```", re.DOTALL)
 MARKER = "biofuzz-signature"
 FORMAT_VERSION = 2
@@ -300,6 +302,8 @@ def body(report: dict, finding: dict, run_url: str, first_seen: str = "", hits: 
     if finding.get("reproducer"):
         lines += [f"Standalone script (needs only {display} and its dependencies):", "", "```python",
                   finding["reproducer"].rstrip(), "```", ""]
+        if kind == "wrong-result" and finding.get("asserts") is False:
+            lines += [NO_ASSERT, ""]
         lines += ["Or replay the fuzzer input:"]
     lines += [
         "",
@@ -731,6 +735,30 @@ def update_bug(api: Api, issue: dict, finding: dict, dry_run: bool = False, log=
     if not dry_run:
         api("PATCH", f"issues/{issue['number']}", {"body": text})
     issue["body"] = text
+
+
+def update_script(api: Api, issue: dict, finding: dict, dry_run: bool = False, log=print) -> str:
+    """Put the finding's script (:mod:`biofuzz.asserts`) into an open issue. The rest of the issue stays."""
+    script = (finding.get("reproducer") or "").rstrip()
+
+    def renew(text: str) -> str:
+        found = _SCRIPT_RE.search(text)
+        if not found:
+            return text
+        new = script if finding.get("asserts") else found.group(2)
+        return text[: found.start()] + f"{found.group(1)}{new}\n```\n" + ("" if finding.get("asserts") else f"\n{NO_ASSERT}\n") + text[found.end():]
+
+    if not script or finding.get("asserts") is None or not _SCRIPT_RE.search(issue["body"]):
+        return "no script"
+    if not dry_run:
+        issue = api("GET", f"issues/{issue['number']}")  # another job may have changed it since the listing
+    text = renew(issue["body"])
+    if text == issue["body"]:
+        return "unchanged"
+    log(f"#{issue['number']}: {'script with an assert' if finding['asserts'] else 'note that the script has no assert'}")
+    if not dry_run:
+        api("PATCH", f"issues/{issue['number']}", {"body": text})
+    return "updated"
 
 
 def _first_failure(issue: dict) -> tuple[bool, str, str]:

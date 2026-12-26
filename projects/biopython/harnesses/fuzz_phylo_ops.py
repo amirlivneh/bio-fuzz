@@ -324,8 +324,8 @@ def mode_formats(p):
             clade.name = f"inner{i}"
     text0 = tree.format("newick").strip()
     harness.note("tree", text0)
-    harness.code(f"tree = Phylo.read(io.StringIO({text0!r}), 'newick')", "handle = io.StringIO()", f"Phylo.write(tree, handle, {fmt!r}, **{kwargs!r})",
-                 "handle.seek(0)", f"print(Phylo.read(handle, {fmt!r}))", imports=IMPORTS)
+    harness.code(f"tree = Phylo.read(io.StringIO({text0!r}), 'newick')", *([f"Phylo.write(tree, 'tree.rdf', 'cdao', **{kwargs!r})", "back = Phylo.read('tree.rdf', 'cdao')", "print([(tip.name, tip.branch_length) for tip in back.get_terminals()])"] if fmt == "cdao" else
+                   ["handle = io.StringIO()", f"Phylo.write(tree, handle, {fmt!r}, **{kwargs!r})", "handle.seek(0)", f"print(Phylo.read(handle, {fmt!r}))"]), imports=IMPORTS)
     before = edges(tree)
     folder = tempfile.mkdtemp(prefix="biofuzz-phylo-") if fmt == "cdao" else None  # the CDAO writer needs a file with a name
     try:
@@ -496,9 +496,9 @@ def mode_tools(p):
         picked = [targets[p.int(0, len(targets) - 1)] for _ in range(p.int(1, 2))]
         names = [[t.name for t in c.get_terminals()] for c in picked]
         total = tree.total_branch_length()
-        harness.code(f"tree = Phylo.read(io.StringIO({text0!r}), 'newick')", f"# outgroup: the clades over {names}", "tree.root_with_outgroup(*outgroup)",
-                     "print(tree.total_branch_length())", imports=IMPORTS)
         kw = {"outgroup_branch_length": p.pick([0.0, 0.05])} if p.int(0, 3) == 0 else {}
+        harness.code(f"tree = Phylo.read(io.StringIO({text0!r}), 'newick')", f"outgroup = [tree.common_ancestor(*names) for names in {names}]",
+                     f"tree.root_with_outgroup(*outgroup, **{kw!r})", "print(tree.total_branch_length())", imports=IMPORTS)
         with harness.rejects(strict=True) as r:
             tree.root_with_outgroup(*picked, **kw)
         if r.ok:
