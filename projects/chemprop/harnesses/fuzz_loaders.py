@@ -5,6 +5,7 @@
 2. ``class_balance=True`` gives as many positive as negative molecules, and uses all molecules of the smaller class.
 3. ``drop_last`` decides about the last batch, and the same ``seed`` gives the same order.
 4. Every batch holds the graph, target and weight of the same molecule.
+5. ``class_balance=True`` with several tasks and missing labels: half of the molecules have a positive label.
 """
 
 import warnings
@@ -19,6 +20,28 @@ with harness.instrumented_imports("chemprop"):
 warnings.filterwarnings("ignore")
 IMPORTS = ["import numpy as np", "from chemprop.data import MoleculeDatapoint, MoleculeDataset, build_dataloader"]
 WHY = "The model silently trains on fewer molecules, or on none."
+
+
+def missing_labels(p):
+    size, tasks, share, seed = p.int(40, 200), p.int(2, 12), p.pick([0.1, 0.2, 0.4]), p.int(0, 9999)
+    lines = [
+        f"rng = np.random.default_rng({seed})", f"labels = (rng.random(({size}, {tasks})) < {round(0.5 / tasks, 3)}).astype(float)",
+        f"labels[rng.random(labels.shape) < {share}] = np.nan  # not measured", "data = [MoleculeDatapoint.from_smi('CC', row) for row in labels]",
+        "loader = build_dataloader(MoleculeDataset(data), batch_size=1, class_balance=True, shuffle=True, seed=0, drop_last=False)",
+        "positive = [bool((batch.Y == 1).any()) for batch in loader]", "print(sum(positive), 'of', len(positive), 'molecules have a positive label')",
+        "possible = 2 * min((labels == 1).any(axis=1).sum(), (~(labels == 1).any(axis=1)).sum())",
+    ]
+    harness.feature("missing labels", tasks, share)
+    harness.code(*lines, imports=IMPORTS)
+    space = {"np": np, "MoleculeDatapoint": MoleculeDatapoint, "MoleculeDataset": MoleculeDataset, "build_dataloader": build_dataloader}
+    exec("\n".join(lines), space)  # noqa: S102 -- source from the lines above
+    positive, possible = space["positive"], int(space["possible"])
+    harness.check(
+        len(positive) == possible and 2 * sum(positive) == len(positive), "class_balance=True counts a missing label as a positive label", check="loader: balance with missing labels",
+        expected=dict(molecules=possible, positive=possible // 2), got=dict(molecules=len(positive), positive=sum(positive)),
+        why="ClassBalanceSampler uses Y.any(1), and NaN counts as true. Data sets with several tasks, such as Tox21, have many missing labels. Then training uses only a few molecules, "
+        "and most of its 'positive' molecules have no positive label.", priority=harness.HIGH,
+    )
 
 
 def test_one_input(data: bytes) -> None:
@@ -60,6 +83,8 @@ def test_one_input(data: bytes) -> None:
         ids = [round(w) - 1 for w in b.w.flatten().tolist()]
         want = [i % 7 + 1 for i in ids]
         harness.check(atoms.tolist() == want and b.Y[:, 0].tolist() == [float(i < positive) for i in ids], "a batch holds the graph or target of another molecule", check="loader: rows belong together", expected=want, got=atoms.tolist(), why=WHY)
+    if p.int(0, 3) == 3:
+        missing_labels(p)
 
 
 if __name__ == "__main__":
