@@ -185,9 +185,9 @@ def test_labels_follow_from_the_answer(repo):
     history, ids = repo
     project = history.project
 
-    def labels(readiness="", signature="demo|t|x", **kw):
+    def labels(upstream_status="", signature="demo|t|x", **kw):
         text = issues.bisect_block(bisect.lines_for(project, history, Result(**{"commit": ids["bad"], "before": ids["fine"], **kw}), ids["tip"]), "k")
-        return issues.origin_labels(f"<!-- biofuzz-signature: {signature} -->\n{text}\n" + issues.readiness_block([readiness]))
+        return issues.origin_labels(f"<!-- biofuzz-signature: {signature} -->\n{text}\n" + issues.upstream_status_block([upstream_status]))
 
     both, culprit, regression = {"culprit-found", "regression"}, {"culprit-found"}, {"regression"}
     recent = "- **Regression:** 1.0 passes; it fails since 1.1."

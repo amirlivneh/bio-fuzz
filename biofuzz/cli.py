@@ -15,7 +15,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import bisect, campaign, fixed, issues, links, readiness, search
+from . import bisect, campaign, fixed, issues, links, releases, search
 from .project import all_projects, load_project
 
 
@@ -220,8 +220,8 @@ def cmd_verify_issues(a) -> int:
         if target not in project.targets:
             continue
         if issues.issue_signature(issue).split("|", 2)[-1].startswith(issues.BEHAVIOR_CHANGE):
-            # One version alone cannot show a difference between two: readiness.check_issues compares them.
-            print(f"#{issue['number']} {issue['title']}: left to the readiness job")
+            # One version alone cannot show a difference between two: releases.check_issues compares them.
+            print(f"#{issue['number']} {issue['title']}: left to the check-releases job")
             continue
         rc, finding = _replay_alone(project, target, data)
         if finding:
@@ -325,29 +325,29 @@ def _unpack_corpora(artifacts: Path, dest: Path) -> None:
             fh.extractall(out, filter="data")
 
 
-def cmd_readiness(a) -> int:
+def cmd_check_releases(a) -> int:
     """Releases affected and regression range for every open issue; then
     the regression oracle (latest release against the development branch on each corpus)."""
     project = load_project(a.project)
     dev = a.upstream_commit or _resolve(project.repo, project.branch)
-    tags = readiness.release_tags(project.repo, a.releases)
+    tags = releases.release_tags(project.repo, a.releases)
     print(f"{project.name}: development branch {dev[:10]}, releases {tags or 'none found'}", flush=True)
     envs = {}
     for ref in [*tags, dev]:
-        python = readiness.build_env(project, ref, Path(a.envs) / project.name)
+        python = releases.build_env(project, ref, Path(a.envs) / project.name)
         if python is not None:
             envs[ref] = python
     tags = [t for t in tags if t in envs]
     if not a.no_issues:
         api = _api(a)
-        n = readiness.check_issues(project, api, envs, dev, tags, dry_run=a.dry_run,
+        n = releases.check_issues(project, api, envs, dev, tags, dry_run=a.dry_run,
                                    run_url=os.environ.get("RUN_URL", ""))
         print(f"{n} open issues checked against {len(tags)} releases")
     corpora = Path(a.corpora)
     if a.artifacts:
         _unpack_corpora(Path(a.artifacts), corpora)
     if tags and dev in envs:
-        report = readiness.regression_report(project, envs, dev, tags[-1], corpora, seconds=a.seconds)
+        report = releases.regression_report(project, envs, dev, tags[-1], corpora, seconds=a.seconds)
         out = Path(a.out) / project.name / "regression"
         out.mkdir(parents=True, exist_ok=True)
         (out / "report.json").write_text(json.dumps(report, indent=1))
@@ -434,7 +434,7 @@ def main(argv=None) -> int:
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(fn=cmd_file_issues)
 
-    s = sub.add_parser("readiness", help="releases affected, regression range; regression oracle")
+    s = sub.add_parser("check-releases", help="releases affected, regression range; regression oracle")
     s.add_argument("project")
     s.add_argument("--repo", required=True)
     s.add_argument("--upstream-commit", default="")
@@ -446,7 +446,7 @@ def main(argv=None) -> int:
     s.add_argument("--seconds", type=int, default=600, help="time limit per target and version for the regression oracle")
     s.add_argument("--no-issues", action="store_true")
     s.add_argument("--dry-run", action="store_true")
-    s.set_defaults(fn=cmd_readiness)
+    s.set_defaults(fn=cmd_check_releases)
 
     s = sub.add_parser("bisect", help="find the upstream commit that introduced each open issue's bug")
     s.add_argument("project")

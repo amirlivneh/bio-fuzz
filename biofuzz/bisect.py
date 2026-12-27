@@ -50,7 +50,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from . import issues, links, readiness, shim
+from . import issues, links, releases, shim
 from .project import Project
 
 METHOD = 3  # raise it to search again for every issue
@@ -345,7 +345,7 @@ class Judge:
                    "PYTHONSAFEPATH": "1", "BIOFUZZ_UPSTREAM": self.upstream, "BIOFUZZ_DEFAULTS": self.defaults,
                    "BIOFUZZ_CONSTANTS": str(self.constants),
                    "BIOFUZZ_OLD_NAMES": json.dumps(self.history.project.renamed_parameters)}
-            result = readiness.replay(python, self.project, self.target, self.data,
+            result = releases.replay(python, self.project, self.target, self.data,
                                       runner=["-m", "biofuzz.shim", str(out)], extra_env=env,
                                       patient=not self.signature.startswith("hang"))
             try:
@@ -392,7 +392,7 @@ class BehaviorJudge(Judge):
         seconds = int(self.history.project.option(self.target, "timeout", 25)) * 3 + 120
         with tempfile.TemporaryDirectory() as tmp:
             Path(tmp, "input.bin").write_bytes(self.data)
-            found = readiness.digest(self.python, self.history.project, self.target, Path(tmp), seconds,
+            found = releases.digest(self.python, self.history.project, self.target, Path(tmp), seconds,
                                      extra_env={"PYTHONPATH": str(source), "BIOFUZZ_UPSTREAM": self.upstream})
         return next(iter(found.values())) if found else None
 
@@ -402,9 +402,9 @@ class BehaviorJudge(Judge):
         rec = self.record(commit)
         if rec is None or self.old is None or self.new is None:
             return Answer(UNKNOWN, "the harness does not run on this version")
-        if readiness._first_difference(self.new, rec) is None:
+        if releases._first_difference(self.new, rec) is None:
             return Answer(FAILS)
-        if readiness._first_difference(self.old, rec) is None:
+        if releases._first_difference(self.old, rec) is None:
             return Answer(PASSES)
         return Answer(DIFFERS, "returns a third value, neither the release's nor today's")
 
@@ -615,7 +615,7 @@ class Dependencies:
                 return python
             if (env_dir / "failed").exists():
                 return None
-            readiness.child_env(self.python, env_dir)
+            releases.child_env(self.python, env_dir)
             torch = [f"{k}=={v}" for k, v in pins.items() if k in ("torch", "torchvision")]
             rest = [f"{k}=={v}" for k, v in pins.items() if k not in ("torch", "torchvision")]
             ok = True
@@ -1087,7 +1087,7 @@ def run(project: Project, api, dev: str, root: Path, python: Path, seconds: floa
     deadline = time.time() + seconds
     history = History(project, root / project.name, python, log=log)
     upstream = history.upstream(dev)
-    tags = readiness.release_tags(project.repo, 1)
+    tags = releases.release_tags(project.repo, 1)
     if not dry_run:
         issues.ensure_labels(api, project.name)
     todo = []

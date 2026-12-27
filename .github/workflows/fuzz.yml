@@ -8,7 +8,7 @@
 #   5. open, update or reopen one GitHub issue per finding signature (with a priority label);
 #   6. save the grown corpus under a new cache key and prune older ones;
 # then, per project, replay every open issue on the latest releases and compare the latest release
-# with the development branch on the corpora (readiness), find the upstream commit that introduced each
+# with the development branch on the corpora (check-releases), find the upstream commit that introduced each
 # new issue's bug and the one that fixed each closed issue's (bisect), and finally append the run to the
 # dashboard and publish it with GitHub Pages (dashboard.yml).
 #
@@ -102,8 +102,8 @@ jobs:
   # What a maintainer asks first, answered for every open issue: is the latest release affected,
   # since which release, and is it already known upstream. Then the regression oracle: the latest
   # release and the development branch run each corpus, and values that changed are reported.
-  readiness:
-    name: readiness ${{ matrix.project }}
+  check-releases:
+    name: check-releases ${{ matrix.project }}
     needs: [plan, fuzz]
     if: always() && needs.plan.result == 'success'
     runs-on: ubuntu-latest
@@ -148,7 +148,7 @@ jobs:
           mkdir -p artifacts
           flags=""
           if [ "$FILE_ISSUES" != "true" ]; then flags="--dry-run"; fi
-          biofuzz readiness projects/${{ matrix.project }} --repo "${{ github.repository }}" \
+          biofuzz check-releases projects/${{ matrix.project }} --repo "${{ github.repository }}" \
             --upstream-commit ${{ matrix.commit }} --artifacts artifacts $flags
       - name: Open or update issues for values that changed since the latest release
         if: env.FILE_ISSUES == 'true' && hashFiles(format('out/{0}/regression/report.json', matrix.project)) != ''
@@ -161,16 +161,16 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: readiness-${{ matrix.project }}
+          name: check-releases-${{ matrix.project }}
           path: out/${{ matrix.project }}/regression
           if-no-files-found: ignore
           retention-days: 14
 
-  # Which upstream commit introduced each bug (bisect.yml). It runs after readiness, because both write
+  # Which upstream commit introduced each bug (bisect.yml). It runs after check-releases, because both write
   # to the issues. Each issue is searched once, so later runs spend time on new issues only.
   bisect:
     name: Bisect
-    needs: [plan, fuzz, readiness]
+    needs: [plan, fuzz, check-releases]
     if: always() && !cancelled() && needs.plan.result == 'success' && (github.event_name == 'schedule' || inputs.file_issues)
     uses: ./.github/workflows/bisect.yml
     with:
@@ -182,7 +182,7 @@ jobs:
 
   dashboard:
     name: Update dashboard
-    needs: [fuzz, readiness]
+    needs: [fuzz, check-releases]
     if: always() && github.ref == 'refs/heads/main'
     uses: ./.github/workflows/dashboard.yml
     permissions:

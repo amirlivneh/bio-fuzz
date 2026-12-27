@@ -121,8 +121,8 @@ jobs:
               gh api -X DELETE "repos/${{ github.repository }}/actions/caches/$id" || true
             done
 
-      # The corpus rides along in the artifact (it is never committed) for the readiness job.
-      - name: Pack the corpus for the readiness job
+      # The corpus rides along in the artifact (it is never committed) for the check-releases job.
+      - name: Pack the corpus for the check-releases job
         if: always() && hashFiles(format('corpus/{0}/{1}/*', matrix.project, matrix.target)) != ''
         run: |
           mkdir -p out/${{ matrix.project }}/${{ matrix.target }}

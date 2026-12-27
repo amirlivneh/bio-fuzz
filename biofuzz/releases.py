@@ -218,7 +218,8 @@ def check_issues(project: Project, api, envs: dict[str, Path], dev_commit: str, 
                 continue
             line = (f"- {tags[-1]} and the development branch (`{dev_commit[:10]}`) give "
                     f"{'different values' if differs else 'the same value'} for the saved input.")
-            issues.update_readiness(api, issue, issues.readiness_block([line]), [], [], False, dry_run=dry_run, log=log)
+            issues.update_upstream_status(api, issue, issues.upstream_status_block([line]), [], [], False, dry_run=dry_run,
+                                          log=log)
             issues.mark_reproduction(api, issue, differs, where, dry_run=dry_run, log=log)
             done += 1
             continue
@@ -228,8 +229,8 @@ def check_issues(project: Project, api, envs: dict[str, Path], dev_commit: str, 
         lines, labels, regression = status_lines(signature, dev_commit, results, dev_result,
                                                   issues.never_worked(issue["body"]))
         drop = [] if regression else ["regression"]
-        issues.update_readiness(api, issue, issues.readiness_block(lines), labels, drop, regression,
-                                dry_run=dry_run, log=log)
+        issues.update_upstream_status(api, issue, issues.upstream_status_block(lines), labels, drop, regression,
+                                      dry_run=dry_run, log=log)
         done += 1
     return done
 

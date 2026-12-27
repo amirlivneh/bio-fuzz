@@ -171,17 +171,17 @@ def test_new_issue_has_upstream_status_and_settings():
     assert "Save as `data.csv`" in body
 
 
-def test_readiness_block_is_replaced_and_regression_raises_priority_once():
-    from biofuzz.issues import readiness_block, update_readiness
+def test_upstream_status_block_is_replaced_and_regression_raises_priority_once():
+    from biofuzz.issues import update_upstream_status, upstream_status_block
 
     gh = FakeGitHub()
     file_issues(_report(kind="crash", priority="mid", signature="ValueError in monai/x.py:f: bad"), gh, log=quiet)
     issue = gh.issues[0]
-    update_readiness(gh, issue, readiness_block(["- **Regression:** 1.4.0 passes; it fails since 1.5.0."]),
+    update_upstream_status(gh, issue, upstream_status_block(["- **Regression:** 1.4.0 passes; it fails since 1.5.0."]),
                      ["regression", "some-evidence"], [], True, log=quiet)
     assert "fails since 1.5.0" in issue["body"] and "not checked yet" not in issue["body"]
     assert {"regression", "some-evidence", "priority: high"} <= set(issue["labels"]) and "priority: mid" not in issue["labels"]
-    update_readiness(gh, issue, readiness_block(["- again"]), ["regression"], ["some-evidence"], True, log=quiet)
+    update_upstream_status(gh, issue, upstream_status_block(["- again"]), ["regression"], ["some-evidence"], True, log=quiet)
     assert "priority: high" in issue["labels"] and "some-evidence" not in issue["labels"]
     assert issue["body"].count("### Upstream status") == 1
     # a known finding keeps the block when its hit count is updated
@@ -252,8 +252,8 @@ def test_the_introducing_commit_is_kept_by_later_hits_and_searched_again_after_a
     assert gh.issues[0]["state"] == "open" and not bisect_fingerprint(gh.issues[0])
 
 
-def test_readiness_and_bisect_keep_each_others_labels():
-    from biofuzz.issues import bisect_block, readiness_block, sync_origin_labels, update_bisect, update_readiness
+def test_check_releases_and_bisect_keep_each_others_labels():
+    from biofuzz.issues import bisect_block, sync_origin_labels, update_bisect, update_upstream_status, upstream_status_block
 
     gh = FakeGitHub()
     file_issues(_report(), gh, log=quiet)
@@ -268,7 +268,7 @@ def test_readiness_and_bisect_keep_each_others_labels():
     assert calls[-1][0] == "POST" and calls[-1][2] == {"labels": ["culprit-found", "regression"]}
     issue["labels"] = [*issue["labels"], "culprit-found", "regression"]
     stale = {**issue, "labels": []}  # read before the search wrote its labels
-    update_readiness(api, stale, readiness_block(["- Not a recent regression."]), [], ["some-evidence", "regression"], False, log=quiet)
+    update_upstream_status(api, stale, upstream_status_block(["- Not a recent regression."]), [], ["some-evidence", "regression"], False, log=quiet)
     assert {"culprit-found", "regression"} <= set(gh.issues[0]["labels"])
     issue["body"] = issue["body"].replace("**Introduced by** [", "**First commit that can run this input:** [")
     sync_origin_labels(api, issue, log=quiet)

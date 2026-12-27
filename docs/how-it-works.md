@@ -16,7 +16,7 @@ Failures come in two kinds:
 Priority follows the evidence, not only the kind: an exception that the project raises on purpose
 with a message (a *validation error*) is not filed at all; a wrong result that
 needs unusual settings starts lower than one at default settings; and a finding that also fails on
-the latest release is raised one step by the readiness pass below.
+the latest release is raised one step by the check-releases pass below.
 
 A function that the project marks as deprecated (`warnings.deprecated`) is not tested: an input that
 calls it ends without a result. Projects remove these functions instead of fixing them.
@@ -145,7 +145,7 @@ still fail get a new issue.
 One function gets at most three new issues from one target's run, and one source file at most six. The others are *held* (listed in the job log)
 and filed by a later run if they still look new.
 
-Two jobs can hit a new bug at the same time and both file it. The `readiness` job then closes the newer issue. It
+Two jobs can hit a new bug at the same time and both file it. The `check-releases` job then closes the newer issue. It
 leaves both open when their *Introduced by* sections prove two bugs: one names a commit, and the other input
 failed before that commit. The `close-duplicates` workflow does the same for all projects by hand.
 
@@ -185,7 +185,7 @@ runs are in `tests.json` on the dashboard. The code is in [`biofuzz/search.py`](
 
 ## Is it worth reporting upstream?
 
-After fuzzing, the `readiness` job answers the questions a maintainer asks first, and writes the
+After fuzzing, the `check-releases` job answers the questions a maintainer asks first, and writes the
 answers into an **Upstream status** block at the top of each open issue:
 
 * **Does it affect a release?** The saved input is replayed on the last three release tags.
@@ -222,7 +222,7 @@ Two labels follow from the section:
 * `culprit-found`: one commit is named as the origin. It broke working code (**Introduced by** a commit), or it
   added the code with the bug in it (**Present since the code was added**).
 * `regression`: it used to work, however long ago it broke. An older commit gives the right answer, or the
-  readiness job finds a release that does.
+  check-releases job finds a release that does.
 
 The other answers get no `culprit-found`. Their commit is only the first one on which the bug can be seen, so
 the bug can be older. The same is true when a commit moves or renames the code at fault. An issue with the label

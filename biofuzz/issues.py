@@ -14,8 +14,8 @@ key are kept as hidden markers in the issue body, so later runs find the issue a
   hand is kept: bio-fuzz only moves a priority label it set itself.
 
 Every issue carries an *Upstream status* block that answers what a maintainer asks first: which
-releases are affected, since when, and whether default settings are enough. ``biofuzz readiness`` (see
-:mod:`biofuzz.readiness`) keeps that block current.
+releases are affected, since when, and whether default settings are enough. ``biofuzz check-releases`` (see
+:mod:`biofuzz.releases`) keeps that block current.
 Triage moves through the ``triage:`` labels: unverified, then llm-verified (set by the daily review) or
 human-verified (set by a person only), upstream-candidate, reported-upstream, fixed-upstream.
 
@@ -61,7 +61,8 @@ EVIDENCE_LABELS = {
 }
 NO_ASSERT = "This script has no `assert`. The correct result is described above."
 _PRIO_RE = re.compile(r"<!-- biofuzz-priority: (\w+) -->")
-_READY_RE = re.compile(r"<!-- biofuzz-readiness:start -->.*?<!-- biofuzz-readiness:end -->", re.DOTALL)
+# The markers keep the old name of the check-releases job: open issues contain them, and the block is found by them.
+_UPSTREAM_STATUS_RE = re.compile(r"<!-- biofuzz-readiness:start -->.*?<!-- biofuzz-readiness:end -->", re.DOTALL)
 _BISECT_RE = re.compile(r"<!-- biofuzz-bisect:start (\w*) -->.*?<!-- biofuzz-bisect:end -->", re.DOTALL)
 _ORDER = ["low", "mid", "high"]
 BEHAVIOR_CHANGE = "behavior change: "  # how the signature of such a finding starts
@@ -131,7 +132,7 @@ def _settings_lines(finding: dict) -> list[str]:
             f". The other {len(settings) - len(changed)} are at their defaults."]
 
 
-def readiness_block(lines: list[str]) -> str:
+def upstream_status_block(lines: list[str]) -> str:
     return "\n".join(["<!-- biofuzz-readiness:start -->", "### Upstream status", "", *lines, "",
                       "<!-- biofuzz-readiness:end -->"])
 
@@ -232,7 +233,7 @@ def _seen(report: dict, run_url: str) -> str:
 
 
 def body(report: dict, finding: dict, run_url: str, first_seen: str = "", hits: int | None = None,
-         readiness: str = "", how_found: str = "",
+         upstream_status: str = "", how_found: str = "",
          lookalikes: list[int] | None = None) -> str:
     project, target, kind = report["project"], finding["target"], finding["kind"]
     prio = priority(finding)
@@ -294,8 +295,8 @@ def body(report: dict, finding: dict, run_url: str, first_seen: str = "", hits: 
 
     if how_found:
         lines += ["", how_found.rstrip()]
-    lines += ["", readiness or readiness_block([
-        "- Releases affected: not checked yet (the next `readiness` run replays this input on the latest releases)."])]
+    lines += ["", upstream_status or upstream_status_block([
+        "- Releases affected: not checked yet (the next `check-releases` run replays this input on the latest releases)."])]
 
     lines += ["", "### Reproduce", ""]
     for name, text in (finding.get("files") or {}).items():
@@ -565,7 +566,7 @@ def file_issues(report: dict, api: Api, run_url: str = "", dry_run: bool = False
         m = _HITS_RE.search(old)
         hits = (int(m.group(1)) if m else 0) + int(f.get("hits", 1))
         fmt = _FORMAT_RE.search(old)
-        ready = _READY_RE.search(old)
+        ready = _UPSTREAM_STATUS_RE.search(old)
         how_match = _FOUND_RE.search(old)  # about the first time; a later run cannot tell it again
         how = how_match.group(0) if how_match else ""
         # The bug is still there but the saved input stopped failing, often because the harness now reads its
@@ -575,7 +576,7 @@ def file_issues(report: dict, api: Api, run_url: str = "", dry_run: bool = False
         if stale or (not fmt or int(fmt.group(1)) < FORMAT_VERSION) and issue_signature(issue) == sig:
             fs = _FIRST_SEEN_RE.search(old)
             new_body = body(report, f, run_url, first_seen=fs.group(1) if fs else "", hits=hits,
-                            readiness=ready.group(0) if ready else "", how_found=how)
+                            upstream_status=ready.group(0) if ready else "", how_found=how)
             introduced = _BISECT_RE.search(old)  # still true; a reopened issue below is searched again
             if introduced:
                 new_body = new_body.replace("\n### Reproduce", "\n" + introduced.group(0) + "\n\n### Reproduce", 1)
@@ -592,7 +593,7 @@ def file_issues(report: dict, api: Api, run_url: str = "", dry_run: bool = False
             done["regressed"].append((sig, url))
             log(f"reopen: #{num} ({sig})")
             if not dry_run:
-                new_body = body(report, f, run_url, hits=hits, readiness=ready.group(0) if ready else "", how_found=how)
+                new_body = body(report, f, run_url, hits=hits, upstream_status=ready.group(0) if ready else "", how_found=how)
                 new_body += "".join("\n" + m.group(0).strip() for m in _VARIANT_RE.finditer(old))
                 new_body = add_variants(new_body, f["target"], f.get("variants") or {})
                 api("PATCH", f"issues/{num}", {"state": "open", "title": title(project, f), "body": new_body})
@@ -884,11 +885,11 @@ def bisect_fingerprint(issue: dict) -> str:
 def origin_labels(text: str) -> set[str]:
     """Which of ``culprit-found`` and ``regression`` an issue's text supports.
 
-    Both the readiness and the bisect job call this with the whole text, so neither undoes the other's
+    Both the check-releases and the bisect job call this with the whole text, so neither undoes the other's
     label. ``culprit-found``: one commit broke working code, or added the code with the bug in it.
     ``regression``: an older commit or release gives the right answer. The search decides that when it
     can, because a release that refuses the input looks like one that passes in *Upstream status*."""
-    found, ready, marker = _BISECT_RE.search(text), _READY_RE.search(text), _MARKER_RE.search(text)
+    found, ready, marker = _BISECT_RE.search(text), _UPSTREAM_STATUS_RE.search(text), _MARKER_RE.search(text)
     section = found.group(0) if found else ""
     out = set()
     broke = "- **Introduced by** [" in section
@@ -948,8 +949,8 @@ def update_bisect(api: Api, issue: dict, block: str, dry_run: bool = False, log=
     sync_origin_labels(api, {**now, "number": num, "body": new}, dry_run=dry_run, log=log)
 
 
-def update_readiness(api: Api, issue: dict, block: str, add_labels: list[str], drop_labels: list[str],
-                     raise_priority: bool, dry_run: bool = False, log=print) -> None:
+def update_upstream_status(api: Api, issue: dict, block: str, add_labels: list[str], drop_labels: list[str],
+                           raise_priority: bool, dry_run: bool = False, log=print) -> None:
     """Write the Upstream status block, set the evidence labels, and raise priority on a regression.
 
     Priority is raised one step only when the label still equals the one bio-fuzz recorded in the
@@ -959,7 +960,7 @@ def update_readiness(api: Api, issue: dict, block: str, add_labels: list[str], d
     # The replays took a while: read the issue again, so that nothing written meanwhile is lost.
     now = issue if dry_run else api("GET", f"issues/{num}", None) or issue
     old = now.get("body") or ""
-    new = _READY_RE.sub(lambda _: block, old, count=1) if _READY_RE.search(old) else old.replace(
+    new = _UPSTREAM_STATUS_RE.sub(lambda _: block, old, count=1) if _UPSTREAM_STATUS_RE.search(old) else old.replace(
         "\n### Reproduce", "\n" + block + "\n\n### Reproduce", 1)
     labels = _label_names(now)
     wanted = (labels | set(add_labels)) - set(drop_labels) - ORIGIN_LABELS | origin_labels(new)
