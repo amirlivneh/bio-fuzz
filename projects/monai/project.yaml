@@ -97,4 +97,6 @@ known_when_written:
   - {match: "^wrong result: nrrd layouts: channel axis$", how: local run, targets: [nrrd_layouts]}
   - {match: "^wrong result: nrrd layouts: no directions$", how: local run, targets: [nrrd_layouts]}
   - {match: "^wrong result: nrrd layouts: short space name$", how: local run, targets: [nrrd_layouts]}
+  - {match: "^wrong result: dicom layouts: dose position$", how: local run, targets: [dicom_layouts]}
+  - {match: "^wrong result: dicom layouts: color channels$", how: local run, targets: [dicom_layouts]}
 known_issues: []
