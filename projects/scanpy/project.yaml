@@ -32,6 +32,7 @@ targets:
   trajectory: {timeout: 60}  # UMAP from PAGA positions
   matrix_types: {timeout: 60}  # neighbor graphs and diffusion maps
   graph_choice: {timeout: 60}  # UMAP and force-directed layouts
+  pseudotime_branches: {timeout: 60}  # neighbor graphs and Kendall correlations
 known_issues: []
 # Seen while the checks were written (see docs/adding-a-project.md).
 known_when_written:
@@ -54,3 +55,4 @@ known_when_written:
   - {match: "^wrong result: duplicate names: Pearson residuals$", how: local run, targets: [duplicate_names]}
   - {match: "^wrong result: (marker overlap threshold|gene pool order)$", how: read, targets: [gene_sets]}
   - {match: "^wrong result: label transfer (with own|without) PCA$", how: read, targets: [label_transfer]}
+  - {match: "^wrong result: dpt cells without a branch$", how: read, targets: [pseudotime_branches]}
