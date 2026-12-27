@@ -109,4 +109,5 @@ known_when_written:
   - {match: "^wrong result: guided gradient$", how: local run, targets: [guided_maps]}
   - {match: "^wrong result: batch maps: GradCAMpp$", how: local run, targets: [saliency_batches]}
   - {match: "^wrong result: image likelihood$", how: local run, targets: [image_likelihood]}
+  - {match: "^wrong result: split volume size$", how: local run, targets: [split_volumes]}
 known_issues: []

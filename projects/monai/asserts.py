@@ -55,6 +55,7 @@ assert difference <= {0.01 if "ScaleIntensityRange" in f["reproducer"] else 1.5}
 
 
 PROOFS = {
+    "split volume *": "\nassert found.shape == expected.shape, f\"expected {tuple(expected.shape)}, got {tuple(found.shape)}\"\nassert torch.allclose(found, expected, rtol=1e-3, atol=1e-3)\n",
     "image likelihood": "\nassert found < exact + 3, f\"expected about {exact:.2f}, got {found:.2f}\"\n",
     "batch maps: *": lambda f: None if "Error" in str(f["got"]) else "\nassert torch.allclose(found, expected, rtol=1e-3, atol=1e-9), \"the maps of the batch differ from the maps of the single images\"\n",
     "guided gradient": "\nassert difference < 0.01, f\"expected the map with guided ReLU layers, got a relative difference of {difference:.3f}\"\n",
