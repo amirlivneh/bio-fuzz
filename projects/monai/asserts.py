@@ -55,6 +55,8 @@ assert difference <= {0.01 if "ScaleIntensityRange" in f["reproducer"] else 1.5}
 
 
 PROOFS = {
+    "mean recall": "\nassert found == expected, f\"expected {expected}, got {found}\"\n",
+    "mean precision": "\nassert found == expected, f\"expected {expected}, got {found}\"\n",
     "fewer steps: *": "\nassert abs(found[0] - mean) < 0.05 + 0.1 * abs(mean) and found[1] < 1.3 * std + 0.01, f\"expected about {(mean, std)}, got {found}\"\n",
     "dicom segments: other slices": lambda f: None if "Error" in str(f["got"]) else "\nassert found == expected, f\"expected {expected}, got {found}\"\n",
     "dicom segments: palette": "\nassert found == expected, f\"expected {expected}, got {found}\"\n",

@@ -104,4 +104,5 @@ known_when_written:
   - {match: "^wrong result: fewer steps: DDPM$", how: local run, targets: [fewer_steps]}
   - {match: "^wrong result: fewer steps: DDIM$", how: local run, targets: [fewer_steps]}
   - {match: "^wrong result: fewer steps: PNDM$", how: local run, targets: [fewer_steps]}
+  - {match: "^wrong result: mean recall$", how: local run, targets: [detection_scores]}
 known_issues: []
