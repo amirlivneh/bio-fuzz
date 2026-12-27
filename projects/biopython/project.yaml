@@ -89,3 +89,6 @@ known_when_written:
   - {match: "^wrong result: cdao: tree address$", how: read, targets: [tree_files]}
   - {match: "^wrong result: copies: pickle of structure with internal coordinates$", how: local run, targets: [copies]}
   - {match: "^wrong result: copies: deepcopy of structure with internal coordinates$", how: local run, targets: [copies]}
+  - {match: "^wrong result: tree names: nexus with punctuation$", how: local run, targets: [tree_names]}
+  - {match: "^wrong result: tree names: nexus with spaces$", how: local run, targets: [tree_names]}
+  - {match: "^wrong result: tree names: taxon labels$", how: local run, targets: [tree_names]}

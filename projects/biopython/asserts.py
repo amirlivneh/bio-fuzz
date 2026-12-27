@@ -153,6 +153,8 @@ back = PhyloXML.Sequence.from_seqrecord(record).to_seqrecord()
 
 
 PROOFS = {
+    "tree names: taxon labels": "\nquotes = line.count(chr(39))\nassert quotes >= 2, f\"expected quotes around the names, got {line}\"",
+    "tree names: nexus with spaces": "\nexpected = sorted(tip.name for tip in tree.get_terminals())\nassert names == expected, f\"expected {expected}, got {names}\"",
     "copies: pickle of structure with internal coordinates": {"fails": "AttributeError"},
     "copies: deepcopy of structure with internal coordinates": {"fails": "KeyError"},
     # alignment_ops
