@@ -59,7 +59,7 @@ jobs:
       - name: Install ${{ matrix.project }} at ${{ matrix.commit }}
         run: |
           biofuzz show projects/${{ matrix.project }} --commit ${{ matrix.commit }} \
-            | jq -r '.install[]' | while read -r cmd; do echo "+ $cmd"; bash -ec "$cmd"; done
+            | jq -r '.install[]' | while read -r cmd; do echo "+ $cmd"; bash -ec "$cmd" || { sleep 30; bash -ec "$cmd"; }; done  # a second try: GitHub sometimes refuses a clone
 
       - name: Restore corpus
         uses: actions/cache/restore@v6

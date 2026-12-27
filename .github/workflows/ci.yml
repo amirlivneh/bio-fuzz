@@ -79,7 +79,7 @@ jobs:
           commit=$(git ls-remote "$(biofuzz show projects/${{ matrix.project }} | jq -r .repo)" \
             "refs/heads/$(biofuzz show projects/${{ matrix.project }} | jq -r .branch)" | cut -f1)
           biofuzz show projects/${{ matrix.project }} --commit "$commit" \
-            | jq -r '.install[]' | while read -r cmd; do echo "+ $cmd"; bash -ec "$cmd"; done
+            | jq -r '.install[]' | while read -r cmd; do echo "+ $cmd"; bash -ec "$cmd" || { sleep 30; bash -ec "$cmd"; }; done  # a second try: GitHub sometimes refuses a clone
       - name: Fuzz every target for 30 s (fails only if a harness is broken)
         run: biofuzz run projects/${{ matrix.project }} --seconds 30 --no-coverage --shard "${{ matrix.shard }}"
       - name: Summary
