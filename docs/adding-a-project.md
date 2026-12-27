@@ -102,7 +102,7 @@ input, or a bug that only empty, tiny or contrived input shows. These causes wer
 | A missed limit also makes the call run for minutes, so one bug gives a wrong result and a hang | Stop the call from inside, and report the missed limit. See `stop_after` in `projects/scikit-bio/harnesses/fuzz_pair_align.py` |
 | A gene has one value other than 0 in all cells: rounding decides whether its variance is 0 | Leave it out. Compare the spread with the size of the values, not with 0 |
 | Many slow but normal calls on one input add up to the time limit, and the hang gets the name of the call that happens to run last | Call the slow function once for each item, and only for items of a usual size. See `LONGEST` in `projects/biopython/harnesses/fuzz_motifs.py` |
-| The settings leave nothing to work on: all genes are excluded, the mask has one cell, the crop has one voxel, three zooms in a row leave no voxel | Skip these settings |
+| The settings leave nothing to work on: all genes are excluded, the mask has one cell, the crop has one voxel, three zooms in a row leave no voxel | Skip these settings. A later step can hide them, such as a padding that makes the empty image large again. See `emptied` in `projects/monai/harnesses/fuzz_inverse.py` |
 | The graph falls into parts, and the start lies in a part of one or two cells | Check that the graph is connected first |
 | The test network returns its input itself, and the function writes into the result | Return a copy, as a real network does |
 | The expected order comes from the test and not from the call | Build the expected value in the order of the arguments |
@@ -114,6 +114,8 @@ input, or a bug that only empty, tiny or contrived input shows. These causes wer
 | Two readers get one file in different ways: one opens it as UTF-8, the test decodes it as Latin-1 for the other | Give both readers the same encoding and the same line ends, for example with `io.TextIOWrapper(io.BytesIO(body))` |
 | Two calls spell one result differently, and the documentation says so: Biopython writes RNA with U for a record and with T for its sequence | Compare what both spellings mean. See `as_dna` in `projects/biopython/harnesses/fuzz_seqio_files.py` |
 | A name or a type holds only marks that the format uses itself: a sequence called `*` in ClustalW, a percent sign in a GFF3 type | Skip such names |
+| The documentation says that the default setting gives this result, and names an option that avoids it: whole numbers wrap around in MONAI's `ShiftIntensity` unless `safe=True` | Test the option that promises the right result |
+| One function is a thin wrapper of another, or several functions write through one helper: `PathologyProbNMS` and `ProbNMS` | Give them one check name. When an issue is open, use the name in its signature |
 | Another library reads a number from text, and its last digit differs: SQLite reads `-7.363178687` one rounding step lower | Put the limit of a query between two values, never on one. See `samples` in `projects/scikit-bio/harnesses/fuzz_annotations.py` |
 | Two items have equal values at a quantile, so rounding decides which one is below it, and a search starts from another point | Compare only when all values differ. See `apart` in `projects/scikit-bio/harnesses/fuzz_composition.py` |
 | More items are asked for than have a score: a gene without counts has no dispersion, so Scanpy cannot select it | Count only the items that have a score. See `scored` in `projects/scanpy/harnesses/fuzz_hvg.py` |

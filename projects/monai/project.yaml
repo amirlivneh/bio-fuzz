@@ -72,17 +72,15 @@ known_when_written:
   - {match: "^wrong result: input unchanged: RandCoarseTransform$", how: local run, targets: [inputs_kept]}
   - {match: "^wrong result: input unchanged: RandRicianNoise$", how: local run, targets: [inputs_kept]}
   - {match: "^wrong result: input unchanged: ProbNMS$", how: local run, targets: [inputs_kept]}
-  - {match: "^wrong result: input unchanged: PathologyProbNMS$", how: local run, targets: [inputs_kept]}
   - {match: "^wrong result: input unchanged: KeepLargestConnectedComponent$", how: local run, targets: [inputs_kept]}
   - {match: "^wrong result: input unchanged: FillHoles$", how: local run, targets: [inputs_kept]}
   - {match: "^wrong result: input unchanged: SignalRandDrop$", how: local run, targets: [inputs_kept]}
-  - {match: "^wrong result: input unchanged: signal partial$", how: local run, targets: [inputs_kept]}
   - {match: "^wrong result: input unchanged: VarianceMetric$", how: local run, targets: [inputs_kept]}
   - {match: "^wrong result: input unchanged: monai_to_itk_ddf$", how: local run, targets: [inputs_kept]}
   - {match: "^TypeError in .*: can't assign a tuple to a torch.FloatTensor", how: local run, targets: [inputs_kept]}
   - {match: "^wrong result: KSpaceSpikeNoise: default intensity$", how: read, targets: [inputs_kept]}
   - {match: "^wrong result: whole numbers: ScaleIntensityRange$", how: local run, targets: [number_types]}
-  - {match: "^wrong result: whole numbers: ShiftIntensity$", how: local run, targets: [number_types]}
+  - {match: '^wrong result: whole numbers: ShiftIntensity\(safe=True\)$', how: local run, targets: [number_types]}
   - {match: "^wrong result: whole numbers: RandHistogramShift$", how: local run, targets: [number_types]}
   - {match: "^wrong result: whole numbers: random smooth fields$", how: local run, targets: [number_types]}
   - {match: "^wrong result: whole numbers: SobelGradients$", how: local run, targets: [number_types]}

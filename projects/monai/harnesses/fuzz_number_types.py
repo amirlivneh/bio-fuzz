@@ -30,8 +30,9 @@ WHY = "The image holds the same values, only the number type differs. The result
 IMAGE = [
     ("ScaleIntensityRange", "T.ScaleIntensityRange(a_min={low}, a_max={high}, b_min=0.0, b_max=1.0, clip=True)"),
     ("ScaleIntensityRange", "T.ScaleIntensityRange(a_min={low}, a_max={high}, b_min=0.0, b_max=1.0)"),
-    ("ShiftIntensity", "T.ShiftIntensity(offset={low})"),
-    ("ShiftIntensity", "T.ShiftIntensity(offset=-{low})"),
+    # Without safe=True, the documentation says that values wrap around.
+    ("ShiftIntensity(safe=True)", "T.ShiftIntensity(offset={low}, safe=True)"),
+    ("ShiftIntensity(safe=True)", "T.ShiftIntensity(offset=-{low}, safe=True)"),
     ("RandHistogramShift", "T.RandHistogramShift(prob=1.0)"),
     ("random smooth fields", "T.RandSmoothFieldAdjustIntensity(spatial_size=({size}, {size}), rand_size=(4, 4), prob=1.0, gamma=(0.5, 2.0))"),
     ("random smooth fields", "T.RandSmoothFieldAdjustContrast(spatial_size=({size}, {size}), rand_size=(4, 4), prob=1.0, gamma=(0.5, 2.0))"),
@@ -130,7 +131,8 @@ def mode_boxes(p, gen):
         call, found, want = f"boxes_center_distance({form}, {form})[0]", boxes_center_distance(given, given)[0], np.sqrt(((middle[:, None] - middle[None]) ** 2).sum(-1))
     found = np.asarray(found)
     harness.code(f"boxes = np.array({boxes.tolist()})", f"found = np.asarray({call}).tolist()", "print(found)", imports=imports)
-    harness.check(np.abs(found - want).max() < 1e-3, "The center of a whole-number box loses half a pixel", check="whole numbers: box centers", expected=np.asarray(want).tolist(), got=found.tolist(),
+    room = 1 if what == "distance" else 1e-3  # a distance has the documented type of the boxes, so it is cut to a whole number
+    harness.check(np.abs(found - want).max() < room, "The center of a whole-number box loses half a pixel", check="whole numbers: box centers", expected=np.asarray(want).tolist(), got=found.tolist(),
                   why="Annotated boxes are whole numbers. A box that is converted to its center and back has another size, which moves training targets and lowers the measured overlap.")
 
 
