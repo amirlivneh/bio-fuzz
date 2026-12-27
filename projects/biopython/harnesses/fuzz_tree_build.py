@@ -29,6 +29,7 @@ from biofuzz import harness
 with harness.instrumented_imports("Bio"):
     import numpy as np
 
+    from Bio import Phylo
     from Bio.Align import Alignment, MultipleSeqAlignment
     from Bio.Phylo.BaseTree import Clade, Tree
     from Bio.Phylo.TreeConstruction import (
@@ -257,6 +258,26 @@ def mode_parsimony(p):
     check(got == want, "ParsimonyScorer returns a score that differs from an independent " + ("Sankoff" if use_cost else "Fitch") + " count", "parsimony: score", want, got)
     check(got == swapped, "The parsimony score changes with the order of the alignment rows", "parsimony: row order", got, swapped)
     check(got == other, "ParsimonyScorer gives another score for an Alignment than for a MultipleSeqAlignment of the same rows", "parsimony: Alignment input", got, other)
+    if all(clade.branch_length for clade in tree.find_clades() if clade is not tree.root):  # a midpoint needs lengths
+        unchanged_arguments(tree, names[::-1], seqs[::-1])
+
+
+def unchanged_arguments(tree, names, seqs):
+    """A score is a number about a tree and an alignment. Neither of them changes."""
+    lines = [f"tree = Phylo.read(io.StringIO({tree.format('newick').strip()!r}), 'newick')",
+             f"rows = MultipleSeqAlignment([SeqRecord(Seq(s), id=n) for n, s in {list(zip(names, seqs))!r}])",
+             "expected = [row.id for row in rows], tree.format('newick')",
+             "ParsimonyScorer().get_score(tree, rows)",
+             "got = [row.id for row in rows], tree.format('newick')"]
+    harness.code(*lines, "print(expected, got)",
+                 imports=["import io", "from Bio import Phylo", "from Bio.Align import MultipleSeqAlignment", "from Bio.Phylo.TreeConstruction import ParsimonyScorer",
+                          "from Bio.Seq import Seq", "from Bio.SeqRecord import SeqRecord"])
+    space = {"io": io, "Phylo": Phylo, "MultipleSeqAlignment": MultipleSeqAlignment, "SeqRecord": SeqRecord, "Seq": Seq, "ParsimonyScorer": ParsimonyScorer}
+    exec("\n".join(lines), space)  # noqa: S102 -- source from the lines above
+    harness.check(space["got"] == space["expected"], "ParsimonyScorer.get_score sorts the rows of the alignment it gets and moves the root of the tree",
+                  check="parsimony: changed arguments", expected=space["expected"], got=space["got"], priority=harness.MID,
+                  why="The method only reports a score, and its documentation mentions no change. Afterwards, the rows of the alignment are in another order, "
+                      "so lists that belong to the rows, such as species or colors, no longer match. An unrooted tree has a new root.")
 
 
 def mode_search(p):

@@ -153,6 +153,7 @@ back = PhyloXML.Sequence.from_seqrecord(record).to_seqrecord()
 
 
 PROOFS = {
+    "parsimony: changed arguments": "\nassert got == expected, got\n",
     "duplex strands: *": '\nassert abs(found - expected) < 0.3, f"expected {expected}, got {found}"\n',
     "tree methods: consensus": '\nassert found == expected, f"expected {expected}, got {found}"\n',
     "tree methods: upgma": '\nassert np.allclose(found, expected, atol=1e-3), f"expected {expected}, got {found}"\n',
