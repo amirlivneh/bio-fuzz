@@ -55,6 +55,7 @@ assert difference <= {0.01 if "ScaleIntensityRange" in f["reproducer"] else 1.5}
 
 
 PROOFS = {
+    "slide map same names": "\nassert error is None and found == expected, \"the slides do not get one map each\"\n",
     "nnunet batches: *": "\nassert found_spacing is not None and np.allclose(found_spacing, spacing, atol=1e-4) and np.array_equal(found, expected), \"nnU-Net gets a wrong spacing or too few images\"\n",
     "gpu readers: *": "\nassert not isinstance(found, str) and found.shape == expected.shape and np.allclose(found, expected, rtol=1e-4, atol=1e-3), \"to_gpu=True does not give the same image\"\n",
     "loader seeds: new loader": "\nassert first != second, f\"expected new random numbers, got {second} again\"",

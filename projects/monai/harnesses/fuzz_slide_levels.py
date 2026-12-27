@@ -5,7 +5,7 @@ A slide holds the same picture at several levels. In the test slide, the colors 
 ``PatchWSIDataset`` takes the center of each patch, so the mean color must give that center at every level.
 ``SlidingPatchWSIDataset`` lists its patches itself, and each patch must show the place that its metadata names.
 ``ProbMapProducer`` turns the output of a network for these patches into a map. The network here returns the mean red color, so
-each value in the map must give its own row.
+each value in the map must give its own row. Slides with the same file name in different folders need separate maps.
 """
 
 import atexit
@@ -82,6 +82,9 @@ def probability_map(p) -> None:
              f"patches = SlidingPatchWSIDataset([{{'image': 'slide.tif'}}], patch_size={size}, patch_level={level}, mask_level={mask_level}, overlap={overlap}, reader='tifffile'{keys})",
              f"evaluator = SupervisedEvaluator(device=torch.device('cpu'), val_data_loader=DataLoader(patches, batch_size={batch}), network=RedNet(), decollate=False)",
              "ProbMapProducer(output_dir='maps', dtype=np.float32).attach(evaluator)"]
+    if p.int(0, 3) == 3:
+        two_patients(mask_level, size, batch)
+        return
     if not keys:
         harness.code(*lines, "evaluator.run()", imports=MAP_IMPORTS)
         space = run(lines, imports=None)
@@ -104,6 +107,37 @@ def probability_map(p) -> None:
                   priority=harness.HIGH)
     harness.check(np.abs(values - rows).max() <= 2**level + 2**mask_level + 1, "The probability map of a slide puts values at another place than their patches", check="slide map place",
                   expected="each value in its own row", got="other rows", priority=harness.HIGH)
+
+
+def two_patients(mask_level, size, batch) -> None:
+    """Each patient has a folder, and the slides have the same file name. Each slide needs its own map."""
+    lines = [
+        "work = tempfile.mkdtemp()", "slides = []", "for patient, color in (('patient1', 50), ('patient2', 200)):", "    os.makedirs(f'{work}/{patient}')", "    slides.append(f'{work}/{patient}/slide.tif')",
+        "    with tifffile.TiffWriter(slides[-1]) as file:  # one color, at levels 0, 1 and 2", "        for scale in (1, 2, 4):",
+        "            file.write(np.full((512 // scale, 512 // scale, 3), color, 'uint8'), tile=(64, 64), photometric='rgb', subfiletype=int(scale > 1))",
+        "class MeanColor(torch.nn.Module):", "    def forward(self, x):", "        return x.float().mean((1, 2, 3)).reshape(-1, 1)",
+        f"patches = SlidingPatchWSIDataset([{{'image': slide}} for slide in slides], patch_size={size}, patch_level=2, mask_level={mask_level}, reader='tifffile', "
+        "additional_meta_keys=('mask_location', 'name'))",
+        f"evaluator = SupervisedEvaluator(device=torch.device('cpu'), val_data_loader=DataLoader(patches, batch_size={batch}), network=MeanColor(), decollate=False)",
+        "ProbMapProducer(output_dir=f'{work}/maps', dtype=np.float32).attach(evaluator)", "try:", "    evaluator.run()", "    error = None", "except KeyError as e:", "    error = f'KeyError: {e}'",
+        "found = [np.unique(np.load(file)[np.load(file) > 0]).round().tolist() for file in sorted(glob.glob(f'{work}/maps/**/*.npy', recursive=True))]", "expected = [[50.0], [200.0]]  # one map for each slide",
+        "print('error', error)", "print('expected', expected, 'found', found)",
+    ]
+    imports = ["import glob", "import os", "import tempfile", *MAP_IMPORTS]
+    harness.code(*lines, imports=imports)
+    space = {}
+    logging.disable(logging.CRITICAL)
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            exec("\n".join(imports), space)  # noqa: S102 -- source from the lines above
+            space["tempfile"] = type("T", (), {"mkdtemp": staticmethod(lambda: folder)})
+            exec("\n".join(lines), space)  # noqa: S102
+    finally:
+        logging.disable(logging.NOTSET)
+    harness.check(space["error"] is None and space["found"] == space["expected"], "ProbMapProducer mixes the maps of slides with the same file name in different folders", check="slide map same names",
+                  expected=space["expected"], got=space["error"] or space["found"], priority=harness.MID,
+                  why="The slide datasets name each slide by its file name without the folder, and ProbMapProducer keeps one map for each name. With one folder for each patient, "
+                      "the patches of all patients go into one map, and the run stops with a KeyError.")
 
 
 def run(lines, imports=IMPORTS) -> dict:
