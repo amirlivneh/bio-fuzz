@@ -19,4 +19,6 @@ targets:
 known_when_written:  # bugs already seen when their check was written: see "How it was found" in docs/how-it-works.md
   - {match: "^wrong result: copies: copy.deepcopy of a view$", how: local run, targets: [copies]}
   - {match: "^wrong result: values of a view: stored in a table$", how: local run, targets: [view_values]}
+  - {match: "^wrong result: text names: Entrez numbers$", how: local run, targets: [text_names]}
+  - {match: "^wrong result: text names: names with a comma$", how: local run, targets: [text_names]}
 known_issues: []
