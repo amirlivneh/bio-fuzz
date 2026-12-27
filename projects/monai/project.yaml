@@ -137,4 +137,5 @@ known_when_written:
   - {match: "^wrong result: flash attention temperature$", how: read, targets: [inference_extras]}
   - {match: "^wrong result: (thin volume patches|overlap count overflow)$", how: read, targets: [inference_extras]}
   - {match: "^wrong result: (masked statistics per channel|coordinates of whole-number images|growing holes|inverted 8-bit image|padding of channels|small objects in nested classes|weighted crops of a large volume|foreground crops of a wide image|foreground of a wide image|names of copied items)$", how: read, targets: [image_values]}
+  - {match: "^wrong result: (one file for each DICOM series|rows of a joined table|cache after a changed transform|saved time points)$", how: read, targets: [result_files]}
 known_issues: []

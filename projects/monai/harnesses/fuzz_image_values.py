@@ -26,7 +26,7 @@ logging.disable(logging.WARNING)
 torch.set_num_threads(1)
 
 MODES = ["masked_stats", "coordinates", "hole_sizes", "inverted", "pad_channels", "nested_classes", "large_weights", "wide_images", "copies"]
-IMPORTS = ["import numpy as np", "from monai import transforms"]
+IMPORTS = ["import numpy as np", "import torch", "from monai import transforms"]
 
 
 def run(lines):
@@ -152,7 +152,7 @@ def mode_wide_images(p):
     width = p.int(34_000, 60_000) if crop else p.int(66_000, 90_000)
     lines = [f"label = np.zeros((1, 8, {width}), dtype=np.uint8)", f"label[:, 2:6, {width - 300}:{width - 200}] = 1"]
     if crop:
-        lines += ["expected = [1, 4, 100]", "try:", "    got = list(transforms.CropForeground()(label).shape)",
+        lines += ["expected = [1, 4, 100]", "try:", "    got = list(transforms.CropForeground()(torch.from_numpy(label)).shape)",
                   "except OverflowError as error:", "    got = f'{type(error).__name__}: {error}'"]
         want, got = run(lines)
         harness.check(got == want, "CropForeground fails when the foreground lies beyond pixel 32,767", check="foreground of a wide image", expected=want, got=got, priority=harness.MID,
