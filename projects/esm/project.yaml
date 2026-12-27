@@ -54,3 +54,5 @@ known_when_written:
   - {match: "^wrong result: rmsd: per residue$", how: read, targets: [comparisons]}
   - {match: "^wrong result: pdb numbering: insertion codes$", how: local run, targets: [pdb_numbering]}
   - {match: "^wrong result: pdb numbering: numbers of the authors$", how: local run, targets: [pdb_numbering]}
+  - {match: "^wrong result: modified residues: from_mmcif$", how: local run, targets: [modified_residues]}
+  - {match: "^wrong result: modified residues: from_pdb$", how: local run, targets: [modified_residues]}
