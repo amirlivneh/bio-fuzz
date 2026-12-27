@@ -112,3 +112,7 @@ known_when_written:
   - {match: "^wrong result: search outputs: blast xml2$", how: local run, targets: [search_outputs]}
   - {match: "^wrong result: search outputs: blast xml2 without hits$", how: local run, targets: [search_outputs]}
   - {match: "^wrong result: search outputs: needle$", how: local run, targets: [search_outputs]}
+  - {match: "^wrong result: hhsuite profiles: SearchIO insertions$", how: local run, targets: [hhsuite_profiles]}
+  - {match: "^wrong result: hhsuite profiles: Align insertions$", how: local run, targets: [hhsuite_profiles]}
+  - {match: "^wrong result: hhsuite profiles: Align query profile$", how: local run, targets: [hhsuite_profiles]}
+  - {match: "^wrong result: hhsuite profiles: Align short header$", how: local run, targets: [hhsuite_profiles]}
