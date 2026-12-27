@@ -55,6 +55,8 @@ assert difference <= {0.01 if "ScaleIntensityRange" in f["reproducer"] else 1.5}
 
 
 PROOFS = {
+    "peaks without smoothing": "\nassert all(abs(g - e) <= 4 for g, e in zip(got, expected)), f'the first peak is at {got}, the lesion is at {expected}'",
+    "occlusion activation": "\nassert expected[0] - 0.01 <= got[0] <= expected[1] - 0.05 and got[1] <= expected[1] + 0.01, f'the map goes from {got[0]} to {got[1]}, expected values between {expected[0]} and {expected[1]}'",
     "notch filter clips the signal": "\nassert abs(got - expected) <= 0.03, f'the highest value is {got}, SciPy gives {expected}'",
     "click after resampling": "\nassert all(abs(g - e) <= 2.5 for g, e in zip(got, expected)), f\"expected a click near {expected}, got {got}\"\n",
     "nuclei numbers": "\nassert found == expected, f\"expected {expected}, got {found}\"\n",

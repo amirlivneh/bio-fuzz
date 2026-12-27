@@ -131,4 +131,6 @@ known_when_written:
   - {match: "^wrong result: partial wave replaces the signal$", how: local run, targets: [ecg_signals]}
   - {match: "^wrong result: one channel loses its axis$", how: read, targets: [ecg_signals]}
   - {match: "^wrong result: notch filter clips the signal$", how: read, targets: [ecg_signals]}
+  - {match: "^wrong result: peaks without smoothing$", how: local run, targets: [peaks_and_maps]}
+  - {match: "^wrong result: occlusion activation$", how: read, targets: [peaks_and_maps]}
 known_issues: []
