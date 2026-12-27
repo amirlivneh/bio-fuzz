@@ -143,4 +143,5 @@ known_when_written:
   - {match: "^wrong result: (squeeze layer once per block|layers of Quicknat|smallest object of SplitLabeld|reconstruction from the click|strided and dilated unit|dropout of VNet|layers of the HoVerNet decoders|response normalization of MedNeXt|attention of SPADEDiffusionModelUNet|nuclei above number 255)$", how: read, targets: [unused_options]}
   - {match: "^wrong result: codebook: first training step$", how: read, targets: [codebook]}
   - {match: "^wrong result: loader seeds: (new loader|processes)$", how: read, targets: [loader_seeds]}
+  - {match: "^wrong result: gpu readers: (scaled nifti|canonical nifti|compressed dicom|color dicom)$", how: read, targets: [gpu_readers]}
 known_issues: []

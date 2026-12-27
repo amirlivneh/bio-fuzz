@@ -55,6 +55,7 @@ assert difference <= {0.01 if "ScaleIntensityRange" in f["reproducer"] else 1.5}
 
 
 PROOFS = {
+    "gpu readers: *": "\nassert not isinstance(found, str) and found.shape == expected.shape and np.allclose(found, expected, rtol=1e-4, atol=1e-3), \"to_gpu=True does not give the same image\"\n",
     "loader seeds: new loader": "\nassert first != second, f\"expected new random numbers, got {second} again\"",
     "loader seeds: processes": "\nassert different == len(values), f\"expected {len(values)} different random numbers, got {different}\"",
     "codebook: first training step": "\nassert second >= first / 2, f\"expected about {first} codes in use, got {second}\"",
