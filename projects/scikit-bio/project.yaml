@@ -58,3 +58,4 @@ known_when_written:
   - {match: "^wrong result: vegan results: rda proportion_explained$", how: local run, targets: [vegan_results]}
   - {match: "^wrong result: vegan results: permdisp$", how: local run, targets: [vegan_results]}
   - {match: "^wrong result: cca: biplot scores$", how: local run, targets: [ordination]}
+  - {match: "^wrong result: deep sample: (esty_ci|mcintosh|ace of a BIOM table)$", how: local run, targets: [deep_samples]}

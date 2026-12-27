@@ -16,6 +16,7 @@ def blast_column(name):
 
 
 PROOFS = {
+    "deep sample: *": "\nassert same, (expected, got)\n",
     "*: biplot scores": '\nassert np.allclose(found, expected, atol=1e-3), f"expected {expected}, got {found}"\n',
     "vegan results: *": '\nassert np.allclose(found, expected, rtol=1e-3, atol=1e-6), f"expected {expected}, got {found}"\n',
     "gff layouts: *": lambda f: None if "Error" in str(f["got"]) else f"\nexpected = {f['expected']!r}\nassert features == expected, f\"expected {{expected}}, got {{features}}\"\n",
