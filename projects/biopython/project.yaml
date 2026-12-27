@@ -119,3 +119,5 @@ known_when_written:
   - {match: "^wrong result: hhsuite profiles: Align short header$", how: local run, targets: [hhsuite_profiles]}
   - {match: "^wrong result: paml models: parameter list$", how: local run, targets: [paml_models]}
   - {match: "^wrong result: dn ds fit: ML$", how: local run, targets: [dn_ds_fit]}
+  - {match: "^wrong result: tree methods: consensus$", how: local run, targets: [tree_methods]}
+  - {match: "^wrong result: tree methods: upgma$", how: local run, targets: [tree_methods]}
