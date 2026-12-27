@@ -29,6 +29,8 @@ install:
   # The integrations target: experiment tracking (mlflow), the LMDB cache, ONNX export and its check with
   # ONNX Runtime, Zarr patch merging and video files (OpenCV).
   - pip install mlflow lmdb onnx onnxruntime onnxscript zarr opencv-python-headless psutil
+  # torchaudio: the notch filter in the ecg_signals target. The CPU build works with newer PyTorch versions too.
+  - pip install --no-deps torchaudio --index-url https://download.pytorch.org/whl/cpu
 # Per-target settings: see projects/chemprop/project.yaml for the list.
 targets:
   network_zoo: {timeout: 90}  # builds and runs whole networks; a HoVerNet input takes about 30 s
@@ -125,4 +127,8 @@ known_when_written:
   - {match: "^wrong result: click after resampling$", how: read, targets: [click_tools]}
   - {match: "^wrong result: click window (size|whole axis)$", how: read, targets: [click_tools]}
   - {match: "^wrong result: (restore a slice|tall scan slices)$", how: read, targets: [click_tools]}
+  - {match: "^wrong result: signal shift across channels$", how: read, targets: [ecg_signals]}
+  - {match: "^wrong result: partial wave replaces the signal$", how: local run, targets: [ecg_signals]}
+  - {match: "^wrong result: one channel loses its axis$", how: read, targets: [ecg_signals]}
+  - {match: "^wrong result: notch filter clips the signal$", how: read, targets: [ecg_signals]}
 known_issues: []

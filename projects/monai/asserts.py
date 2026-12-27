@@ -55,6 +55,7 @@ assert difference <= {0.01 if "ScaleIntensityRange" in f["reproducer"] else 1.5}
 
 
 PROOFS = {
+    "notch filter clips the signal": "\nassert abs(got - expected) <= 0.03, f'the highest value is {got}, SciPy gives {expected}'",
     "click after resampling": "\nassert all(abs(g - e) <= 2.5 for g, e in zip(got, expected)), f\"expected a click near {expected}, got {got}\"\n",
     "nuclei numbers": "\nassert found == expected, f\"expected {expected}, got {found}\"\n",
     "nuclei small image": "\nassert found == expected, f\"expected {expected} pixels, got {found}\"\n",
