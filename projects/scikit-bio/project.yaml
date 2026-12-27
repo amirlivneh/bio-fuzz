@@ -49,3 +49,6 @@ known_when_written:
   - {match: "^wrong result: alpha_diversity: number type .finite Simpson.$", how: local run, targets: [number_types]}
   - {match: "^wrong result: copies: pickle, after a write$", how: local run, targets: [copies]}
   - {match: "^wrong result: copies: pickle, with features$", how: local run, targets: [copies]}
+  - {match: "^wrong result: sample order: rda$", how: local run, targets: [sample_order]}
+  - {match: "^wrong result: sample order: cca$", how: local run, targets: [sample_order]}
+  - {match: "^wrong result: sample order: mmvec$", how: local run, targets: [sample_order]}

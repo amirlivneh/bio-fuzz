@@ -260,6 +260,7 @@ Every Scanpy target fuzzes the settings preset too (`scanpy-v1` and `scanpy-v2-p
 | `settings` | settings that no other target changes: `permdisp` of a distance matrix vs the ANOVA of the distances to the group centers, `paired_subsamples` with missing values, output formats of the ordination methods, gap characters in `align_score`, row labels after `append` and `extend`, RNA with other genetic codes, `to_regex` with a capture group |
 | `number_types` | Every measure of alpha and beta diversity for int32 and uint32 counts, some above 46,340 reads, vs the same counts in int64 |
 | `copies` | Matrices, ordinations, trees, metadata, sequences and alignments through `pickle`, `copy.copy` and `copy.deepcopy`, new, after a write and with annotated features: the copy holds the same data |
+| `sample_order` | Eleven statistics on two labelled tables (RDA, CCA, MMvec, PERMANOVA, ANCOM and others) with the samples of the second table in another order: the same result, or an error |
 | `tree_build` | NJ and BioNJ vs plain implementations, UPGMA vs SciPy; GME, BME, NNI and SPR vs least squares or balanced branch lengths, and no better swap is left |
 | `compact_tree` | `BPTree` navigation, batches with both engines, shearing and conversion vs a plain tree; Newick names in quotes; jplace edge numbers |
 | `diversity` | 27 alpha metrics and 16 distances vs their formulas; Faith's PD, `phydiv` and UniFrac vs sums over the branches, with both engines and in blocks |
