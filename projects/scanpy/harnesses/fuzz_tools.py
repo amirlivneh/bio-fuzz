@@ -366,6 +366,8 @@ def overlap(p, adata):
         else:
             count = 100
         data_set = set(list(res[grp])[:count])
+        if top is None and threshold is not None and any((adjusted[grp] < min(max(threshold, 0), 1))[count:]):
+            return  # significant genes at the end of the ranking: see the target marker_threshold
         for rk, rs in ref.items():
             inter = len(data_set & rs)
             if method == "overlap_count":
