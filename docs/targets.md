@@ -305,6 +305,7 @@ Every Scanpy target fuzzes the settings preset too (`scanpy-v1` and `scanpy-v2-p
 | `dssp_gaps` | `DsspApp` with proteins in which residues lack a backbone atom, against a small program that writes the lines of DSSP 4: one value for each residue |
 | `mmseqs_program` | the real MMseqs2 program: alignments of a nucleotide search, the best of several alignments of one pair, MSAs of a query that is in the database |
 | `large_structures` | RMSD, distance RMSD, radius of gyration, center of mass and centroid of 3,500 to 200,000 atoms, for one model and for a stack: the value of the formula in 64-bit numbers |
+| `surface_points` | the points of `solvent_accessible_surface` and `solvent_excluded_surface`: their distance to every atom, the water molecule that touches each point, the area of two atoms from its formula, the area from `sasa`, and the same points when only some atoms are chosen |
 | `gff_layouts` | GFF3 files in the layouts of NCBI, Ensembl, Prokka and MAKER (directives, sequence section, final semicolon, no attributes, escaped punctuation): the reader returns the features of the file |
 | `settings` | settings that no other target changes: CIGAR strings of alignments with the rows in another order, profile scores with other background frequencies, repeated names in FASTA and FASTQ files, steps of `partial_charges`, selectors without the alphabet check, `sasa` with the points of the caller |
 
