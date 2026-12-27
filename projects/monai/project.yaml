@@ -113,4 +113,5 @@ known_when_written:
   - {match: "^wrong result: grid distortion rows$", how: local run, targets: [grid_cells]}
   - {match: "^wrong result: slide patch center$", how: local run, targets: [slide_levels]}
   - {match: "^wrong result: aperio thumbnail as level$", how: local run, targets: [aperio_slides]}
+  - {match: "^wrong result: slide map name$", how: local run, targets: [slide_levels]}
 known_issues: []

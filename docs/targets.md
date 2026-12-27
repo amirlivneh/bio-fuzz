@@ -70,7 +70,7 @@
 | `image_likelihood` | `DiffusionInferer.get_likelihood` with the best possible model for normally distributed pixels: close to the exact likelihood |
 | `split_volumes` | The MAISI autoencoder with `num_splits`: the same encoded and decoded volumes as without splits |
 | `grid_cells` | `GridDistortion` with sizes that are not a multiple of the number of cells: positions never go backwards |
-| `slide_levels` | `PatchWSIDataset` and `SlidingPatchWSIDataset` at each resolution level: patches show the requested place |
+| `slide_levels` | `PatchWSIDataset` and `SlidingPatchWSIDataset` at each resolution level, and `ProbMapProducer` on their patches: patches and map values are at the requested place |
 | `aperio_slides` | `WSIReader` with slides in the Aperio layout (thumbnail between the levels): sizes, ratios and patch places |
 | `seeds` | Forty random transforms, alone, as dictionary transforms and in `Compose`: the same seed gives the same result, whatever else draws random numbers |
 | `copies` | Twelve networks copied with `copy.deepcopy` or `pickle`, new, after a training step and after an evaluation step: the copy works and predicts the same |

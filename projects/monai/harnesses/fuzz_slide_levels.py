@@ -4,9 +4,12 @@
 A slide holds the same picture at several levels. In the test slide, the colors of each pixel give its position at level 0.
 ``PatchWSIDataset`` takes the center of each patch, so the mean color must give that center at every level.
 ``SlidingPatchWSIDataset`` lists its patches itself, and each patch must show the place that its metadata names.
+``ProbMapProducer`` turns the output of a network for these patches into a map. The network here returns the mean red color, so
+each value in the map must give its own row.
 """
 
 import atexit
+import logging
 import os
 import shutil
 import tempfile
@@ -17,13 +20,18 @@ from biofuzz import harness
 with harness.instrumented_imports("monai"):
     import numpy as np
     import tifffile
+    import torch
 
-    from monai.data import PatchWSIDataset, SlidingPatchWSIDataset
+    from monai.data import DataLoader, PatchWSIDataset, SlidingPatchWSIDataset
+    from monai.engines import SupervisedEvaluator
+    from monai.handlers import ProbMapProducer
 
 warnings.filterwarnings("ignore")
 FOLDER = tempfile.mkdtemp(prefix="slide-levels-")
 atexit.register(shutil.rmtree, FOLDER, ignore_errors=True)
 IMPORTS = ["import numpy as np", "import tifffile", "from monai.data import PatchWSIDataset, SlidingPatchWSIDataset"]
+MAP_IMPORTS = ["import numpy as np", "import tifffile", "import torch", "from monai.data import DataLoader, SlidingPatchWSIDataset", "from monai.engines import SupervisedEvaluator",
+               "from monai.handlers import ProbMapProducer"]
 SLIDE = [
     "def level_image(scale):  # red = row / 2, green = column / 2, in pixels of level 0",
     "    rows, columns = np.mgrid[:512 // scale, :512 // scale] * scale // 2",
@@ -66,15 +74,51 @@ def sliding(p) -> None:
                   expected="the place in the metadata", got="another place", priority=harness.HIGH)
 
 
-def run(lines) -> dict:
-    harness.code(*lines, 'print("expected", expected, "got", found)', imports=IMPORTS)
-    space = {"np": np, "tifffile": tifffile, "PatchWSIDataset": PatchWSIDataset, "SlidingPatchWSIDataset": SlidingPatchWSIDataset}
-    source = "\n".join(lines).replace("'slide.tif'", repr(os.path.join(FOLDER, "slide.tif")))
+def probability_map(p) -> None:
+    level, mask_level = p.int(0, 2), p.int(0, 2)
+    size, overlap, batch = p.pick([32, 64]), p.pick([0.0, 0.5]), p.int(1, 9)
+    keys = p.pick(["", ", additional_meta_keys=('mask_location', 'name')"])
+    lines = [*SLIDE, "", "class RedNet(torch.nn.Module):  # returns the mean row of each patch", "    def forward(self, x):", "        return 2 * x[:, 0].float().mean((1, 2)).reshape(-1, 1)", "",
+             f"patches = SlidingPatchWSIDataset([{{'image': 'slide.tif'}}], patch_size={size}, patch_level={level}, mask_level={mask_level}, overlap={overlap}, reader='tifffile'{keys})",
+             f"evaluator = SupervisedEvaluator(device=torch.device('cpu'), val_data_loader=DataLoader(patches, batch_size={batch}), network=RedNet(), decollate=False)",
+             "ProbMapProducer(output_dir='maps', dtype=np.float32).attach(evaluator)"]
+    if not keys:
+        harness.code(*lines, "evaluator.run()", imports=MAP_IMPORTS)
+        space = run(lines, imports=None)
+        logging.disable(logging.CRITICAL)
+        try:
+            space["evaluator"].run()
+            error = None
+        except KeyError as e:
+            error = f"KeyError: {e}"
+        finally:
+            logging.disable(logging.NOTSET)
+        harness.check(error is None, "ProbMapProducer fails with the default settings of SlidingPatchWSIDataset", check="slide map name", expected="a probability map", got=error, priority=harness.MID,
+                      why="SlidingPatchWSIDataset copies the location, size and count for the map to the metadata, but not the name of the slide. MaskedPatchWSIDataset copies the name.")
+        return
+    lines += ["evaluator.run()", "result = np.load('maps/slide.npy')", "expected = len(patches)", "found = int((result > 0).sum())"]
+    space = run(lines, imports=MAP_IMPORTS)
+    rows = np.argwhere(space["result"] > 0)[:, 0] * 2**mask_level
+    values = space["result"][space["result"] > 0]
+    harness.check(space["found"] == space["expected"], "The probability map of a slide has another number of values than patches", check="slide map count", expected=space["expected"], got=space["found"],
+                  priority=harness.HIGH)
+    harness.check(np.abs(values - rows).max() <= 2**level + 2**mask_level + 1, "The probability map of a slide puts values at another place than their patches", check="slide map place",
+                  expected="each value in its own row", got="other rows", priority=harness.HIGH)
+
+
+def run(lines, imports=IMPORTS) -> dict:
+    if imports:
+        harness.code(*lines, 'print("expected", expected, "got", found)', imports=imports)
+    space = {"np": np, "tifffile": tifffile, "PatchWSIDataset": PatchWSIDataset, "SlidingPatchWSIDataset": SlidingPatchWSIDataset, "torch": torch,
+             "DataLoader": DataLoader, "SupervisedEvaluator": SupervisedEvaluator, "ProbMapProducer": ProbMapProducer}
+    source = "\n".join(lines)
+    for name in ("slide.tif", "maps", "maps/slide.npy"):
+        source = source.replace(repr(name), repr(os.path.join(FOLDER, name)))
     exec(source, space)  # noqa: S102 -- source from the lines above
     return space
 
 
-MODES = [centers, sliding]
+MODES = [centers, sliding, probability_map]
 
 
 def test_one_input(data: bytes) -> None:
