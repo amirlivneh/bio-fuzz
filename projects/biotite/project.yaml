@@ -38,3 +38,4 @@ known_when_written:
   - {match: "^wrong result: gff layouts: trailing semicolon$", how: local run, targets: [gff_layouts]}
   - {match: "^wrong result: dcd boxes: CHARMM$", how: local run, targets: [dcd_boxes]}
   - {match: "^wrong result: pdb simulation: altloc without elements$", how: local run, targets: [pdb_simulation]}
+  - {match: "^wrong result: dssp gaps: number of residues$", how: local run, targets: [dssp_gaps]}
