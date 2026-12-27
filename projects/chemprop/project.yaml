@@ -72,3 +72,4 @@ known_issues:
 # Seen while the checks were written (see docs/adding-a-project.md).
 known_when_written:
   - {match: "^wrong result: ence: missing targets$", how: local run, targets: [options]}
+  - {match: "^wrong result: loader: class balance$", how: local run, targets: [loaders]}

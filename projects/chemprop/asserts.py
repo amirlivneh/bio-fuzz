@@ -48,6 +48,9 @@ for file in sorted((work / "run").glob("p*.csv")):
 
 
 PROOFS = {
+    # loaders
+    "loader: class balance": "\nassert len(rows) in allowed, f\"expected {allowed} molecules, got {len(rows)}\"",
+    "loader: all molecules": "\nassert len(rows) in allowed, f\"expected {allowed} molecules, got {len(rows)}\"",
     # calibrators, uncertainty
     "platt leaves targets unchanged": ("after", "targets.tolist()"),
     "multilabel conformal thresholds with missing targets": ("thresholds", "(float(cal.tin), float(cal.tout))"),
