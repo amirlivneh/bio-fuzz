@@ -296,6 +296,7 @@ Every Scanpy target fuzzes the settings preset too (`scanpy-v1` and `scanpy-v2-p
 | `copies` | Matrices, ordinations, trees, metadata, sequences and alignments through `pickle`, `copy.copy` and `copy.deepcopy`, new, after a write and with annotated features: the copy holds the same data |
 | `sample_order` | Eleven statistics on two labelled tables (RDA, CCA, MMvec, PERMANOVA, ANCOM and others) with the samples of the second table in another order: the same result, or an error |
 | `number_names` | Diversity, distance tests, ordination, differential abundance, trees and saved files for tables whose rows, columns and groups have numbers as names: the same values as with text |
+| `vegan_results` | Two statistics that follow R's vegan package on tables of species counts: the variance that each RDA axis explains, and the PERMDISP F value for five distances, both computed again by hand |
 | `gff_layouts` | GFF3 files in the layouts of NCBI, Ensembl, Prokka and MAKER (directives, sequence section, final semicolon, no attributes, escaped punctuation): the reader returns the features of the file |
 | `tree_build` | NJ and BioNJ vs plain implementations, UPGMA vs SciPy; GME, BME, NNI and SPR vs least squares or balanced branch lengths, and no better swap is left |
 | `compact_tree` | `BPTree` navigation, batches with both engines, shearing and conversion vs a plain tree; Newick names in quotes; jplace edge numbers |
