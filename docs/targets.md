@@ -179,6 +179,7 @@ Every Scanpy target fuzzes the settings preset too (`scanpy-v1` and `scanpy-v2-p
 | `marker_groups` | `rank_genes_groups` on groups that each have one planted marker gene: every method puts it first in the table of its group, for any category order, plain strings, a subset of the groups, a reference group and a view |
 | `cell_order` | Eleven deterministic steps (gene selection, normalization, scaling, quality measures, marker genes, group means) on an object and on the same object with its cells or genes in another order: the same values for each name |
 | `destinations` | Seventeen functions with `use=` (input from a layer) and `out=` (results written to a chosen place, on objects and views): the same values as from `X`, in the right place, and no other part changes |
+| `number_groups` | Marker genes, plots, dendrograms, PAGA, batch correction and other steps for clusters named by numbers: the same values as for clusters named by letters |
 | `options` | options that no other target sets: `highly_variable_genes` with `filter_unexpressed_genes` vs a table without those genes, and with all four cutoffs; `aggregate(keep_sparse=...)`; the limits of `filter_rank_genes_groups` with `compare_abs`; `score_genes` with and without `ctrl_as_ref`; `pca(return_info=True)` |
 | `settings` | settings that no other target changes: `morans_i` and `gearys_c` with `use_graph` vs their formula, `leiden` and `draw_graph` with a given `adjacency`, other names in `calculate_qc_metrics`, chunk sizes for Pearson residuals, `dendrogram` with `optimal_ordering` |
 
