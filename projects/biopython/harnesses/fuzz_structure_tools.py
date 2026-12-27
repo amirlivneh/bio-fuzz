@@ -1258,6 +1258,7 @@ def symmetry_copy(p):
                  "chain = np.round(np.cumsum(steps, axis=0) + [10.0, 20.0, 5.0], 3)", f"turn = np.array({turn.tolist()!r})  # {degrees} degrees about {axis}",
                  f"copy = np.round(chain @ turn.T + {shift!r} + {noise} * np.random.default_rng({seed + 1}).normal(size=({n}, 3)), 3)", f"sup = {name}()", "sup.set(chain, copy)", "sup.run()",
                  "rotation, translation = sup.get_rotran()", "moved_back = copy @ rotation + translation", "distance = float(np.sqrt(((moved_back - chain) ** 2).sum(axis=1).mean()))",
+                 f"allowed = 0.01 + float(np.sqrt((((copy - {shift!r}) @ turn - chain) ** 2).sum(axis=1).mean()))  # the distance after the turn and the shift are undone",
                  "print('reported RMSD', sup.get_rms(), 'RMSD of the moved atoms', distance)", imports=["import numpy as np", f"from {module} import {name}"])
     sup = {"QCPSuperimposer": QCPSuperimposer, "SVDSuperimposer": SVDSuperimposer}[name]()
     with harness.rejects(strict=True) as r:
@@ -1268,8 +1269,9 @@ def symmetry_copy(p):
     if not r.ok:
         return
     distance = float(np.sqrt(((moved @ rotation + translation - coords) ** 2).sum(axis=1).mean()))
-    allowed = 0.01 if noise == 0 else 1.0  # rounding moves an atom by less than 0.001; the noise has 0.5 per axis, so an RMSD near 0.87
-    check(distance <= allowed, f"{name} does not bring a rotated copy of a chain back onto the chain", f"symmetry copy: {name} moves the atoms back", f"at most {allowed}", distance,
+    # A superposition has the smallest distance of all rotations and shifts, so it is never worse than the true ones. The noise decides how large that distance is.
+    allowed = 0.01 + float(np.sqrt((((moved - shift) @ turn - coords) ** 2).sum(axis=1).mean()))
+    check(distance <= allowed, f"{name} does not bring a rotated copy of a chain back onto the chain", f"symmetry copy: {name} moves the atoms back", f"at most {allowed:.3f}", distance,
           why="Superposition compares structures and builds models from templates. With the wrong rotation the atoms land far away, though the reported RMSD is small.")
     check(abs(distance - reported) <= 0.01, f"{name} reports another RMSD than the atoms have after its own rotation", f"symmetry copy: {name} RMSD fits its rotation", distance, reported)
 

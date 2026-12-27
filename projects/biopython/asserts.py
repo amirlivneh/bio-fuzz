@@ -182,7 +182,7 @@ PROOFS = {
     "no ids kept after reading Mauve": lambda f: ("ids", printed(f)[0], f"back = {printed(f, -2)[0]}"),  # this read leaves the ids
     "overhang length from the cuts": ("length", "e.ovhg"),
     "phyloxml: seqrecord names": phyloxml_names,
-    **{f"symmetry copy: {name} moves the atoms back": '\nassert distance < 1, f"expected atoms that land on the chain, got a distance of {distance:.2f} Angstrom at a reported RMSD of {sup.get_rms():.3f}"\n'
+    **{f"symmetry copy: {name} moves the atoms back": '\nassert distance <= allowed, f"expected atoms that land on the chain, got a distance of {distance:.2f} Angstrom at a reported RMSD of {sup.get_rms():.3f}"\n'
        for name in ("QCPSuperimposer", "SVDSuperimposer")},
     "snapgene: letters of a feature *": lambda f: f'\nassert letters == {f["expected"]}, f"expected {{{f["expected"]}!r}}, got {{letters!r}}"\n',
     "twobit: part*": lambda f: f'\nassert part == {f["expected"]}, f"expected {{{f["expected"]}!r}}, got {{part!r}}"\n',
