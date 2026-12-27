@@ -55,6 +55,7 @@ assert difference <= {0.01 if "ScaleIntensityRange" in f["reproducer"] else 1.5}
 
 
 PROOFS = {
+    "guided gradient": "\nassert difference < 0.01, f\"expected the map with guided ReLU layers, got a relative difference of {difference:.3f}\"\n",
     "stain *": "\nassert np.abs(found - expected).max() < 0.1, \"the stains must be hematoxylin, eosin in this order\"\n",
     "mean recall": "\nassert found == expected, f\"expected {expected}, got {found}\"\n",
     "mean precision": "\nassert found == expected, f\"expected {expected}, got {found}\"\n",
