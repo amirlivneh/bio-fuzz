@@ -136,4 +136,5 @@ known_when_written:
   - {match: "^wrong result: variance over classes$", how: read, targets: [inference_extras]}
   - {match: "^wrong result: flash attention temperature$", how: read, targets: [inference_extras]}
   - {match: "^wrong result: (thin volume patches|overlap count overflow)$", how: read, targets: [inference_extras]}
+  - {match: "^wrong result: (masked statistics per channel|coordinates of whole-number images|growing holes|inverted 8-bit image)$", how: read, targets: [image_values]}
 known_issues: []
