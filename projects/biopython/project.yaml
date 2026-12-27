@@ -92,3 +92,4 @@ known_when_written:
   - {match: "^wrong result: tree names: nexus with punctuation$", how: local run, targets: [tree_names]}
   - {match: "^wrong result: tree names: nexus with spaces$", how: local run, targets: [tree_names]}
   - {match: "^wrong result: tree names: taxon labels$", how: local run, targets: [tree_names]}
+  - {match: "^wrong result: tool layouts: Align reads wrapped Stockholm$", how: local run, targets: [tool_layouts]}
