@@ -376,39 +376,6 @@ class OutOfTime(Exception):
     pass
 
 
-class BehaviorJudge(Judge):
-    """For a value that changed since the latest release: "fails" means the development branch's value."""
-
-    def __init__(self, *a, release: str, dev: str, **kw):
-        super().__init__(*a, **kw)
-        self.records: dict[str, dict | None] = {}
-        self.old, self.new = self.record(release), self.record(dev)
-
-    def record(self, commit: str) -> dict | None:
-        source = self.history.source(commit)
-        if source is None:
-            return None
-        self.replays += 1
-        seconds = int(self.history.project.option(self.target, "timeout", 25)) * 3 + 120
-        with tempfile.TemporaryDirectory() as tmp:
-            Path(tmp, "input.bin").write_bytes(self.data)
-            found = releases.digest(self.python, self.history.project, self.target, Path(tmp), seconds,
-                                     extra_env={"PYTHONPATH": str(source), "BIOFUZZ_UPSTREAM": self.upstream})
-        return next(iter(found.values())) if found else None
-
-    def replay(self, commit: str, python: Path | None = None) -> Answer:
-        if time.time() > self.deadline:
-            raise OutOfTime
-        rec = self.record(commit)
-        if rec is None or self.old is None or self.new is None:
-            return Answer(UNKNOWN, "the harness does not run on this version")
-        if releases._first_difference(self.new, rec) is None:
-            return Answer(FAILS)
-        if releases._first_difference(self.old, rec) is None:
-            return Answer(PASSES)
-        return Answer(DIFFERS, "returns a third value, neither the release's nor today's")
-
-
 # --------------------------------------------------------------------------- the search
 
 
@@ -1057,13 +1024,9 @@ def _definitions(source: str, function: str, owner: str) -> list[tuple[str, bool
 
 
 def bisect_issue(project: Project, history: History, deps: Dependencies | None, eras: Eras | None, issue: dict, data: bytes, dev: str,
-                 upstream: str, release: str = "", deadline: float = float("inf")) -> Result:
+                 upstream: str, deadline: float = float("inf")) -> Result:
     _, target, signature = issues.issue_signature(issue).split("|", 2)
-    if signature.startswith(issues.BEHAVIOR_CHANGE):
-        judge = BehaviorJudge(history, history.python, target, signature, data, upstream, deadline, release=release, dev=dev)
-        deps = eras = None
-    else:
-        judge = Judge(history, history.python, target, signature, data, upstream, deadline)
+    judge = Judge(history, history.python, target, signature, data, upstream, deadline)
     result = search(history, judge, dev)
     old_deps = ""
     if deps is not None and (result.status in ("origin", "oldest", "masked") or result.status == "range" and result.kind != PASSES):
@@ -1087,7 +1050,6 @@ def run(project: Project, api, dev: str, root: Path, python: Path, seconds: floa
     deadline = time.time() + seconds
     history = History(project, root / project.name, python, log=log)
     upstream = history.upstream(dev)
-    tags = releases.release_tags(project.repo, 1)
     if not dry_run:
         issues.ensure_labels(api, project.name)
     todo = []
@@ -1123,7 +1085,7 @@ def run(project: Project, api, dev: str, root: Path, python: Path, seconds: floa
             r = Result(**saved[str(number)]["result"])
         else:
             try:
-                r = bisect_issue(project, history, deps, eras, issue, data, dev, str(upstream), tags[-1] if tags else "", deadline)
+                r = bisect_issue(project, history, deps, eras, issue, data, dev, str(upstream), deadline)
             except OutOfTime:
                 log(f"#{number}: no time left; the next run searches it")
                 return

@@ -152,7 +152,6 @@ def rmsd(p, a, b, mask, style):
                                   reduction="per_sample").numpy()
     if not r.ok:
         return
-    harness.output("rmsd", got)
     if reduction == "per_residue":
         want_shape = [a.shape[0], a.shape[1] // 3]
         harness.check(list(np.asarray(got).shape) == want_shape,
@@ -223,7 +222,6 @@ def alignment(p, a, b, mask, style):
                       check="alignment rotation orthonormal", expected="R R^T = I", got=product,
                       why="A matrix that is not a rotation stretches one structure onto the other and hides the "
                           "real difference between them.")
-    harness.output("alignment rmsd", value)
     if style in (0, 1) and mask.any() and np.abs(a).max() < 1e3:
         moved = affine.apply(torch.tensor(a, dtype=torch.float32)).numpy()
         diff = np.abs(moved - b)[mask]
@@ -248,7 +246,6 @@ def contacts(p, a, b, mask, style):
     if not r.ok:
         return
     values = {k: v.numpy() for k, v in got.items()}
-    harness.output("contact precision", values["P@L"])
     for key, v in values.items():
         finite = np.isfinite(v)
         harness.check(np.all(v[finite] <= 1.0 + 1e-6) and np.all(v[finite] >= -1e-6),
@@ -316,7 +313,6 @@ def confidence(p, a, b, mask, style):
         harness.check(np.all(got >= -1e-6), "the predicted aligned error is negative",
                       check="pae not negative", expected="at least 0", got=got)
     else:
-        harness.output("ptm", got)
         harness.check(np.all(got <= 1.0 + 1e-5) and np.all(got >= -1e-6), "pTM is outside the range 0 to 1",
                       check="ptm range", expected="between 0 and 1", got=got,
                       why="pTM is reported as the confidence of a predicted structure, and users read it as a "

@@ -105,7 +105,6 @@ def conversion(p, f, line, shape):
                   why=WHY_FRAME)
     matrix = f.rot.as_matrix().to_3x3().double().numpy().reshape(-1, 3, 3)
     identity = np.einsum("...ij,...kj->...ik", matrix, matrix)
-    harness.output("rotation determinant", np.linalg.det(matrix))
     if np.isfinite(matrix).all() and np.abs(matrix).max() < 1e3:
         harness.check(esmgen.close(identity, np.broadcast_to(np.eye(3), identity.shape), rtol=1e-3, atol=1e-3)
                       or not esmgen.close(matrix, matrix),  # all-zero rotations are the documented empty case
@@ -329,9 +328,6 @@ def from_coordinates(p, f, line, shape):
                   got=np.argwhere(all_zero).tolist(),
                   why="An all-zero rotation sends every direction to the origin, which collapses the attention "
                       "that reads it.")
-    # A rigid motion of the input must rotate the frames with it, not change their shape.
-    origins = affine.trans.numpy()
-    harness.output("frame origins", origins[np.isfinite(origins)])
 
 
 FUNCTIONS = [conversion, composition, inversion, tensor_form, graham_schmidt, selection, from_coordinates]

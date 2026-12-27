@@ -317,7 +317,7 @@ def scores(p, alignment, text, cls):
         got = align.score(alignment, (match, mismatch), gap, True)
         harness.check(got == want, "score() does not add up the columns of the alignment", check="alignment score", expected=want, got=got, why=WHY)
     else:  # the pairs of matches of a wider alignment, with gaps of no cost
-        harness.output("score", align.score(alignment, (match, mismatch), gap, p.bool()))
+        align.score(alignment, (match, mismatch), gap, p.bool())
 
 
 if __name__ == "__main__":

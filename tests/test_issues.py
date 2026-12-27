@@ -299,12 +299,6 @@ def test_a_verified_issue_stays_open_when_its_saved_input_passes(label):
     assert gh.issues[0]["state"] == "open" and STALE_LABEL in gh.issues[0]["labels"]
 
 
-def test_a_behavior_change_is_not_filed():
-    gh = FakeGitHub()
-    done = file_issues(_report(kind="behavior-change"), gh, log=quiet)
-    assert len(done["changed"]) == 1 and not gh.issues
-
-
 def test_a_closed_issue_with_a_fixed_harness_does_not_hide_the_next_bug():
     gh = FakeGitHub()
     file_issues(_report(), gh, log=quiet)

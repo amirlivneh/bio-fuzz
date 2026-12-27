@@ -57,7 +57,6 @@ EVIDENCE_LABELS = {
     "regression": ("d93f0b", "It used to work: an earlier version gives the right answer"),
     "culprit-found": ("1d76db", "The one upstream commit that the bug comes from is named"),
     "validation-error": ("bfdadc", "The project rejects the input on purpose; a defect only if the input is documented as valid"),
-    "behavior-change": ("f9d0c4", "A result differs between the latest release and the development branch"),
 }
 NO_ASSERT = "This script has no `assert`. The correct result is described above."
 _PRIO_RE = re.compile(r"<!-- biofuzz-priority: (\w+) -->")
@@ -65,7 +64,7 @@ _PRIO_RE = re.compile(r"<!-- biofuzz-priority: (\w+) -->")
 _UPSTREAM_STATUS_RE = re.compile(r"<!-- biofuzz-readiness:start -->.*?<!-- biofuzz-readiness:end -->", re.DOTALL)
 _BISECT_RE = re.compile(r"<!-- biofuzz-bisect:start (\w*) -->.*?<!-- biofuzz-bisect:end -->", re.DOTALL)
 _ORDER = ["low", "mid", "high"]
-BEHAVIOR_CHANGE = "behavior change: "  # how the signature of such a finding starts
+BEHAVIOR_CHANGE = "behavior change: "  # closed issues about a difference between two versions, which are no longer filed
 CLOSE_AFTER_PASSES = 3  # passing runs in a row before an issue is closed as fixed
 _PASSES_RE = re.compile(r"<!-- biofuzz-passes: (\d+) -->")
 NOT_FIXED_RE = re.compile(r"<!-- biofuzz-not-fixed: ([0-9a-f]{40}) -->\n?")  # biofuzz.fixed looked at this commit in vain
@@ -115,8 +114,6 @@ def evidence_labels(finding: dict) -> list[str]:
     out = []
     if finding.get("validation"):
         out.append("validation-error")
-    if finding.get("kind") == "behavior-change":
-        out.append("behavior-change")
     return out
 
 
@@ -146,8 +143,6 @@ WHY = {
     "hang": ("One input keeps the call busy for longer than the fuzzer's time limit. In a batch job this looks "
              "like a stalled worker."),
     "out-of-memory": "One small input makes the process use more than the fuzzer's memory limit.",
-    "behavior-change": ("The same call returns a different value on the development branch than on the latest "
-                        "release. If the change was not intended, users get different numbers after upgrading."),
 }
 
 KIND_TEXT = {
@@ -156,7 +151,6 @@ KIND_TEXT = {
     "native-crash": "native crash",
     "hang": "hang",
     "out-of-memory": "out of memory",
-    "behavior-change": "behavior change since the latest release",
 }
 
 
@@ -202,8 +196,6 @@ def title(project: str, finding: dict) -> str:
     func = where.rsplit(":", 1)[-1] if where else ""
     if kind == "wrong-result":
         text = finding.get("summary") or _first_line(finding.get("message", "")) or "wrong result"
-    elif kind == "behavior-change":
-        text = finding.get("summary") or finding["signature"]
     elif kind == "crash":
         msg = _first_line(finding.get("message", ""), 70)
         verb = "rejects the input with" if finding.get("validation") else "raises"
@@ -254,7 +246,7 @@ def body(report: dict, finding: dict, run_url: str, first_seen: str = "", hits: 
         lines[-3:-3] = ["", "**Possible duplicate of " + ", ".join(f"#{n}" for n in lookalikes) + ".** The checks have nearly the "
                         "same name. No person has compared the issues."]
     where = _where(finding)
-    if kind in ("wrong-result", "behavior-change"):
+    if kind == "wrong-result":
         lines.append(finding.get("summary") or _first_line(finding.get("message", "")) or "A result check failed.")
     elif kind == "crash" and finding.get("validation"):
         lines.append(f"`{where}` rejects the input below with `{finding.get('exception')}: "
@@ -280,9 +272,8 @@ def body(report: dict, finding: dict, run_url: str, first_seen: str = "", hits: 
     exp, got = finding.get("expected"), finding.get("got")
     if exp is not None or got is not None:
         short = all(v is None or (len(str(v)) <= 120 and "\n" not in str(v)) for v in (exp, got))
-        names = finding.get("value_names") or ("Expected", "Got")
         if short:
-            lines += ["", f"- {names[0]}: `{exp}`", f"- {names[1]}: `{got}`"]
+            lines += ["", f"- Expected: `{exp}`", f"- Got: `{got}`"]
         else:
             lines += ["", "<details><summary>Expected and actual values</summary>", "", "Expected:", "", "```", str(exp),
                       "```", "", "Got:", "", "```", str(got), "```", "", "</details>"]
@@ -520,12 +511,6 @@ def file_issues(report: dict, api: Api, run_url: str = "", dry_run: bool = False
             # input on purpose. Not a finding to file; it is listed in the job log only.
             done.setdefault("rejected", []).append((sig, ""))
             log(f"rejected on purpose, not filed: {sig}")
-            continue
-        if issue is None and f.get("kind") == "behavior-change":
-            # Two versions give two answers, and nothing tells which one is right. Upstream meant all the
-            # changes that were ever filed. The job summary lists them.
-            done.setdefault("changed", []).append((sig, ""))
-            log(f"differs between versions, not filed: {sig}")
             continue
         func = bugs.function(f)
         file = func.rsplit(":", 1)[0]

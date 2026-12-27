@@ -89,7 +89,6 @@ def mmcif_text(p, chain, lines):
     if not keep.any():
         return
     want = chain[np.where(keep)[0]]
-    harness.output("mmcif sequence", back.sequence)
     harness.check(len(back.sequence) == len(want.sequence),
                   "an mmCIF round trip changes the number of residues", check="mmcif residues",
                   expected=len(want.sequence), got=len(back.sequence),
@@ -230,7 +229,6 @@ def scores(p, chain, lines):
         after = getattr(chain, which)(moved, **kw)
     if not r.ok:
         return
-    harness.output(f"{which} of a chain with itself", same)
     if which == "rmsd":
         harness.check(np.all(np.asarray(same) < 1e-3), "a chain has a non-zero rmsd with itself",
                       check="rmsd with itself is zero", expected=0.0, got=same,

@@ -17,7 +17,7 @@
    # (build_native runs in a checkout of the older version; $PROJECT_DIR is the folder of this file)
    renamed_parameters: {new: old}  # optional: lets `biofuzz bisect` call older versions
    targets:                     # optional per-target settings
-     slow_target: {timeout: 120, max_seconds: 12600, workers: 2, plateau_seconds: 0, dict: smiles, regression: false}
+     slow_target: {timeout: 120, max_seconds: 12600, workers: 2, plateau_seconds: 0, dict: smiles}
    known_issues: []             # optional: findings tracked elsewhere
    ```
 

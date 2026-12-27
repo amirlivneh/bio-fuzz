@@ -7,10 +7,9 @@
 #      each finding's input;
 #   5. open, update or reopen one GitHub issue per finding signature (with a priority label);
 #   6. save the grown corpus under a new cache key and prune older ones;
-# then, per project, replay every open issue on the latest releases and compare the latest release
-# with the development branch on the corpora (check-releases), find the upstream commit that introduced each
-# new issue's bug and the one that fixed each closed issue's (bisect), and finally append the run to the
-# dashboard and publish it with GitHub Pages (dashboard.yml).
+# then, per project, replay every open issue on the latest releases (check-releases), find the upstream
+# commit that introduced each new issue's bug and the one that fixed each closed issue's (bisect), and
+# finally append the run to the dashboard and publish it with GitHub Pages (dashboard.yml).
 #
 # Fuzzing is back to back: the last job of each run starts the next run. The 6-hour schedule is only
 # a restart in case the chain breaks (GitHub often delays or skips scheduled runs). To stop, cancel
@@ -100,8 +99,7 @@ jobs:
       actions: write
 
   # What a maintainer asks first, answered for every open issue: is the latest release affected,
-  # since which release, and is it already known upstream. Then the regression oracle: the latest
-  # release and the development branch run each corpus, and values that changed are reported.
+  # since which release, and is it already known upstream.
   check-releases:
     name: check-releases ${{ matrix.project }}
     needs: [plan, fuzz]
@@ -117,7 +115,6 @@ jobs:
         include: ${{ fromJSON(needs.plan.outputs.projects) }}
     env:
       FILE_ISSUES: ${{ github.event_name == 'schedule' || inputs.file_issues }}
-      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -128,12 +125,6 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
           python -m pip install -e .
-      - name: Download this run's corpora
-        uses: actions/download-artifact@v8
-        continue-on-error: true
-        with:
-          pattern: fuzz-${{ matrix.project }}-*
-          path: artifacts
       # Two targets that hit a new bug at the same time each open an issue for it.
       - name: Close open issues whose bug has another open issue
         if: env.FILE_ISSUES == 'true'
@@ -141,30 +132,14 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: biofuzz close-duplicates --project ${{ matrix.project }} --repo "${{ github.repository }}"
-      - name: Check open issues on the latest releases; compare the latest release with ${{ matrix.commit }}
+      - name: Check open issues on the latest releases and ${{ matrix.commit }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p artifacts
           flags=""
           if [ "$FILE_ISSUES" != "true" ]; then flags="--dry-run"; fi
           biofuzz check-releases projects/${{ matrix.project }} --repo "${{ github.repository }}" \
-            --upstream-commit ${{ matrix.commit }} --artifacts artifacts $flags
-      - name: Open or update issues for values that changed since the latest release
-        if: env.FILE_ISSUES == 'true' && hashFiles(format('out/{0}/regression/report.json', matrix.project)) != ''
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          biofuzz file-issues out/${{ matrix.project }}/regression/report.json \
-            --repo "${{ github.repository }}" --run-url "$RUN_URL"
-      - name: Upload the comparison
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: check-releases-${{ matrix.project }}
-          path: out/${{ matrix.project }}/regression
-          if-no-files-found: ignore
-          retention-days: 14
+            --upstream-commit ${{ matrix.commit }} $flags
 
   # Which upstream commit introduced each bug (bisect.yml). It runs after check-releases, because both write
   # to the issues. Each issue is searched once, so later runs spend time on new issues only.

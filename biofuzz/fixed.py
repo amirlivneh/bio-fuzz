@@ -53,7 +53,7 @@ class FixJudge(Judge):
 
 @dataclass
 class Fix:
-    """``cause``: commit, dependency, check, unstable, elsewhere, versions, or none (the input fails again)."""
+    """``cause``: commit, dependency, check, unstable, elsewhere, or none (the input fails again)."""
 
     cause: str
     result: Result | None = None
@@ -187,9 +187,6 @@ def lines_for(project: Project, history: History, fix: Fix, dev: str) -> list[st
     name = project.display_name or project.name
     seen, r = f"`{fix.seen[:10]}`", fix.result
     last = f"The last failure was at commit {seen}" + (f" on {fix.date}" if fix.date else "")
-    if fix.cause == "versions":
-        return [f"- **No commit is named.** The issue was about a difference between the latest release of {name} and its "
-                "development branch. The two now give the same result."]
     if fix.cause == "elsewhere":
         return [f"- **No commit is named.** The failure was never seen on a commit of the `{project.branch}` branch of {name}."]
     if fix.cause == "check":
@@ -312,9 +309,7 @@ def run(project: Project, api, dev: str, root: Path, python: Path, seconds: floa
         number, started = issue["number"], time.time()
         rejected = number in not_planned
         try:
-            if signature.startswith(issues.BEHAVIOR_CHANGE):
-                fix, replays = Fix("versions"), 0
-            elif target not in project.targets:
+            if target not in project.targets:
                 log(f"#{number}: the target {target} is gone")
                 continue
             else:

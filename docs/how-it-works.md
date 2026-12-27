@@ -191,10 +191,6 @@ answers into an **Upstream status** block at the top of each open issue:
 * **Does it affect a release?** The saved input is replayed on the last three release tags.
 * **Is it a regression?** If an older release passes, the issue names the range of releases in
   which it broke (label `regression`, see below).
-* **Did behavior change silently?** The whole corpus is run on the latest release and on the
-  development branch, and every checked output is compared; a difference that remains when the input
-  runs alone is listed in the job summary (set `regression: false` on a target to skip the comparison). It opens no
-  issue: nothing tells which version is right, and upstream meant every change that was filed before.
 
 ## Which commit introduced the bug?
 
@@ -225,8 +221,7 @@ Two labels follow from the section:
   check-releases job finds a release that does.
 
 The other answers get no `culprit-found`. Their commit is only the first one on which the bug can be seen, so
-the bug can be older. The same is true when a commit moves or renames the code at fault. An issue with the label
-`behavior-change` is never a `regression`, because nobody knows yet which value is right.
+the bug can be older. The same is true when a commit moves or renames the code at fault.
 
 Harnesses are written for the development branch. On an older commit, `biofuzz/shim.py` finds functions that
 have moved, and a missing function stops the replay only if the input uses it. A version that rejects the input

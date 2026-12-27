@@ -250,7 +250,6 @@ def states(p, config, model):
                           check="attention sums to one", expected=1.0, got=total.tolist(),
                           why="Attention weights are shares of where a position looks, so they have to add "
                               "up to one.")
-    harness.output("last hidden state", np.round(out.last_hidden_state.numpy().astype(np.float64), 4))
 
 
 def weights(p, config, model):

@@ -256,7 +256,6 @@ def scores(p, parts, pc, lines):
     if not r.ok:
         return
     value = float(np.asarray(got).reshape(-1)[0]) if np.asarray(got).size else float("nan")
-    harness.output(f"complex {which}", np.round(np.asarray(got, dtype=np.float64), 4))
     if not np.isfinite(value):
         return
     if which == "rmsd":

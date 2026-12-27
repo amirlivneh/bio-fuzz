@@ -32,9 +32,6 @@ Modes (picked from the command line):
 * ``--finding FILE``: like ``--reproduce`` but print the finding as JSON.
 * ``--minimize FILE``: shrink a failing input while it keeps its signature, moving settings to
   their defaults first; write the smallest finding found to ``BIOFUZZ_MINIMIZE_OUT`` as JSON.
-* ``--digest DIR...``: run every file once and write one JSON line per input to
-  ``BIOFUZZ_DIGEST_FILE``: how it ended and the values its checks looked at. Two versions of the
-  project are compared on these lines (the regression oracle).
 * ``--prepare DIR``: write the harness's generated seeds to ``DIR/seeds`` and its dictionary
   tokens to ``DIR/auto.dict`` (see ``seeds=`` and ``tokens=`` of :func:`run`).
 """
@@ -58,7 +55,7 @@ from typing import Any, Callable, Iterable, Iterator, Sequence
 
 from . import asserts, bugs, search
 
-REPLAY = "--replay" in sys.argv or "--digest" in sys.argv
+REPLAY = "--replay" in sys.argv
 _OFFLINE = REPLAY or any(f in sys.argv for f in ("--reproduce", "--finding", "--minimize", "--prepare"))
 _PACKAGES: list[str] = [p for p in os.environ.get("BIOFUZZ_PACKAGES", "").split(",") if p]
 
@@ -157,54 +154,8 @@ def _reads_items(filename: str, name: str) -> bool:
 def check(cond: Any, summary: str, **kw) -> None:
     """Raise :class:`WrongResult` unless ``cond`` holds."""
     search.count_check(kw.get("check") or summary)
-    if _CTX.outputs is not None and kw.get("got") is not None:
-        _CTX.outputs.append(_sample(kw.get("check") or summary, kw["got"]))
     if not cond:
         raise WrongResult(summary, **kw)
-
-
-def output(name: str, value: Any) -> None:
-    """Record a value the project computed, for the regression oracle.
-
-    The last release and the development branch are run on the same corpus and their recorded
-    values compared, so call this for results that have no reference to check against. ``got=``
-    values passed to :func:`check` are recorded automatically.
-    """
-    if _CTX.outputs is not None:
-        _CTX.outputs.append(_sample(name, value))
-
-
-def _stable_repr(value: Any) -> str:
-    """``repr``, with dictionaries and sets in sorted order: their own order can differ between equal values."""
-    kind = type(value)
-    if kind.__repr__ is dict.__repr__:
-        return "{" + ", ".join(sorted(f"{_stable_repr(k)}: {_stable_repr(v)}" for k, v in value.items())) + "}"
-    if kind in (set, frozenset):
-        return "{" + ", ".join(sorted(map(_stable_repr, value))) + "}"
-    if kind in (list, tuple):
-        inner = ", ".join(map(_stable_repr, value))
-        return f"[{inner}]" if kind is list else f"({inner})"
-    return repr(value)
-
-
-def _sample(name: str, value: Any) -> dict:
-    """A small, comparable summary of a value: shape and up to 64 evenly spaced numbers."""
-    try:
-        import numpy as np
-
-        v = value.detach().cpu().numpy() if hasattr(value, "detach") else value
-        if isinstance(v, (bool, int, float, np.number, np.bool_)) or (
-                isinstance(v, (np.ndarray, list, tuple)) and np.asarray(v).dtype.kind in "biuf"):
-            a = np.asarray(v, dtype=np.float64)
-            flat = a.reshape(-1)
-            idx = np.unique(np.linspace(0, flat.size - 1, num=min(flat.size, 64)).astype(int)) if flat.size else []
-            return {"id": name, "shape": list(a.shape), "values": [float(x) for x in flat[idx]],
-                    "sum": float(np.nansum(np.where(np.isfinite(flat), flat, 0.0)))}
-    except Exception:  # noqa: BLE001
-        pass
-    text = re.sub(r"0x[0-9a-fA-F]+", "<addr>", _stable_repr(value))
-    text = re.sub(r"(?<![\w.])(/[^\s:'\",)\]]+)+", "<path>", text)  # temporary paths differ from run to run
-    return {"id": name, "repr": text[:300]}
 
 
 class _Context:
@@ -217,7 +168,6 @@ class _Context:
         self.imports: list[str] = []
         self.files: dict[str, str] = {}
         self.settings: list[tuple[str, str, str]] = []
-        self.outputs: list[dict] | None = [] if "--digest" in sys.argv else None
 
 
 _CTX = _Context()
@@ -1219,7 +1169,7 @@ def _instrument_harness(test_one_input: Callable[[bytes], None], sequences: bool
                     pass
 
 
-# --------------------------------------------------------------------------- minimize, digest
+# --------------------------------------------------------------------------- minimize
 
 
 def _outcome(test_one_input: Callable[[bytes], None], data: bytes) -> tuple[str, BaseException | None]:
@@ -1322,24 +1272,6 @@ def _minimize(test_one_input: Callable[[bytes], None], path: str, separator: byt
                     break
     _outcome(test_one_input, best)
     print(json.dumps({"input_len": len(best), "tried": tried, "non_default": best_cost[1]}))
-
-
-def _digest(test_one_input: Callable[[bytes], None], roots: list[str]) -> None:
-    rss = float(os.environ.get("BIOFUZZ_RSS_LIMIT_MB", "0") or 0)
-    if rss:
-        _watch_memory(rss)
-    out = os.environ.get("BIOFUZZ_DIGEST_FILE", "")
-    fh = open(out, "w") if out else sys.stdout
-    files = _files(roots)
-    for path in files:
-        with open(path, "rb") as f:
-            data = f.read()
-        sig, _exc = _outcome(test_one_input, data)
-        fh.write(json.dumps({"input": hashlib.sha1(data).hexdigest(), "input_b64": base64.b64encode(data).decode(),
-                             "outcome": sig, "outputs": list(_CTX.outputs or []),
-                             "notes": list(_CTX.notes), "reproducer": reproducer()}) + "\n")
-        fh.flush()
-    print(f"digested {len(files)} inputs", file=sys.stderr)
 
 
 REPLAY_SAVE_EVERY = 50  # inputs between two saves of the coverage data during a replay
@@ -1457,9 +1389,6 @@ def run(test_one_input: Callable[[bytes], None], about: str | None = None, *, se
         return
     if "--minimize" in sys.argv:
         _minimize(test_one_input, _arg_after("--minimize"), separator)
-        return
-    if "--digest" in sys.argv:
-        _digest(test_one_input, [a for a in sys.argv[1:] if a != "--digest"])
         return
     findings_dir = os.environ.get("BIOFUZZ_FINDINGS_DIR")
     if findings_dir:
