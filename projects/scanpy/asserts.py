@@ -60,6 +60,7 @@ assert np.allclose(stored, value, atol=1e-5, equal_nan=True), f"expected {{np.as
 
 
 PROOFS = {
+    "harmony theta: *": '\nassert np.allclose(found, expected, rtol=0, atol=0.01), f"expected the same coordinates, got a difference of {np.abs(found - expected).max()}"\n',
     "geo files: equals sign": "\nassert found == expected, f\"expected {expected}, got {found}\"\n",
     "nullable columns: combat": {"fails": "TypeError|UFuncTypeError|_UFuncInputCastingError"},
     "nullable columns: *result": '\nassert np.allclose(result, expected, rtol=1e-4, atol=1e-4, equal_nan=True), f"expected {expected.ravel()[:8]}, got {result.ravel()[:8]}"\n',
