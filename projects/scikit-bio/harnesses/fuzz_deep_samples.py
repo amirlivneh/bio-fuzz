@@ -2,8 +2,9 @@
 """Fuzz the diversity metrics of scikit-bio on samples with millions of reads.
 
 1. ``integers``: a metric gives the same value for whole numbers as for the same numbers with a decimal point.
-2. ``short_integers``: a metric gives the same value for 32-bit counts, which many readers and R produce.
-3. ``table``: ``alpha_diversity`` accepts a BIOM table, whose counts always have a decimal point.
+2. ``table``: ``alpha_diversity`` accepts a BIOM table, whose counts always have a decimal point.
+
+The ``number_types`` target covers 32-bit counts.
 """
 
 import warnings
@@ -21,7 +22,6 @@ METRICS = ["esty_ci", "mcintosh_d", "mcintosh_e", "berger_parker_d", "brillouin_
 WHY = {
     "esty_ci": "The function computes the cube of the number of reads with 64-bit integers. The cube is too large from 2,097,152 reads on, so the interval becomes NaN or wrong. "
                "Samples of metagenomes and deep amplicon runs have more reads.",
-    "mcintosh": "The function squares the counts in their own number type. A 32-bit count above 46,340 has a square that is too large, so the index is wrong without a warning.",
 }
 
 
@@ -39,22 +39,13 @@ def sample(p, low, high):
             f"counts = np.concatenate([counts, [1] * {p.int(3, 30)}, [2] * {p.int(2, 15)}, [5] * {p.int(2, 9)}])  # rare species"]
 
 
-def compare(p, lines, changed):
+def integers(p):
     metric = p.pick(METRICS)
     harness.feature("metric", metric)
-    want, got, same = run([*lines, f"expected = np.array(alpha.{metric}(counts.astype(float)))", f"got = np.array(alpha.{metric}({changed}))",
+    want, got, same = run([*sample(p, 1, 40), f"expected = np.array(alpha.{metric}(counts.astype(float)))", f"got = np.array(alpha.{metric}(counts))",
                            "same = np.allclose(got, expected, rtol=1e-6, atol=1e-9)"])
-    group = "mcintosh" if metric.startswith("mcintosh") else metric
-    harness.check(same, f"`{metric}` gives a wrong value for a sample with many reads", check=f"deep sample: {group}", expected=want, got=got,
-                  why=WHY.get(group, "The value depends on the number type of the counts, although the counts are the same."))
-
-
-def integers(p):
-    compare(p, sample(p, 1, 40), "counts")
-
-
-def short_integers(p):
-    compare(p, sample(p, 1, 20), "counts.astype(np.int32)")
+    harness.check(same, f"`{metric}` gives a wrong value for a sample with many reads", check=f"deep sample: {metric}", expected=want, got=got,
+                  why=WHY.get(metric, "The value depends on the number type of the counts, although the counts are the same."))
 
 
 def table(p):
@@ -68,7 +59,7 @@ def table(p):
                   why="A BIOM table stores its counts with a decimal point, and `alpha_diversity` accepts such tables. The other metrics accept these counts, so this one fails for every table.")
 
 
-MODES = [integers, short_integers, table]
+MODES = [integers, table]
 
 
 def test_one_input(data: bytes) -> None:
