@@ -49,7 +49,6 @@ known_when_written:
   - {match: "^wrong result: nullable columns: combat$", how: local run, targets: [nullable_columns]}
   - {match: "^wrong result: nullable columns: embedding by flag$", how: local run, targets: [nullable_columns]}
   - {match: "^wrong result: geo files: missing values$", how: local run, targets: [geo_files]}
-  - {match: "^wrong result: geo files: equals sign$", how: local run, targets: [geo_files]}
   - {match: "^wrong result: harmony theta: tau$", how: read, targets: [harmony_theta]}
   - {match: "^wrong result: duplicate names: marker table$", how: local run, targets: [duplicate_names]}
   - {match: "^wrong result: duplicate names: Pearson residuals$", how: local run, targets: [duplicate_names]}

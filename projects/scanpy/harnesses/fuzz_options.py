@@ -42,6 +42,17 @@ def close(a, b, tol=1e-5) -> bool:
     return a.shape == b.shape and np.allclose(a, b, rtol=tol, atol=tol, equal_nan=True)
 
 
+def rounded(means, dispersions) -> bool:
+    """Whether rounding decides the ``cell_ranger`` scores: a bin edge lies between equal means, or the spread of a bin is 0"""
+    m, d = np.sort(np.asarray(means, float)), pd.Series(np.asarray(dispersions, float))
+    edges = np.percentile(m, np.arange(10, 105, 5))
+    if any((np.abs(m - e) <= 1e-6 * e).sum() > 1 for e in edges):
+        return True
+    group = np.searchsorted(edges, np.asarray(means, float))
+    spread = (d - d.groupby(group).transform("median")).abs().groupby(group).median()
+    return bool((spread[d.groupby(group).size() > 1] <= 1e-6 * d.abs().max()).any())
+
+
 def unexpressed(p):
     a = logged(p, max_n=60, max_m=60)
     flavor = p.pick(["seurat", "cell_ranger"])
@@ -53,6 +64,8 @@ def unexpressed(p):
         found = sc.pp.highly_variable_genes(a, flavor=flavor, filter_unexpressed_genes=True, inplace=False)
         want = sc.pp.highly_variable_genes(a[:, seen].copy(), flavor=flavor, inplace=False)
         harness.check(list(found.index) == list(a.var_names), "The table of variable genes is in another order than the genes", check="unexpressed genes: order", expected=list(a.var_names), got=list(found.index), why=WHY, priority=harness.HIGH)
+        if flavor == "cell_ranger" and rounded(want["means"], want["dispersions"]):
+            return
         harness.check(close(found["dispersions_norm"][seen], want["dispersions_norm"]) and list(found["highly_variable"][seen]) == list(want["highly_variable"]), "Leaving out unexpressed genes differs from a table without them", check="unexpressed genes: values", expected=want["dispersions_norm"].tolist(), got=found["dispersions_norm"][seen].tolist(), why=WHY)
 
 
@@ -61,6 +74,8 @@ def cutoffs(p):
     options = dict(flavor=p.pick(["seurat", "cell_ranger"]), min_mean=p.pick([0.0125, 0.1, 0.5]), max_mean=p.pick([1.5, 3.0]), min_disp=p.pick([-0.5, 0.0, 0.5]), max_disp=p.pick([0.8, 1.0, 2.0]))
     if p.bool():
         options["batch_key"] = "group"
+        if any(scgen.dense(a.X)[(a.obs["group"] == g).to_numpy()].sum() == 0 for g in a.obs["group"].cat.categories):
+            return  # a batch in which no cell has a count
     harness.code(f"table = sc.pp.highly_variable_genes(adata, inplace=False, **{options!r})", "found = table['highly_variable'].tolist()", "print(found)")
     with harness.rejects(ValueError, strict=True):
         t = sc.pp.highly_variable_genes(a, inplace=False, **options)

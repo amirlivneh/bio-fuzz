@@ -121,7 +121,9 @@ def hvg(p, adata, preset):
         scored = finite if flavor.startswith("seurat_v3") else sc_[~np.isnan(sc_)]
         want_n = min(n_top, len(scored))
         ties = len(np.unique(scored)) < len(scored)
-        if not ties and flags.sum() != want_n:
+        # A bin whose genes have no spread gives scores of minus infinity, which no selection of real size reaches.
+        reached = want_n > 0 and np.sort(scored)[-want_n] == -np.inf
+        if not ties and not reached and flags.sum() != want_n:
             diffs.append(f"selection: {int(flags.sum())} genes flagged, n_top_genes={n_top} with {len(scored)} genes that have a score")
         if flags.any() and (~flags).any() and finite[flags].min() < finite[~flags].max() - 1e-9:
             diffs.append(f"selection: a flagged gene scores {finite[flags].min()} but a gene left out scores {finite[~flags].max()}")
