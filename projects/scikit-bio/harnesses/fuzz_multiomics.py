@@ -6,7 +6,8 @@ Checks:
 1. MMvec: the reported loss equals the published log posterior of the returned parameters, and L-BFGS ends where its
    gradient is nearly zero. Ranks, probabilities, predictions and the score follow from the parameters.
 2. MMvec: the order of the samples does not matter, and the same seed gives the same model.
-3. ``dirmult_lme``: the fast closed-form fit agrees with statsmodels, fitted on the same random draws.
+3. ``dirmult_lme``: the fast closed-form fit agrees with the maximum of the restricted likelihood (REML), found here by a
+   dense search on the same random draws, and with statsmodels where statsmodels reaches that maximum.
 4. ``lladser_pe`` and ``lladser_ci`` give the same answer for the same seed.
 """
 
@@ -14,7 +15,10 @@ import warnings
 
 import numpy as np
 import pandas as pd
+from scipy.optimize import minimize_scalar
+from scipy.stats import norm
 from skgen import equal, ids, rng
+from statsmodels.regression.mixed_linear_model import MixedLM
 
 from biofuzz import harness
 
@@ -108,6 +112,43 @@ def same_model(p, gen):
         equal(b.to_numpy(), a.to_numpy(), "The same seed gives another model", "mmvec: seed", WHY)
 
 
+def reml(y, x, group):
+    """Fit one random intercept per group: the best log-likelihood, the coefficients and their standard errors.
+
+    ``ratio`` is the variance between the groups divided by the variance inside them. The search covers a dense grid with 0,
+    which is the best value when the groups do not differ. The iterative optimizers of statsmodels often stop before it.
+    """
+    member = (group[:, None] == np.unique(group)).astype(float)
+    size, free = member.sum(axis=0), len(y) - x.shape[1]
+
+    def likelihood(ratio, beta=None):
+        weight = ratio / (1 + size * ratio)
+        inner = x.T @ x - (x.T @ member * weight) @ (member.T @ x)
+        if beta is None:
+            beta = np.linalg.solve(inner, x.T @ y - (x.T @ member * weight) @ (member.T @ y))
+        rest = y - x @ beta
+        square = rest @ rest - weight @ (member.T @ rest) ** 2
+        constant = free * (np.log(free) - np.log(2 * np.pi) - 1)
+        return (constant - np.log1p(size * ratio).sum() - np.linalg.slogdet(inner)[1] - free * np.log(square)) / 2, beta
+
+    grid = np.concatenate([[0], np.exp(np.linspace(-14, 10, 100))])
+    at = int(np.argmax([likelihood(ratio)[0] for ratio in grid]))
+    low, high = grid[max(at - 1, 0)], grid[min(at + 1, len(grid) - 1)]
+    ratio = minimize_scalar(lambda r: -likelihood(r)[0], bounds=(low, high), method="bounded", options={"xatol": 1e-9}).x
+    if likelihood(0)[0] >= likelihood(ratio)[0]:
+        ratio = 0.0
+    best, beta = likelihood(ratio)
+
+    # The standard errors come from the second derivatives by the coefficients and the ratio, as in statsmodels.
+    point, step = np.append(beta, ratio), np.append(np.full(len(beta), 1e-4), 1e-4 * max(ratio, 0.1))
+    moves = np.diag(step)
+    value = lambda v: likelihood(v[-1], v[:-1])[0]  # noqa: E731
+    second = np.array([[value(point + a + b) - value(point + a - b) - value(point - a + b) + value(point - a - b) for a in moves] for b in moves])
+    with np.errstate(invalid="ignore"):
+        errors = np.sqrt(np.diag(np.linalg.inv(-second / 4 / np.outer(step, step))))[:-1]
+    return best, beta, errors
+
+
 def mixed_model(p, gen):
     """Repeated samples of the same people: the closed form against statsmodels"""
     people, visits, taxa = p.int(5, 9), p.int(3, 5), p.int(3, 5)
@@ -122,13 +163,39 @@ def mixed_model(p, gen):
     table = pd.DataFrame(x, info.index, ids(taxa, "taxon"))
     options = {"formula": harness.setting("formula", p.pick(["treated + day", "day", "treated"]), "day"), "grouping": "person", "draws": 2, "seed": p.int(0, 99)}
     harness.code(f"table = pd.DataFrame({x.tolist()!r}, {ids(n)!r}, {ids(taxa, 'taxon')!r})", f"info = pd.DataFrame({info.to_dict('list')!r}, table.index)", f"fast = dirmult_lme(table, info, **{options!r})", f"slow = dirmult_lme(table, info, fit_method=['bfgs', 'lbfgs', 'cg'], **{options!r})", "print(fast)", "print(slow)", imports=["import pandas as pd", "from skbio.stats.composition import dirmult_lme"])
+    fits, fit = [], MixedLM.fit
+
+    def recorded(model, *args, **kw):
+        fits.append((model, None))
+        fits[-1] = (model, fit(model, *args, **kw))
+        return fits[-1][1]
+
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        fast, slow = dirmult_lme(table, info, **options), dirmult_lme(table, info, fit_method=["bfgs", "lbfgs", "cg"], fit_converge=True, **options)
-    same = (fast["Reps"] == 2) & (slow["Reps"] == 2)
-    for column in ("Log2(FC)", "CI(2.5)", "CI(97.5)", "pvalue"):
-        a, b = fast.loc[same, column].to_numpy(dtype=float), slow.loc[same, column].to_numpy(dtype=float)
-        equal(a, b, "The fast fit and statsmodels disagree about the same random draws", f"dirmult_lme: {column}", WHY, rtol=0.02, atol=0.01)
+        fast = dirmult_lme(table, info, **options)
+        MixedLM.fit = recorded
+        try:
+            slow = dirmult_lme(table, info, fit_method=["bfgs", "lbfgs", "cg"], fit_converge=True, **options)
+        finally:
+            MixedLM.fit = fit
+    columns = ("Log2(FC)", "CI(2.5)", "CI(97.5)", "pvalue")
+    covariates = len(fast) // taxa
+    for taxon in range(taxa):
+        rows = slice(taxon * covariates, (taxon + 1) * covariates)
+        if (fast["Reps"].iloc[rows] < 2).any():
+            continue  # a draw without a usable fit
+        mine = [(model, result, *reml(model.endog, model.exog, np.asarray(model.groups))) for model, result in fits[taxon::taxa]]
+        beta, error = (np.array([m[k][1:] for m in mine]) for k in (3, 4))
+        half = norm.ppf(0.975) * error
+        want = [beta.mean(axis=0) / np.log(2), (beta - half).min(axis=0) / np.log(2), (beta + half).max(axis=0) / np.log(2), 2 * norm.sf(np.abs(beta / error)).mean(axis=0)]
+        for column, value in zip(columns, want):
+            if np.isfinite(value).all():
+                equal(fast[column].iloc[rows].to_numpy(dtype=float), value, "The fast fit of dirmult_lme is not the best fit of the random draws", "dirmult_lme: best fit", WHY, rtol=0.02, atol=0.01)
+        reached = all(result is not None and result.converged and result.llf > best - 1e-6 for _, result, best, *_ in mine)
+        if reached and (slow["Reps"].iloc[rows] == 2).all():
+            for column in columns:
+                a, b = (part[column].iloc[rows].to_numpy(dtype=float) for part in (fast, slow))
+                equal(a, b, "The fast fit and statsmodels disagree about the same random draws", "dirmult_lme: statsmodels", WHY, rtol=0.02, atol=0.01)
 
 
 def unseen(p, gen):

@@ -46,7 +46,6 @@ known_when_written:
   - {match: "Requested eigenvalue indices are not valid", how: reported, targets: [ordination]}
   - {match: "'>' not supported between instances of 'tuple' and 'int'", how: reported, targets: [seq_distance]}
   - {match: "^wrong result: matrix equality: diagonal$", how: local run, targets: [measures]}
-  - {match: "^wrong result: permdisp: all axes$", how: read, targets: [settings]}
   - {match: "^wrong result: paired_subsamples: missing values match$", how: read, targets: [settings]}
   - {match: "^wrong result: alpha_diversity: number type .McIntosh.$", how: local run, targets: [number_types]}
   - {match: "^wrong result: alpha_diversity: number type .finite Simpson.$", how: local run, targets: [number_types]}

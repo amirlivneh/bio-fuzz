@@ -3,7 +3,8 @@
 
 Checks:
 
-1. ``permdisp`` of a distance matrix equals the ANOVA of the distances to the group centers, for few and many samples.
+1. ``permdisp`` of a distance matrix equals the ANOVA of the distances to the group centers, for few and many samples. The default
+   keeps 10 axes, as documented, so ``dimensions=0`` asks for all axes of a larger matrix.
 2. ``paired_subsamples(strict_match=False)`` also matches samples whose control value is missing.
 3. ``ca``, ``cca``, ``rda``, ``pca`` and ``pcoa`` give the same numbers in every output format.
 4. ``align_score`` reads every gap character that the caller names.
@@ -39,22 +40,23 @@ def mode_dispersion(p, gen):
     points[group == 1] *= p.pick([1.0, 1.5, 2.0])
     distances = np.sqrt(((points[:, None] - points[None]) ** 2).sum(-1))
     seed = p.int(0, 99)
+    axes = {} if n <= 10 else {"dimensions": 0}
     harness.code(
         f"points = np.array({points.tolist()})",
         "distances = np.sqrt(((points[:, None] - points[None]) ** 2).sum(-1))",
         f"group = {group.tolist()}",
-        f"found = float(permdisp(DistanceMatrix(distances), group, test='centroid', permutations=9, seed={seed})['test statistic'])",
+        f"found = float(permdisp(DistanceMatrix(distances), group, test='centroid', permutations=9, seed={seed}{', dimensions=0' if axes else ''})['test statistic'])",
         "print(found)",
         imports=["import numpy as np", "from skbio import DistanceMatrix", "from skbio.stats.distance import permdisp"],
     )
     away = [np.linalg.norm(points[group == g] - points[group == g].mean(0), axis=1) for g in (0, 1)]
     want = float(f_oneway(*away)[0])
     try:
-        found = float(permdisp(DistanceMatrix(distances), group.tolist(), test="centroid", permutations=9, seed=seed)["test statistic"])
+        found = float(permdisp(DistanceMatrix(distances), group.tolist(), test="centroid", permutations=9, seed=seed, **axes)["test statistic"])
     except ValueError as error:
         found = f"ValueError: {error}"
-    harness.check(isinstance(found, float) and np.isclose(found, want, rtol=1e-4, atol=1e-6), "permdisp uses only 10 axes of the distances, and fails with fewer than 10 samples", check="permdisp: all axes", expected=want, got=found,
-                  why="PERMDISP tells whether two groups spread differently. The documentation says that `dimensions` has no effect with the default method.")
+    harness.check(isinstance(found, float) and np.isclose(found, want, rtol=1e-4, atol=1e-6), "permdisp gives another F value than the distances to the group centers", check="permdisp: all axes", expected=want, got=found,
+                  why="PERMDISP tells whether two groups spread differently.")
 
 
 def mode_missing(p, gen):
