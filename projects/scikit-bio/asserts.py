@@ -16,6 +16,9 @@ def blast_column(name):
 
 
 PROOFS = {
+    "array libraries: dask": {"fails": "AttributeError"},
+    "array libraries: pcoa by share of variance": {"fails": "TypeError"},
+    "array libraries: *": "\nassert np.allclose(found, expected, rtol=0.03, atol=0.03, equal_nan=True), \"the result differs from the result with NumPy\"\n",
     "deep sample: *": "\nassert same, (expected, got)\n",
     "*: biplot scores": '\nassert np.allclose(found, expected, atol=1e-3), f"expected {expected}, got {found}"\n',
     "vegan results: *": '\nassert np.allclose(found, expected, rtol=1e-3, atol=1e-6), f"expected {expected}, got {found}"\n',

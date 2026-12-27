@@ -8,6 +8,9 @@ install:
   - pip install biopython scipy statsmodels  # the independent references that the checks compare with
   - pip install numba  # the second engine of many functions
   - pip install polars anndata  # kinds of tables that the functions accept
+  # Other array libraries that the log-ratio transforms and the distance statistics document (array_libraries target).
+  - pip install torch --index-url https://download.pytorch.org/whl/cpu
+  - pip install jax "dask[array]"
   - pip install "scikit-bio @ git+https://github.com/scikit-bio/scikit-bio@{commit}"
 # For `biofuzz bisect`: the Cython kernels are compiled in the checkout of each older version.
 build_native: python -m pip install --quiet setuptools cython numpy && python setup.py build_ext --inplace
@@ -59,3 +62,4 @@ known_when_written:
   - {match: "^wrong result: vegan results: permdisp$", how: local run, targets: [vegan_results]}
   - {match: "^wrong result: cca: biplot scores$", how: local run, targets: [ordination]}
   - {match: "^wrong result: deep sample: (esty_ci|ace of a BIOM table)$", how: local run, targets: [deep_samples]}
+  - {match: "^wrong result: array libraries: (dask|pcoa by share of variance)$", how: local run, targets: [array_libraries]}

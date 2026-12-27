@@ -342,6 +342,7 @@ Every Scanpy target fuzzes the settings preset too (`scanpy-v1` and `scanpy-v2-p
 | `number_names` | Diversity, distance tests, ordination, differential abundance, trees and saved files for tables whose rows, columns and groups have numbers as names: the same values as with text |
 | `vegan_results` | Two statistics that follow R's vegan package on tables of species counts: the variance that each RDA axis explains, and the PERMDISP F value for five distances, both computed again by hand |
 | `deep_samples` | Diversity metrics of samples with millions of reads: whole numbers vs the same counts with a decimal point, and counts from a BIOM table |
+| `array_libraries` | log-ratio transforms, `mantel`, `permanova`, `center_distance_matrix` and `pcoa` with arrays of PyTorch, JAX and Dask: the same result as with NumPy |
 | `gff_layouts` | GFF3 files in the layouts of NCBI, Ensembl, Prokka and MAKER (directives, sequence section, final semicolon, no attributes, escaped punctuation): the reader returns the features of the file |
 | `tree_build` | NJ and BioNJ vs plain implementations, UPGMA vs SciPy; GME, BME, NNI and SPR vs least squares or balanced branch lengths, and no better swap is left |
 | `compact_tree` | `BPTree` navigation, batches with both engines, shearing and conversion vs a plain tree; Newick names in quotes; jplace edge numbers |
