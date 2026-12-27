@@ -142,6 +142,7 @@ def selection(f):
 
 
 PROOFS = {
+    "joined files: *": "\nassert np.allclose(found, expected, rtol=1e-5, atol=0), \"the joined file has other values than its parts\"\n",
     "outer join of lazy text": "\nassert got == expected, got",
     "type of lazy X": "\nassert got == expected, got",
     "genes of a view of one object": "\nassert got == expected, f'expected {expected}, got {got}'",

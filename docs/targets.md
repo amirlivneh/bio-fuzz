@@ -200,6 +200,7 @@
 | `text_names` | `read_csv` and `read_text` of tables that pandas wrote, with gene symbols, Ensembl accessions, Entrez numbers and yeast names with a comma: the same cells, genes and numbers |
 | `lazy_files` | Tables whose index has the name of a column, another name or no name: `read_lazy` gives the columns and values of the file |
 | `selections` | Chosen genes of `raw` in a file, batches and nested selections of `AnnCollection`, outer joins of lazily read objects |
+| `joined_files` | `concat_on_disk` with files that store whole numbers, decimals, 16-bit or 64-bit numbers: every value of every file, for sparse and dense matrices, h5ad and zarr |
 
 **Scanpy**:
 
