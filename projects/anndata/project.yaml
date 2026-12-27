@@ -21,4 +21,5 @@ known_when_written:  # bugs already seen when their check was written: see "How 
   - {match: "^wrong result: values of a view: stored in a table$", how: local run, targets: [view_values]}
   - {match: "^wrong result: text names: Entrez numbers$", how: local run, targets: [text_names]}
   - {match: "^wrong result: text names: names with a comma$", how: local run, targets: [text_names]}
+  - {match: "^wrong result: lazy files: columns$", how: local run, targets: [lazy_files]}
 known_issues: []

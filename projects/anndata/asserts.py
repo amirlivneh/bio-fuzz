@@ -142,6 +142,7 @@ def selection(f):
 
 
 PROOFS = {
+    "lazy files: columns": "\nassert sorted(found) == sorted(expected), f\"expected {expected}, got {found}\"\n",
     "text names: *": lambda f: None if "Error" in str(f["got"]) else "\nassert adata.shape == table.shape, f\"expected {table.shape[0]} cells, got {adata.n_obs}\"",
     "copies: copy.deepcopy of a view": ("shape", "list(other.shape)"),
     # object
