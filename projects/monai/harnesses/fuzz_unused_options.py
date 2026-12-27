@@ -10,6 +10,7 @@
 7. ``decoder_layers``: ``HoVerNet`` uses the selected activation and normalization in its decoders too.
 8. ``response_norm``: ``MedNeXt`` with ``global_resp_norm`` normalizes in all its blocks.
 9. ``spade_attention``: ``SPADEDiffusionModelUNet`` builds the attention layers of both halves with the same options.
+10. ``many_nuclei``: ``GenerateWatershedMarkersd`` and ``Watershedd`` number all nuclei of an image with more than 255.
 """
 
 import logging
@@ -19,6 +20,7 @@ from biofuzz import harness
 
 with harness.instrumented_imports("monai"):
     import monai.apps.nuclick.transforms  # noqa: F401
+    import monai.apps.pathology.transforms  # noqa: F401
     import monai.networks.nets  # noqa: F401
     import torch
 
@@ -27,8 +29,9 @@ logging.disable(logging.WARNING)
 torch.set_num_threads(1)
 
 MODES = ["squeeze_blocks", "quicknat_layers", "small_objects", "clicked_object", "dilated_unit",
-         "dropout_kind", "decoder_layers", "response_norm", "spade_attention"]
+         "dropout_kind", "decoder_layers", "response_norm", "spade_attention", "many_nuclei"]
 IMPORTS = ["import numpy as np", "import torch", "from monai.apps.nuclick.transforms import PostFilterLabeld, SplitLabeld",
+           "from monai.apps.pathology.transforms import GenerateWatershedMarkersd, Watershedd",
            "from monai.networks.blocks import ResidualUnit", "from monai.networks.nets import HoVerNet, MedNeXt, Quicknat, SPADEDiffusionModelUNet, VNet"]
 
 
@@ -168,6 +171,24 @@ def mode_spade_attention(p):
     harness.check(got == want, "SPADEDiffusionModelUNet ignores include_fc and use_combined_linear in its upsampling half", check="attention of SPADEDiffusionModelUNet", expected=want, got=got,
                   priority=harness.MID,
                   why="The upsampling blocks accept both options, but the network does not pass them on. The two halves of the network then have different attention layers.")
+
+
+def mode_many_nuclei(p):
+    rows, columns, size = p.int(16, 24), p.int(17, 24), p.pick([6, 7])
+    want, got = run([
+        f"mask = np.zeros((1, {rows * 10}, {columns * 10}), dtype=np.uint8)",
+        f"for row in range({rows}):",
+        f"    for column in range({columns}):  # one square nucleus in each cell of a grid",
+        f"        mask[0, row * 10:row * 10 + {size}, column * 10:column * 10 + {size}] = 1",
+        "data = {'image': -mask.astype(np.float32), 'mask': mask, 'border': np.zeros(mask.shape, dtype=np.float32)}",
+        "data = GenerateWatershedMarkersd()(data)",
+        "data = Watershedd(keys='image', markers_key='markers')(data)",
+        "found = np.asarray(data['image'])",
+        f"expected, got = {rows * columns}, len(np.unique(found[found > 0]))  # number of nuclei",
+    ])
+    harness.check(got == want, "Watershedd and GenerateWatershedMarkersd lose nuclei when an image has more than 255", check="nuclei above number 255", expected=want, got=got,
+                  why="Both transforms store the number of each nucleus as uint8 by default. Number 256 becomes 0, which means background, and number 257 becomes 1, so two nuclei share a number. "
+                      "The array transforms use int64 by default. A tile of tissue often holds more than 255 nuclei.")
 
 
 def test_one_input(data):
