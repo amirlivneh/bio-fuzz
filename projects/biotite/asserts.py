@@ -78,6 +78,8 @@ FASTQ = "[(name, sequence, scores.tolist()) for name, (sequence, scores) in {}.i
 GFF_FIELDS = ["seqid", "source", "type", "start", "end", "strand", "phase", "attributes"]
 
 PROOFS = {
+    # large_files
+    "large file: pdb bond numbers": "\nassert not unknown, f\"bonds of atoms that are not in the file: {unknown[:5]}\"",
     # seq_files
     "FASTA records round trip": written_and_read("fasta.FastaFile.read({})", "list({}.items())"),
     "FASTQ records round trip": written_and_read("fastq.FastqFile.read({}, offset=33)", FASTQ),

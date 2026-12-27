@@ -239,6 +239,7 @@ Every Scanpy target fuzzes the settings preset too (`scanpy-v1` and `scanpy-v2-p
 | `options` | the options that other targets leave alone: hydrogen bonds between two selections, lDDT with masks and filters, moves from vector to vector, introns in CIGAR strings, background frequencies, values for missing CIF cells, gap letters, surfaces of chosen atoms |
 | `conversions` | the options that name what to convert: models of a stack as RDKit conformers and back by number, extra annotations as atom properties, residue and chain starts with extra categories, records of an SD file, other gap letters in FASTA, the three limits of `find_stacking_interactions` for two rings |
 | `matrices` | helpers that no other target calls: transposed and positional substitution matrices (same scores, same best alignment), `dict_from_str`, `is_symmetric`, `select_from_kmers` of the four selectors vs `select`, splitting and fusing k-mers |
+| `large_files` | PDB, PDBx and GRO files around 99,999 atoms and 9,999 residues, and MOL files around 999 atoms: atoms, numbers and bonds survive writing and reading |
 | `settings` | settings that no other target changes: CIGAR strings of alignments with the rows in another order, profile scores with other background frequencies, repeated names in FASTA and FASTQ files, steps of `partial_charges`, selectors without the alphabet check, `sasa` with the points of the caller |
 
 **scikit-bio**:
