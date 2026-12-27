@@ -52,3 +52,5 @@ known_when_written:
   - {match: "^KeyError in .*: 'pdbx_seq_one_letter_code_can'$", how: local run, targets: [structure]}
   - {match: "^wrong result: lddt_ca: chosen residues$", how: read, targets: [comparisons]}
   - {match: "^wrong result: rmsd: per residue$", how: read, targets: [comparisons]}
+  - {match: "^wrong result: pdb numbering: insertion codes$", how: local run, targets: [pdb_numbering]}
+  - {match: "^wrong result: pdb numbering: numbers of the authors$", how: local run, targets: [pdb_numbering]}

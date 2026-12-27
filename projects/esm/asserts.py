@@ -7,6 +7,7 @@ def protein_feature(f):
 
 
 PROOFS = {
+    "pdb numbering: *": "\nassert found == expected, f\"expected {expected}, got {found}\"\n",
     # fold
     "protein features *": protein_feature,
     # sampling: the functions must not change the tensor of the caller
