@@ -60,6 +60,7 @@ assert np.allclose(stored, value, atol=1e-5, equal_nan=True), f"expected {{np.as
 
 
 PROOFS = {
+    "count types: *": "\nassert np.allclose(got, expected, rtol=5e-3, atol=5e-3, equal_nan=True), (expected, got)\n",
     "dpt slow components": "\nassert found >= expected - 0.05, f\"expected a correlation of {expected:.2f} with the true position, got {found:.2f}\"\n",
     "clip of the first batch": "\nassert np.allclose(expected, found, rtol=1e-3, atol=1e-3), f\"expected the same residual variances with other batch names, got a difference of {np.abs(expected - found).max():.2f}\"\n",
     "numbered categories": "\ndifference = np.abs(expected - found).max()\nassert difference < 0.02, f\"expected the residuals of a model with one column per batch, got a difference of {difference:.2f}\"\n",
