@@ -88,4 +88,8 @@ known_when_written:
   - {match: "^wrong result: whole numbers: AddExtremePointsChannel$", how: local run, targets: [number_types]}
   - {match: "^wrong result: whole numbers: box centers$", how: local run, targets: [number_types]}
   - {match: "^wrong result: copies: DynUNet$", how: local run, targets: [copies]}
+  - {match: "^wrong result: half precision: Dice losses$", how: local run, targets: [half_precision]}
+  - {match: "^wrong result: half precision: MeanIoU$", how: local run, targets: [half_precision]}
+  - {match: "^wrong result: half precision: GeneralizedDiceScore$", how: local run, targets: [half_precision]}
+  - {match: "^wrong result: half precision gradient: AsymmetricUnifiedFocalLoss$", how: local run, targets: [half_precision]}
 known_issues: []
