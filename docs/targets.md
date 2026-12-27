@@ -63,6 +63,7 @@
 | `dicom_segments` | DICOM segmentations without empty frames, and palette images: `PydicomReader` puts each segment at its position in the patient, and gives the colors |
 | `fewer_steps` | DDPM, DDIM and PNDM schedulers with fewer sampling steps than training steps, and the best possible model for normally distributed pixels: the samples have the mean and the standard deviation of the data |
 | `detection_scores` | `COCOMetric` with detections that are close to the true boxes: the mean precision and the mean recall use only the IoU thresholds of `iou_range` |
+| `stain_colors` | `ExtractHEStains` with images of tissue whose hematoxylin and eosin colors are known: it finds both colors in the documented order |
 | `seeds` | Forty random transforms, alone, as dictionary transforms and in `Compose`: the same seed gives the same result, whatever else draws random numbers |
 | `copies` | Twelve networks copied with `copy.deepcopy` or `pickle`, new, after a training step and after an evaluation step: the copy works and predicts the same |
 | `score_zoo` | about 30 losses and 25 metrics over their settings: finite loss and gradient, same call gives the same result, batch order does not matter, a metric fed in two calls equals one call; `MetricsReloadedBinary` and `MetricsReloadedCategorical` over stand-ins for the MetricsReloaded package: data and settings passed on, values, reductions, refusals; every documented name of the twenty confusion matrix metrics vs the textbook formula |
