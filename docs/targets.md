@@ -223,7 +223,8 @@ Every Scanpy target fuzzes the settings preset too (`scanpy-v1` and `scanpy-v2-p
 | `duplicate_names` | Marker genes, variable genes, quality metrics, group means and batch correction for counts with one gene symbol twice, as in files of 10x Genomics: the same values as with unique names |
 | `gene_sets` | Known gene sets: only significant genes count in `sc.tl.marker_gene_overlap`, the order of `gene_pool` does not change `sc.tl.score_genes` |
 | `label_transfer` | `sc.tl.ingest` for a query with its own PCA and for each choice of the reference graph: nearly all labels are right |
-| `pseudotime_branches` | Branches of `sc.tl.dpt` on simulated trees: `dpt_order_indices` lists the cells of each group by pseudotime |
+| `pseudotime` | `sc.tl.dpt` on simulated development: pseudotime follows a known path, and `dpt_order_indices` lists the cells of each branch by pseudotime |
+| `covariates` | `sc.pp.regress_out` with a numeric covariate and a category equals a linear model with one column per category |
 | `geo_files` | GEO data set files (`.soft.gz`) with missing values and free text in the group names: `sc.read` gives the values, samples and groups of the file |
 | `options` | options that no other target sets: `highly_variable_genes` with `filter_unexpressed_genes` vs a table without those genes, and with all four cutoffs; `aggregate(keep_sparse=...)`; the limits of `filter_rank_genes_groups` with `compare_abs`; `score_genes` with and without `ctrl_as_ref`; `pca(return_info=True)` |
 | `settings` | settings that no other target changes: `morans_i` and `gearys_c` with `use_graph` vs their formula, `leiden` and `draw_graph` with a given `adjacency`, other names in `calculate_qc_metrics`, chunk sizes for Pearson residuals, `dendrogram` with `optimal_ordering` |
