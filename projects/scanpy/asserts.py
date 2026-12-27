@@ -61,6 +61,7 @@ assert np.allclose(stored, value, atol=1e-5, equal_nan=True), f"expected {{np.as
 
 PROOFS = {
     "dpt slow components": "\nassert found >= expected - 0.05, f\"expected a correlation of {expected:.2f} with the true position, got {found:.2f}\"\n",
+    "clip of the first batch": "\nassert np.allclose(expected, found, rtol=1e-3, atol=1e-3), f\"expected the same residual variances with other batch names, got a difference of {np.abs(expected - found).max():.2f}\"\n",
     "numbered categories": "\ndifference = np.abs(expected - found).max()\nassert difference < 0.02, f\"expected the residuals of a model with one column per batch, got a difference of {difference:.2f}\"\n",
     "gene pool order": "\nassert abs(found - expected) <= 0.02, f\"expected a mean score of {expected}, got {found}\"\n",
     "label transfer with own PCA": "\nassert found >= 0.9, f\"expected nearly all labels to be right, got a share of {found}\"\n",

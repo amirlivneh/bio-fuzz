@@ -56,4 +56,4 @@ known_when_written:
   - {match: "^wrong result: (marker overlap threshold|gene pool order)$", how: read, targets: [gene_sets]}
   - {match: "^wrong result: label transfer (with own|without) PCA$", how: read, targets: [label_transfer]}
   - {match: "^wrong result: dpt (slow components|cells without a branch)$", how: read, targets: [pseudotime]}
-  - {match: "^wrong result: numbered categories$", how: read, targets: [covariates]}
+  - {match: "^wrong result: (numbered categories|clip of the first batch)$", how: read, targets: [batch_names]}
