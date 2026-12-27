@@ -16,6 +16,7 @@ def blast_column(name):
 
 
 PROOFS = {
+    "gff layouts: *": lambda f: None if "Error" in str(f["got"]) else f"\nexpected = {f['expected']!r}\nassert features == expected, f\"expected {{expected}}, got {{features}}\"\n",
     "sample order: *": '\nassert np.allclose(found, expected, rtol=1e-3, atol=1e-4, equal_nan=True), f"expected {expected}, got {found}"\n',
     "copies: pickle, after a write": {"fails": "AttributeError"},
     "copies: pickle, with features": {"fails": "TypeError"},

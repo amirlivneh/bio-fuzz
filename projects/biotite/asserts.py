@@ -78,6 +78,7 @@ FASTQ = "[(name, sequence, scores.tolist()) for name, (sequence, scores) in {}.i
 GFF_FIELDS = ["seqid", "source", "type", "start", "end", "strand", "phase", "attributes"]
 
 PROOFS = {
+    "gff layouts: *": lambda f: None if "Error" in str(f["got"]) else f"\nexpected = {f['expected']!r}\nassert features == expected, f\"expected {{expected}}, got {{features}}\"\n",
     "large structures: *": '\nassert np.allclose(result, expected, rtol=3e-3), f"expected {expected}, got {result}"\n',
     # large_files
     "large file: pdb bond numbers": "\nassert not unknown, f\"bonds of atoms that are not in the file: {unknown[:5]}\"",

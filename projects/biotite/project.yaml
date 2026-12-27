@@ -35,3 +35,4 @@ known_when_written:
   - {match: "^wrong result: conformer numbers$", how: local run, targets: [conversions]}
   - {match: "^wrong result: large file: pdb bond numbers$", how: local run, targets: [large_files]}
   - {match: "^wrong result: large structures: rmspd of a stack$", how: local run, targets: [large_structures]}
+  - {match: "^wrong result: gff layouts: trailing semicolon$", how: local run, targets: [gff_layouts]}
