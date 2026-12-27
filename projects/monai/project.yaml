@@ -101,4 +101,7 @@ known_when_written:
   - {match: "^wrong result: dicom layouts: color channels$", how: local run, targets: [dicom_layouts]}
   - {match: "^wrong result: dicom segments: other slices$", how: local run, targets: [dicom_segments]}
   - {match: "^wrong result: dicom segments: palette$", how: local run, targets: [dicom_segments]}
+  - {match: "^wrong result: fewer steps: DDPM$", how: local run, targets: [fewer_steps]}
+  - {match: "^wrong result: fewer steps: DDIM$", how: local run, targets: [fewer_steps]}
+  - {match: "^wrong result: fewer steps: PNDM$", how: local run, targets: [fewer_steps]}
 known_issues: []
