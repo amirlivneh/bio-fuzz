@@ -55,6 +55,7 @@ assert difference <= {0.01 if "ScaleIntensityRange" in f["reproducer"] else 1.5}
 
 
 PROOFS = {
+    "weighted crops of a large volume": "\nassert abs(got - expected) <= 0.15, f'{got:.0%} of the crops come from the last quarter of the slices, expected about 25%'",
     "growing holes": "\nassert all(abs(g - e) <= 2.5 for g, e in zip(got, expected)), f'the average sizes of the holes are {got}, expected about {expected[0]} for each'",
     "inverted 8-bit image": "\nassert all(abs(g - e) <= 0.5 for g, e in zip(got, expected)), f'the 8-bit image gives {got}, the same image as float gives {expected}'",
     "variance over classes": "\nassert abs(got - expected) < 1e-3, f'the predictions are all the same, but the variance is {got}'",

@@ -83,7 +83,7 @@
 | `ecg_signals` | Signal transforms on ECG-like signals: a shift keeps every channel, partial waves are added, one channel keeps its axis, the notch filter equals SciPy |
 | `peaks_and_maps` | Peak detection smooths the map when asked to, and occlusion maps use the right activation for gray and color images and for one or more classes |
 | `inference_extras` | Uncertainty of repeated predictions, fast channel attention with trained weights, patches of thin volumes, averages of many overlapping patches |
-| `image_values` | Statistics inside a mask, coordinate channels of whole-number images, sizes of random holes, inverted contrast of 8-bit images |
+| `image_values` | Statistics inside a mask, coordinate channels of whole-number images, sizes of random holes, inverted contrast of 8-bit images, padding of channels, small objects in nested classes, crops of very large images, names of copied items |
 | `seeds` | Forty random transforms, alone, as dictionary transforms and in `Compose`: the same seed gives the same result, whatever else draws random numbers |
 | `copies` | Twelve networks copied with `copy.deepcopy` or `pickle`, new, after a training step and after an evaluation step: the copy works and predicts the same |
 | `score_zoo` | about 30 losses and 25 metrics over their settings: finite loss and gradient, same call gives the same result, batch order does not matter, a metric fed in two calls equals one call; `MetricsReloadedBinary` and `MetricsReloadedCategorical` over stand-ins for the MetricsReloaded package: data and settings passed on, values, reductions, refusals; every documented name of the twenty confusion matrix metrics vs the textbook formula |
