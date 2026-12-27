@@ -101,3 +101,4 @@ known_when_written:
   - {match: "^wrong result: blast tables: SearchIO query coverage$", how: local run, targets: [blast_tables]}
   - {match: "^wrong result: archive files: RCSB BinaryCIF$", how: local run, targets: [archive_files]}
   - {match: "^wrong result: archive files: Pfam active sites$", how: local run, targets: [archive_files]}
+  - {match: "^wrong result: uniprot pairs: uniprot-xml isoform$", how: local run, targets: [uniprot_pairs]}
