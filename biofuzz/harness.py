@@ -119,6 +119,10 @@ HANG_SAMPLE_SECONDS = 0.1  # ... this far apart
 # of them all the time, so every sample can land in it, but the endless loop is in the caller.
 LINE_READERS = {"read_forward"}  # Biopython's SearchIO
 
+# Functions that only go through the items their caller makes, as (end of the file name, function). The time goes to the
+# caller. One slow PHYLIP file was two issues (116 and 1125), because the timer stopped it at two places.
+ITEM_READERS = {("Bio/Align/__init__.py", "extend"), ("Bio/Align/__init__.py", "__init__")}
+
 
 def stable_frames(samples: Sequence[Sequence[tuple[str, str]]]) -> list[tuple[str, str]]:
     """The (filename, function) frames, outermost first, that every stack sample shares.
@@ -138,7 +142,16 @@ def stable_frames(samples: Sequence[Sequence[tuple[str, str]]]) -> list[tuple[st
         common = common[:n]
     while len(common) > 1 and common[-1][1] in LINE_READERS:
         common.pop()
+    at = next((i for i, (filename, name) in enumerate(common) if name == "extend" and _reads_items(filename, name)), None)
+    if at:
+        while at > 1 and _reads_items(*common[at - 1]):
+            at -= 1
+        common = common[:at]
     return common
+
+
+def _reads_items(filename: str, name: str) -> bool:
+    return any(filename.endswith(end) and name == function for end, function in ITEM_READERS)
 
 
 def check(cond: Any, summary: str, **kw) -> None:

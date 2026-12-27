@@ -171,6 +171,14 @@ def test_hang_signature_names_the_loop_and_not_the_line_reader_it_calls():
     assert harness.stable_frames([sample, sample]) == parser
 
 
+def test_hang_while_the_items_of_the_caller_are_read_is_named_after_the_caller():
+    parser = [("/s/Bio/AlignIO/__init__.py", "parse"), ("/s/Bio/AlignIO/PhylipIO.py", "__next__")]
+    sample = parser + [("/s/Bio/Align/__init__.py", "__init__"), ("/s/Bio/Align/__init__.py", "extend")]
+    assert harness.stable_frames([sample, sample]) == parser
+    inner = sample + [("/s/Bio/AlignIO/PhylipIO.py", "<genexpr>")]
+    assert harness.stable_frames([inner, inner]) == parser
+
+
 def test_replay_stops_at_the_memory_limit(tmp_path):
     import os
     import subprocess

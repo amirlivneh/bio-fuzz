@@ -48,6 +48,7 @@ for a flaky finding, fixes bio-fuzz on `main`. This page is its playbook, and it
 | "Matches formula" issue reopens with a tiny difference on large values | float32 rounding of a percentile when `a_min == a_max`; the tolerance only covered `a_max > a_min` | Allow the rounding of `a_min` in that case too (this row's commit) |
 | A `behavior-change` issue closes as fixed and reopens | The open-issue check replayed the input on the development branch alone, where it always passes | The `readiness` job compares the saved input on the latest release and the development branch (`still_differs`) |
 | An issue closes as fixed after three passing runs and reopens in the next long run, with another input | A harness change made the old saved input another scenario, so it passed although the bug was still there | A new hit replaces the stale input and resets the count (6331e0e); verified issues are no longer closed by passing runs |
+| One slow input opens or reopens two hang issues with different functions | The timer stops the input at two places; one of them is a function that only goes through items that its caller makes | Such a hang is named after the caller (`ITEM_READERS` in `biofuzz/harness.py`) |
 | Job ends with "runner has received a shutdown signal" | Replay uses all memory | Memory watchdog in replays; out of memory is counted, not filed (b686907) |
 
 Add a row for each new cause.
