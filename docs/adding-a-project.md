@@ -94,7 +94,7 @@ input, or a bug that only empty, tiny or contrived input shows. These causes wer
 | A new check in one target meets a bug that a check of another target already reports | Search the open issues of the function first, and skip that case in the new check. See `back` in `other_rows` of `projects/biopython/harnesses/fuzz_alignment_ops.py` |
 | One line reads whole and decimal numbers, so the same bad text gives two messages (`invalid literal for int()`, `could not convert string to float`) | Nothing to do: the bug key treats both messages as one (`_NOT_A_NUMBER` in `biofuzz/bugs.py`) |
 | The result is of another type than the test expects, such as a list instead of text | Check the type before the comparison |
-| Two rows, atoms or images are equal, or a row is empty: a kernel width is 0, or a cosine or correlation distance is undefined | Check the property only when all rows differ. See `ordinary_cells` in `projects/scanpy/harnesses/fuzz_neighbors.py` |
+| Two rows, atoms or images are equal, or a row is empty: a kernel width is 0, or a cosine or correlation distance is undefined | Check the property only when all rows differ, and do not give such distances to another function. See `ordinary_cells` in `projects/scanpy/harnesses/fuzz_neighbors.py` |
 | Two components have the same variance, so rounding rotates them | Compare only the components that `scgen.distinct` names |
 | A gene has one value other than 0 in all cells: rounding decides whether its variance is 0 | Leave it out. Compare the spread with the size of the values, not with 0 |
 | The settings leave nothing to work on: all genes are excluded, the mask has one cell, the crop has one voxel, three zooms in a row leave no voxel | Skip these settings |
@@ -110,6 +110,7 @@ input, or a bug that only empty, tiny or contrived input shows. These causes wer
 | Two calls spell one result differently, and the documentation says so: Biopython writes RNA with U for a record and with T for its sequence | Compare what both spellings mean. See `as_dna` in `projects/biopython/harnesses/fuzz_seqio_files.py` |
 | A name or a type holds only marks that the format uses itself: a sequence called `*` in ClustalW, a percent sign in a GFF3 type | Skip such names |
 | Another library reads a number from text, and its last digit differs: SQLite reads `-7.363178687` one rounding step lower | Put the limit of a query between two values, never on one. See `samples` in `projects/scikit-bio/harnesses/fuzz_annotations.py` |
+| Two items have equal values at a quantile, so rounding decides which one is below it, and a search starts from another point | Compare only when all values differ. See `apart` in `projects/scikit-bio/harnesses/fuzz_composition.py` |
 | More items are asked for than have a score: a gene without counts has no dispersion, so Scanpy cannot select it | Count only the items that have a score. See `scored` in `projects/scanpy/harnesses/fuzz_hvg.py` |
 
 The daily review closes such issues and fixes their harness: [Reviewing new issues](issue-review.md).

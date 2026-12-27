@@ -195,12 +195,12 @@ def neighbors(p, adata, preset):
         harness.check(not r.ok, "sc.pp.neighbors accepts a metric function together with given distances", check="neighbors: metric function with distances",
                       expected="TypeError", got="a graph")
         return
+    if not ordinary_cells(X, metric if given == "sparse" else "euclidean"):
+        return
     # A dense matrix holds the distance of every pair. The stored graph made dense would hold zeros for the pairs that are no neighbors.
     with harness.rejects(strict=True) as r:
         sc.pp.neighbors(other, distances=D.copy() if given == "sparse" else pairwise_distances(X), n_neighbors=k, method=method)
     if not r.ok:
-        return
-    if not ordinary_cells(X, metric if given == "sparse" else "euclidean"):
         return
     again = scgen.dense(other.obsp["connectivities"])
     # Scanpy keeps n_neighbors - 1 distances per cell, so the graph may differ in weights from the first one.

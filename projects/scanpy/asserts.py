@@ -63,6 +63,11 @@ PROOFS = {
     "another order: *": '\nassert np.allclose(found, expected, rtol=1e-3, atol=1e-3, equal_nan=True), f"expected {expected.tolist()}, got {found.tolist()}"\n',
     "marker genes: illico on a view": {"fails": "KeyError"},
     "out=True equals the stored result (*": stored,
+    "neighbors: weights of the graph": """
+weights = adata.obsp["connectivities"].toarray()
+assert np.isfinite(weights).all() and weights.min() >= 0 and weights.max() <= 1 + 1e-6, f"expected weights between 0 and 1, got {weights.min()} to {weights.max()}"
+assert np.allclose(weights, weights.T, atol=1e-6), f"expected a symmetric graph, got weights that differ by up to {np.abs(weights - weights.T).max()} between the two directions"
+""",
     "neighbors: graph from given distances (*": """
 weights = other.obsp["connectivities"]
 weights = weights.toarray() if sp.issparse(weights) else weights
