@@ -257,6 +257,7 @@ Every Scanpy target fuzzes the settings preset too (`scanpy-v1` and `scanpy-v2-p
 | `matrices` | helpers that no other target calls: transposed and positional substitution matrices (same scores, same best alignment), `dict_from_str`, `is_symmetric`, `select_from_kmers` of the four selectors vs `select`, splitting and fusing k-mers |
 | `large_files` | PDB, PDBx and GRO files around 99,999 atoms and 9,999 residues, and MOL files around 999 atoms: atoms, numbers and bonds survive writing and reading |
 | `dcd_boxes` | DCD trajectories with the box as NAMD and as CHARMM write it: `DCDFile.get_box` gives the right lengths and angles |
+| `pdb_simulation` | PDB files as GROMACS, CHARMM and NAMD write them, without elements or with a segment name: `PDBFile` gives the atoms, elements and coordinates for each `altloc` and `model` |
 | `large_structures` | RMSD, distance RMSD, radius of gyration, center of mass and centroid of 3,500 to 200,000 atoms, for one model and for a stack: the value of the formula in 64-bit numbers |
 | `gff_layouts` | GFF3 files in the layouts of NCBI, Ensembl, Prokka and MAKER (directives, sequence section, final semicolon, no attributes, escaped punctuation): the reader returns the features of the file |
 | `settings` | settings that no other target changes: CIGAR strings of alignments with the rows in another order, profile scores with other background frequencies, repeated names in FASTA and FASTQ files, steps of `partial_charges`, selectors without the alphabet check, `sasa` with the points of the caller |
