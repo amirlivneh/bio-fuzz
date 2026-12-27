@@ -45,6 +45,14 @@ def cmd_show(a) -> int:
     return 0
 
 
+MATRIX_JOBS = 256  # GitHub refuses a matrix with more jobs, and then the run has no fuzzing jobs at all
+
+
+def batches(jobs: list[dict], most: int = MATRIX_JOBS) -> list[list[dict]]:
+    """Split jobs into lists that each fit in one GitHub matrix."""
+    return [jobs[i:i + most] for i in range(0, len(jobs), most)]
+
+
 def cmd_matrix(a) -> int:
     include = []
     for p in all_projects(a.root):
@@ -59,7 +67,7 @@ def cmd_matrix(a) -> int:
         print("::warning::The idle limit is at its minimum. With more targets, a full run takes longer than planned.",
               file=sys.stderr)
     include = [{**job, "idle_seconds": campaign.target_idle_limit(p, job["target"], limit)} for p, job in include]
-    print(json.dumps({"include": include}))
+    print(json.dumps({"include": include, "batches": batches(include)}))
     return 0
 
 

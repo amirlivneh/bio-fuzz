@@ -118,6 +118,17 @@ def test_processes_left_by_a_harness_do_not_block_the_campaign(tmp_path):
     assert time.time() - t0 < 30
 
 
+def test_batches_fit_in_a_github_matrix(capsys):
+    """A matrix with more than 256 jobs makes GitHub skip all fuzzing jobs of the run."""
+    from biofuzz.cli import MATRIX_JOBS, batches, main
+
+    assert [len(b) for b in batches([{}] * 600)] == [256, 256, 88]
+    assert main(["matrix"]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert [job for batch in plan["batches"] for job in batch] == plan["include"]
+    assert max(map(len, plan["batches"])) <= MATRIX_JOBS
+
+
 def test_shard_splits_targets_without_overlap():
     from biofuzz.cli import shard
     targets = ["a", "b", "c", "d", "e"]

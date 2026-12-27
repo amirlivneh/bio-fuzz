@@ -1,4 +1,4 @@
-# Continuous fuzzing. Every 6 hours, for every (project, target):
+# Continuous fuzzing. Every 6 hours, for every (project, target) (steps 1 to 6 are in fuzz-targets.yml):
 #   1. resolve the project's default branch to a commit and install the project at that commit;
 #   2. restore the target's corpus from the Actions cache (the corpus is never committed);
 #   3. replay the saved input of every open issue, labelling the ones that stopped failing;
@@ -56,7 +56,8 @@ jobs:
   plan:
     runs-on: ubuntu-latest
     outputs:
-      matrix: ${{ steps.m.outputs.matrix }}
+      batches: ${{ steps.m.outputs.batches }}
+      batch_numbers: ${{ steps.m.outputs.batch_numbers }}
       projects: ${{ steps.m.outputs.projects }}
       runners: ${{ steps.m.outputs.runners }}
     env:
@@ -73,127 +74,30 @@ jobs:
           if [ -n "${{ inputs.project }}" ]; then args="--project ${{ inputs.project }}"; fi
           matrix=$(biofuzz matrix --resolve --runners "$RUNNERS" $args)
           echo "$matrix" | python -m json.tool
-          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "batches=$(echo "$matrix" | jq -c '.batches')" >> "$GITHUB_OUTPUT"
+          echo "batch_numbers=$(echo "$matrix" | jq -c '.batches | keys')" >> "$GITHUB_OUTPUT"
           echo "runners=$RUNNERS" >> "$GITHUB_OUTPUT"
           echo "projects=$(echo "$matrix" | jq -c '[.include[] | {project, commit, python}] | unique')" >> "$GITHUB_OUTPUT"
 
+  # GitHub allows at most 256 jobs in one matrix, so the targets run in batches, one batch after the other (fuzz-targets.yml).
   fuzz:
-    name: fuzz ${{ matrix.project }}/${{ matrix.target }}
+    name: Batch ${{ matrix.batch }}
     needs: plan
-    runs-on: ubuntu-latest
-    timeout-minutes: 350
-    permissions:
-      contents: read
-      issues: write   # file-issues and verify-issues, in this repository only
-      actions: write  # prune this target's older corpus caches
     strategy:
       fail-fast: false
-      max-parallel: ${{ fromJSON(needs.plan.outputs.runners) }}
-      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
-    env:
-      SECONDS_PER_TARGET: ${{ inputs.seconds_per_target || '7200' }}
-      CACHE_PREFIX: corpus-${{ matrix.project }}-${{ matrix.target }}-
-      FILE_ISSUES: ${{ github.event_name == 'schedule' || inputs.file_issues }}
-      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-python@v7
-        with:
-          python-version: ${{ matrix.python || '3.12' }}  # project.yaml python:
-
-      - name: Install PyTorch (CPU) and bio-fuzz
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
-          python -m pip install -e .
-
-      - name: Install ${{ matrix.project }} at ${{ matrix.commit }}
-        run: |
-          biofuzz show projects/${{ matrix.project }} --commit ${{ matrix.commit }} \
-            | jq -r '.install[]' | while read -r cmd; do echo "+ $cmd"; bash -ec "$cmd"; done
-
-      - name: Restore corpus
-        uses: actions/cache/restore@v6
-        with:
-          path: corpus/${{ matrix.project }}/${{ matrix.target }}
-          key: ${{ env.CACHE_PREFIX }}${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: ${{ env.CACHE_PREFIX }}
-
-      - name: Corpus size
-        run: ls corpus/${{ matrix.project }}/${{ matrix.target }} 2>/dev/null | wc -l
-
-      - name: Re-check open issues at this commit
-        if: env.FILE_ISSUES == 'true'
-        continue-on-error: true
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          biofuzz verify-issues projects/${{ matrix.project }} --target ${{ matrix.target }} \
-            --repo "${{ github.repository }}" --upstream-commit ${{ matrix.commit }} --run-url "$RUN_URL"
-
-      - name: Fuzz for ${{ env.SECONDS_PER_TARGET }}s
-        id: fuzz
-        run: |
-          set +e
-          biofuzz run projects/${{ matrix.project }} --target ${{ matrix.target }} \
-            --seconds "$SECONDS_PER_TARGET" --plateau ${{ matrix.idle_seconds }} --upstream-commit ${{ matrix.commit }}
-          echo "code=$?" >> "$GITHUB_OUTPUT"
-
-      # One issue per bug, whichever targets found it (biofuzz/bugs.py). A known finding only updates its open issue, so fuzzing
-      # is never blocked by bugs that are already reported.
-      - name: Open or update issues
-        if: always() && env.FILE_ISSUES == 'true' && hashFiles(format('out/{0}/{1}/report.json', matrix.project, matrix.target)) != ''
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          biofuzz file-issues out/${{ matrix.project }}/${{ matrix.target }}/report.json \
-            --repo "${{ github.repository }}" --run-url "$RUN_URL" \
-            --earlier "https://${{ github.repository_owner }}.github.io/${GITHUB_REPOSITORY#*/}/tests.json"
-
-      - name: Job summary
-        if: always() && hashFiles(format('out/{0}/{1}/report.json', matrix.project, matrix.target)) != ''
-        run: biofuzz summary out/${{ matrix.project }}/${{ matrix.target }}/report.json >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Save corpus
-        if: always() && hashFiles(format('corpus/{0}/{1}/*', matrix.project, matrix.target)) != ''
-        uses: actions/cache/save@v6
-        with:
-          path: corpus/${{ matrix.project }}/${{ matrix.target }}
-          key: ${{ env.CACHE_PREFIX }}${{ github.run_id }}-${{ github.run_attempt }}
-
-      - name: Prune older corpus caches
-        if: always()
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api "repos/${{ github.repository }}/actions/caches?key=${CACHE_PREFIX}&sort=created_at&direction=desc&per_page=100" \
-            --jq '.actions_caches[2:][].id' | while read -r id; do
-              gh api -X DELETE "repos/${{ github.repository }}/actions/caches/$id" || true
-            done
-
-      # The corpus rides along in the artifact (it is never committed) for the readiness job.
-      - name: Pack the corpus for the readiness job
-        if: always() && hashFiles(format('corpus/{0}/{1}/*', matrix.project, matrix.target)) != ''
-        run: |
-          mkdir -p out/${{ matrix.project }}/${{ matrix.target }}
-          tar -czf out/${{ matrix.project }}/${{ matrix.target }}/corpus.tar.gz -C corpus/${{ matrix.project }}/${{ matrix.target }} .
-
-      - name: Upload results
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: fuzz-${{ matrix.project }}-${{ matrix.target }}
-          path: out/${{ matrix.project }}/${{ matrix.target }}
-          include-hidden-files: true
-          retention-days: 14
-
-      - name: Fail if the harness is broken
-        if: steps.fuzz.outputs.code != '0'
-        run: |
-          echo "::error::biofuzz run exited with ${{ steps.fuzz.outputs.code }} (harness error); findings never fail the job"
-          exit 1
+      max-parallel: 1  # each batch uses all fuzzing runners
+      matrix:
+        batch: ${{ fromJSON(needs.plan.outputs.batch_numbers) }}
+    uses: ./.github/workflows/fuzz-targets.yml
+    with:
+      targets: ${{ toJSON(fromJSON(needs.plan.outputs.batches)[matrix.batch]) }}
+      runners: ${{ needs.plan.outputs.runners }}
+      seconds_per_target: ${{ inputs.seconds_per_target || '7200' }}
+      file_issues: ${{ github.event_name == 'schedule' || inputs.file_issues }}
+    permissions:
+      contents: read
+      issues: write
+      actions: write
 
   # What a maintainer asks first, answered for every open issue: is the latest release affected,
   # since which release, and is it already known upstream. Then the regression oracle: the latest

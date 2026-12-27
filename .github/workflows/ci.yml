@@ -41,10 +41,14 @@ jobs:
           - {project: chemprop, python: "3.12", shard: "2/4"}
           - {project: chemprop, python: "3.12", shard: "3/4"}
           - {project: chemprop, python: "3.12", shard: "4/4"}
-          - {project: monai, python: "3.12", shard: "1/4"}
-          - {project: monai, python: "3.12", shard: "2/4"}
-          - {project: monai, python: "3.12", shard: "3/4"}
-          - {project: monai, python: "3.12", shard: "4/4"}
+          - {project: monai, python: "3.12", shard: "1/8"}
+          - {project: monai, python: "3.12", shard: "2/8"}
+          - {project: monai, python: "3.12", shard: "3/8"}
+          - {project: monai, python: "3.12", shard: "4/8"}
+          - {project: monai, python: "3.12", shard: "5/8"}
+          - {project: monai, python: "3.12", shard: "6/8"}
+          - {project: monai, python: "3.12", shard: "7/8"}
+          - {project: monai, python: "3.12", shard: "8/8"}
           - {project: biopython, python: "3.12", shard: "1/4"}
           - {project: biopython, python: "3.12", shard: "2/4"}
           - {project: biopython, python: "3.12", shard: "3/4"}
