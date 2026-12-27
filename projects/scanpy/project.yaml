@@ -42,3 +42,4 @@ known_when_written:
   - {match: "^AttributeError in .*: 'cs[rc]_array' object has no attribute 'getnnz'", how: local run, targets: [matrix_types]}
   - {match: "^wrong result: marker genes: logreg, two groups$", how: local run, targets: [marker_groups]}
   - {match: "^wrong result: marker genes: illico on a view$", how: local run, targets: [marker_groups]}
+  - {match: "^wrong result: another order: pearson gene selection$", how: local run, targets: [cell_order]}

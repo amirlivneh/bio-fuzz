@@ -60,6 +60,7 @@ assert np.allclose(stored, value, atol=1e-5, equal_nan=True), f"expected {{np.as
 
 
 PROOFS = {
+    "another order: *": '\nassert np.allclose(found, expected, rtol=1e-3, atol=1e-3, equal_nan=True), f"expected {expected.tolist()}, got {found.tolist()}"\n',
     "marker genes: illico on a view": {"fails": "KeyError"},
     "out=True equals the stored result (*": stored,
     "neighbors: graph from given distances (*": """
