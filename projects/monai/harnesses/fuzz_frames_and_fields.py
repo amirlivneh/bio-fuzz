@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fuzz how MONAI loads videos and batches, registers images at half resolution, and summarizes and shows labeled images.
+"""Fuzz how MONAI loads videos and batches, registers images at half resolution, summarizes and shows labeled images, and uses ControlNets.
 
 1. ``video_frames``: ``VideoFileDataset`` gives the frame that was asked for, also when it is prepared for several processes.
 2. ``failed_item``: ``ThreadDataLoader`` reports an error of the dataset, as ``DataLoader`` does.
@@ -11,6 +11,7 @@
 8. ``coil_maps``: ``CoilSensitivityModel`` gives maps whose squared sizes add up to 1 over the coils.
 9. ``cascade_axes``: ``VariationalNetworkModel`` treats all three axes of a volume as k-space in each of its steps.
 10. ``nonzero_reference``: ``ReferenceBasedNormalizeIntensityd`` with ``nonzero`` normalizes like ``NormalizeIntensity``.
+11. ``control_corrections``: ``DiffusionModelUNetMaisi`` uses the corrections of a ControlNet as ``DiffusionModelUNet`` does.
 """
 
 import logging
@@ -20,6 +21,7 @@ import warnings
 from biofuzz import harness
 
 with harness.instrumented_imports("monai"):
+    import monai.apps.generation.maisi.networks.diffusion_model_unet_maisi  # noqa: F401
     import monai.apps.reconstruction.networks.nets.varnet  # noqa: F401
     import monai.data  # noqa: F401
     import monai.networks.nets  # noqa: F401
@@ -32,15 +34,16 @@ torch.set_num_threads(1)
 threading.excepthook = lambda args: None  # ``failed_item`` stops a thread of MONAI each time, and the log would fill up
 
 MODES = ["video_frames", "failed_item", "half_field", "half_flat", "whole_numbers", "label_colors", "opacity_map",
-         "coil_maps", "cascade_axes", "nonzero_reference"]
+         "coil_maps", "cascade_axes", "nonzero_reference", "control_corrections"]
 IMPORTS = ["import os", "import tempfile", "import cv2", "import numpy as np", "import torch",
            "from monai import data, transforms",
+           "from monai.apps.generation.maisi.networks.diffusion_model_unet_maisi import DiffusionModelUNetMaisi",
            "from monai.apps.reconstruction.networks.nets.coil_sensitivity_model import CoilSensitivityModel",
            "from monai.apps.reconstruction.networks.nets.complex_unet import ComplexUnet",
            "from monai.apps.reconstruction.networks.nets.varnet import VariationalNetworkModel",
            "from monai.apps.reconstruction.transforms.dictionary import ReferenceBasedNormalizeIntensityd",
            "from monai.data.video_dataset import VideoFileDataset",
-           "from monai.networks.nets import VoxelMorph", "from monai.visualize import blend_images"]
+           "from monai.networks.nets import ControlNet, DiffusionModelUNet, VoxelMorph", "from monai.visualize import blend_images"]
 
 
 def run(lines):
@@ -256,6 +259,31 @@ def mode_nonzero_reference(p):
                   expected=want, got=got, priority=harness.MID,
                   why="The mean and the standard deviation come from the whole reference image, also when nonzero=True. NormalizeIntensity takes them from the voxels that are not zero. "
                       "The body then does not get a mean of 0 and a standard deviation of 1.")
+
+
+def mode_control_corrections(p):
+    seed, strength = p.int(0, 999), p.pick([0.0, 0.5, 1.0])
+    want, got = run([
+        f"torch.manual_seed({seed})",
+        "settings = dict(spatial_dims=2, in_channels=1, num_res_blocks=(1, 1), attention_levels=(False, False), norm_num_groups=4)",
+        "model = DiffusionModelUNet(out_channels=1, channels=(8, 8), include_fc=False, **settings).eval()",
+        "control = ControlNet(channels=(8, 8), conditioning_embedding_num_channels=(8,), **settings).eval()",
+        "for value in [*model.parameters(), *control.parameters()]:  # new networks start with layers of zeros, trained ones have none",
+        "    torch.nn.init.normal_(value, std=0.2)",
+        "maisi = DiffusionModelUNetMaisi(out_channels=1, num_channels=(8, 8), **settings).eval()",
+        "maisi.load_state_dict(model.state_dict())  # the same layers with the same weights",
+        "image, condition, step = torch.randn(1, 1, 16, 16), torch.randn(1, 1, 16, 16), torch.tensor([5])",
+        "def predict(network):",
+        "    with torch.no_grad():",
+        f"        down, middle = control(image, step, condition, conditioning_scale={strength})",
+        "        output = network(image, step, down_block_additional_residuals=down, mid_block_additional_residual=middle)",
+        "    return [round(v, 4) for v in output.flatten()[:4].tolist()]",
+        "expected, got = predict(model), predict(maisi)",
+    ])
+    harness.check(all(abs(a - b) <= 1e-3 * (1 + abs(b)) for a, b in zip(got, want)), "DiffusionModelUNetMaisi also feeds the ControlNet corrections into the middle block",
+                  check="ControlNet corrections in MAISI", expected=want, got=got, priority=harness.HIGH,
+                  why="The corrections belong only to the skip connections. MONAI adds them in place, and the last skip connection is the same tensor as the input of the middle block. "
+                      "The middle block then gets the last correction too. DiffusionModelUNet with the same weights makes a new tensor.")
 
 
 def test_one_input(data):

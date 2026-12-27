@@ -55,6 +55,7 @@ assert difference <= {0.01 if "ScaleIntensityRange" in f["reproducer"] else 1.5}
 
 
 PROOFS = {
+    "ControlNet corrections in MAISI": "\nassert np.allclose(got, expected, atol=0.001), f'the prediction is {got} instead of {expected}'",
     "2D images at half resolution": "\nassert got == expected, got",
     "normalized coil maps": "\nassert abs(got - expected) < 0.01, f'the squared sizes of the coil maps add up to {got} instead of {expected}'",
     "axes of the reconstruction steps": "\nassert np.allclose(got, expected, rtol=1e-3, atol=1e-3), f'the image has the values {got} instead of {expected}'",
