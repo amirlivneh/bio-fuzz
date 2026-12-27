@@ -125,6 +125,8 @@ def grouped(p, gen):
         for g in range(count):
             mine = points[groups == g]
             center = mine.mean(0) if options["test"] == "centroid" else median(mine)
+            if center is None:
+                return
             away[groups == g] = np.sqrt(((mine - center) ** 2).sum(1))
         observed = float(stats.f_oneway(*[away[groups == g] for g in range(count)])[0])
         if not np.isfinite(observed) or observed > 1e6:
@@ -141,15 +143,21 @@ def grouped(p, gen):
 
 
 def median(points):
-    """The point with the smallest sum of distances to the given points."""
-    x = points.mean(0)
-    for _ in range(3000):
+    """The point with the smallest sum of distances to the given points.
+
+    None when scikit-bio's iteration (500 steps, or steps below 1e-7) ends too early: near one of the points the
+    steps get tiny long before the end. This happens for few points per group only.
+    """
+    x, early = points.mean(0), None
+    for step in range(3000):
         away = np.maximum(cdist([x], points)[0], 1e-12)
         new = (points / away[:, None]).sum(0) / (1 / away).sum()
+        if early is None and (step == 499 or np.linalg.norm(new - x) < 1e-7):
+            early = x
         if np.abs(new - x).max() < 1e-12:
             break
         x = new
-    return x
+    return x if np.abs(x - early).max() < 1e-3 else None
 
 
 def _correlate(method, a, b):
@@ -190,6 +198,8 @@ def correlated(p, gen):
     if options["engine"] == "numba" and n > 7:
         exact(float(p_value), float(mantel(x, y, **{**options, "engine": "cython"})[1]), "mantel gives another p-value with the numba engine", "mantel: engines", WHY)
     if n > 7 or options["permutations"] != PERMUTATIONS:
+        return
+    if method == "spearman" and n < 6:  # up to a third of the few orders have the observed rank correlation, up to rounding
         return
     a, b = (squareform(stats.rankdata(f)) if method == "spearman" else squareform(f) for f in flat[:2])
     every = orders(n)

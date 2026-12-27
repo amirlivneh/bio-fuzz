@@ -125,7 +125,7 @@ def reasons(p, gen):
             harness.code("md.save('samples.tsv')", "md = SampleMetadata.load('samples.tsv')")
             with tempfile.TemporaryDirectory() as folder:
                 md = SampleMetadata.load(md.save(f"{folder}/samples.tsv"))
-        harness.code(f"found = md.to_dataframe(encode_missing=True)[{name!r}].tolist()", "print(found)")
+        harness.code(f"found = [None if pd.isna(v) else v for v in md.to_dataframe(encode_missing=True)[{name!r}]]", "print(found)")
         exact([None if pd.isna(v) else v for v in md.to_dataframe(encode_missing=True)[name]], data[name], "to_dataframe(encode_missing=True) and save lose the reason why a value is missing", "reasons: encode_missing", "Every 'not collected' and 'not applicable' of a study becomes an empty cell, also in the saved file.")
 
 
