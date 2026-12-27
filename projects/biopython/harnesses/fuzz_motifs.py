@@ -29,6 +29,9 @@ with harness.instrumented_imports("Bio"):
 
 FORMATS = ["alignace", "clusterbuster", "jaspar", "mast", "meme", "minimal", "pfm", "pfm-four-columns", "pfm-four-rows",
            "sites", "transfac", "xms"]
+# The time for a score distribution grows with the square of the length: half a second for 57 columns. A file with four such
+# motifs then reached the time limit, although no call hangs. Motifs of real factors are shorter than this.
+LONGEST = 35
 WHY = ("Motif matrices decide where transcription-factor binding sites are called. A matrix that changes, or a score that "
        "does not match the matrix, moves those sites.")
 
@@ -91,11 +94,15 @@ def use(m, fmt, opt, body):
     for op in (lambda: str(m), lambda: m.degenerate_consensus, lambda: m.format("transfac"),
                lambda: m.format("clusterbuster"), lambda: m.mask, lambda: m.background,
                lambda: motifs.write([m], "transfac"), lambda: m.pseudocounts, lambda: m.num_occurrences if hasattr(m, "num_occurrences") else None,
-               lambda: m.alignment, lambda: m.counts.calculate_consensus(identity=0.7), lambda: m.pssm.gc_content,
-               lambda: m.pssm.distribution(precision=100).threshold_fpr(0.05),
-               lambda: m.pssm.distribution(precision=100).threshold_balanced(10)):
+               lambda: m.alignment, lambda: m.counts.calculate_consensus(identity=0.7), lambda: m.pssm.gc_content):
         with harness.rejects():
             op()
+    if length <= LONGEST:
+        with harness.rejects() as r:
+            scores = m.pssm.distribution(precision=100)
+        for op in (lambda: scores.threshold_fpr(0.05), lambda: scores.threshold_balanced(10)) if r.ok else ():
+            with harness.rejects():
+                op()
     if not sane:
         return
     even = len({round(sum(counts[b][i] for b in "ACGT"), 6) for i in range(length)}) == 1  # every site has a letter in every column

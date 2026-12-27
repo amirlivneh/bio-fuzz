@@ -101,6 +101,7 @@ input, or a bug that only empty, tiny or contrived input shows. These causes wer
 | A permutation test of 4 or 5 samples has few different orders, and many of them tie with the observed one | Check the p-value from 6 samples on |
 | A missed limit also makes the call run for minutes, so one bug gives a wrong result and a hang | Stop the call from inside, and report the missed limit. See `stop_after` in `projects/scikit-bio/harnesses/fuzz_pair_align.py` |
 | A gene has one value other than 0 in all cells: rounding decides whether its variance is 0 | Leave it out. Compare the spread with the size of the values, not with 0 |
+| Many slow but normal calls on one input add up to the time limit, and the hang gets the name of the call that happens to run last | Call the slow function once for each item, and only for items of a usual size. See `LONGEST` in `projects/biopython/harnesses/fuzz_motifs.py` |
 | The settings leave nothing to work on: all genes are excluded, the mask has one cell, the crop has one voxel, three zooms in a row leave no voxel | Skip these settings |
 | The graph falls into parts, and the start lies in a part of one or two cells | Check that the graph is connected first |
 | The test network returns its input itself, and the function writes into the result | Return a copy, as a real network does |
