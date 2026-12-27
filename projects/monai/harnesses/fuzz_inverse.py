@@ -104,6 +104,11 @@ def close(a, b, tol=1e-4):
     return a.shape == b.shape and bool(torch.allclose(a, b, atol=tol, rtol=tol, equal_nan=True))
 
 
+def emptied(x):
+    """Whether a step of the chain left no voxels, also when a later step padded the empty image again."""
+    return 0 in x.shape or any(0 in tuple(op.get("orig_size", ())) for op in getattr(x, "applied_operations", []))
+
+
 def image(p, seed, dims=None, channels=None):
     """An image with distinct values and an affine that scales, flips and shifts."""
     dims = dims or p.pick([2, 3])
@@ -210,7 +215,7 @@ def mode_invertd(p, seed, work):
     if array_form:
         with harness.rejects(strict=True) as r:
             moved = chain(img)
-        if not r.ok or 0 in moved.shape:
+        if not r.ok or emptied(moved):
             return
         with harness.rejects(strict=True) as r:
             back = Invert(transform=chain, nearest_interp=nearest, post_func=post, to_tensor=to_tensor)(moved)
@@ -222,7 +227,7 @@ def mode_invertd(p, seed, work):
         if not r.ok:
             return
         moved = data["image"]
-        if 0 in moved.shape:  # several zooms in a row left no voxels, and an empty image has no way back
+        if emptied(moved):  # several zooms in a row left no voxels, and an empty image has no way back
             return
         data["pred"] = torch.as_tensor(moved).clone() if plain_pred else moved.clone()
         inv = Invertd(keys="pred", transform=chain, orig_keys="image", nearest_interp=nearest, to_tensor=to_tensor, post_func=post)

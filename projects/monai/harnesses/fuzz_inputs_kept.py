@@ -40,7 +40,7 @@ IMAGE = [
     ("RandRicianNoise", "T.RandRicianNoise(prob=1.0, std=0.1)"),
     ("RandRicianNoise", "T.RandRicianNoise(prob=1.0, std=0.1, channel_wise=True)"),
     ("ProbNMS", "T.ProbNMS(prob_threshold=0.5, box_size=4)"),
-    ("PathologyProbNMS", "PathologyProbNMS(prob_threshold=0.5, box_size=4)"),
+    ("ProbNMS", "PathologyProbNMS(prob_threshold=0.5, box_size=4)"),
     ("NormalizeIntensity", "T.NormalizeIntensity()"),
     ("ScaleIntensity", "T.ScaleIntensity()"),
     ("ScaleIntensity", "T.ScaleIntensity(channel_wise=True)"),
@@ -80,9 +80,10 @@ LABELS = [
     ("DistanceTransformEDT", "T.DistanceTransformEDT()"),
 ]
 SIGNAL = [
+    # The first three write in the same line, in ``paste``, and keep the name of the first issue.
     ("SignalRandDrop", "T.SignalRandDrop(boundaries=(0.2, 0.5))"),
-    ("signal partial", "T.SignalRandAddSinePartial()"),
-    ("signal partial", "T.SignalRandAddSquarePulsePartial()"),
+    ("SignalRandDrop", "T.SignalRandAddSinePartial()"),
+    ("SignalRandDrop", "T.SignalRandAddSquarePulsePartial()"),
     ("SignalRandAddSine", "T.SignalRandAddSine()"),
     ("SignalRandAddSquarePulse", "T.SignalRandAddSquarePulse()"),
     ("SignalRandAddGaussianNoise", "T.SignalRandAddGaussianNoise()"),
