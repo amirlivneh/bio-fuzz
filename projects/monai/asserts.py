@@ -132,6 +132,7 @@ assert difference < 2e-3 * max(1, np.abs(want).max()), f"expected a spike at eve
 """,
     # number_types
     "whole numbers: *": whole_numbers,
+    "seed: *": "\nassert np.allclose(first, second), \"expected the same result for the same seed\"",
     "half precision: *": "\nassert abs(half.item() - full.item()) < 0.1, f\"expected {full.item()} as in full precision, got {half.item()}\"",
     "half precision gradient: *": "\nassert abs(sizes[1] - sizes[0]) <= 0.2 * sizes[0], f\"expected a gradient of size {sizes[0]}, got {sizes[1]}\"",
 }

@@ -92,4 +92,6 @@ known_when_written:
   - {match: "^wrong result: half precision: MeanIoU$", how: local run, targets: [half_precision]}
   - {match: "^wrong result: half precision: GeneralizedDiceScore$", how: local run, targets: [half_precision]}
   - {match: "^wrong result: half precision gradient: AsymmetricUnifiedFocalLoss$", how: local run, targets: [half_precision]}
+  - {match: "^wrong result: seed: SignalRandDrop$", how: local run, targets: [seeds]}
+  - {match: "^wrong result: seed: SignalRandAddGaussianNoise$", how: local run, targets: [seeds]}
 known_issues: []
