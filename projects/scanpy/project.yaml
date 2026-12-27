@@ -45,3 +45,5 @@ known_when_written:
   - {match: "^wrong result: another order: pearson gene selection$", how: local run, targets: [cell_order]}
   - {match: "^wrong result: number groups: rank_genes_groups groups$", how: local run, targets: [number_groups]}
   - {match: "^wrong result: number groups: plots of ranked genes$", how: local run, targets: [number_groups]}
+  - {match: "^wrong result: nullable columns: combat$", how: local run, targets: [nullable_columns]}
+  - {match: "^wrong result: nullable columns: embedding by flag$", how: local run, targets: [nullable_columns]}

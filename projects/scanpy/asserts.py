@@ -60,6 +60,8 @@ assert np.allclose(stored, value, atol=1e-5, equal_nan=True), f"expected {{np.as
 
 
 PROOFS = {
+    "nullable columns: combat": {"fails": "TypeError|UFuncTypeError|_UFuncInputCastingError"},
+    "nullable columns: *result": '\nassert np.allclose(result, expected, rtol=1e-4, atol=1e-4, equal_nan=True), f"expected {expected.ravel()[:8]}, got {result.ravel()[:8]}"\n',
     "another order: *": '\nassert np.allclose(found, expected, rtol=1e-3, atol=1e-3, equal_nan=True), f"expected {expected.tolist()}, got {found.tolist()}"\n',
     "marker genes: illico on a view": {"fails": "KeyError"},
     "out=True equals the stored result (*": stored,
