@@ -99,4 +99,6 @@ known_when_written:
   - {match: "^wrong result: nrrd layouts: short space name$", how: local run, targets: [nrrd_layouts]}
   - {match: "^wrong result: dicom layouts: dose position$", how: local run, targets: [dicom_layouts]}
   - {match: "^wrong result: dicom layouts: color channels$", how: local run, targets: [dicom_layouts]}
+  - {match: "^wrong result: dicom segments: other slices$", how: local run, targets: [dicom_segments]}
+  - {match: "^wrong result: dicom segments: palette$", how: local run, targets: [dicom_segments]}
 known_issues: []

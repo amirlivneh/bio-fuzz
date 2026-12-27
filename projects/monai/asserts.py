@@ -55,6 +55,8 @@ assert difference <= {0.01 if "ScaleIntensityRange" in f["reproducer"] else 1.5}
 
 
 PROOFS = {
+    "dicom segments: other slices": lambda f: None if "Error" in str(f["got"]) else "\nassert found == expected, f\"expected {expected}, got {found}\"\n",
+    "dicom segments: palette": "\nassert found == expected, f\"expected {expected}, got {found}\"\n",
     "dicom layouts: dose position": "\nassert np.allclose(found, expected, atol=1e-3), f\"expected {expected}, got {found.tolist()}\"\n",
     "dicom layouts: color channels": "\nassert found.shape == expected.shape, f\"expected {expected.shape}, got {found.shape}\"\n",
     "nrrd layouts: *": lambda f: None if "Error" in str(f["got"]) else "\nassert np.allclose(found, expected, atol=1e-4), f\"expected {expected.tolist()}, got {found.tolist()}\"\n",
