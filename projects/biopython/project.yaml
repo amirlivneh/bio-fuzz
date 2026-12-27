@@ -104,3 +104,6 @@ known_when_written:
   - {match: "^wrong result: uniprot pairs: uniprot-xml isoform$", how: local run, targets: [uniprot_pairs]}
   - {match: "^wrong result: chain files: score$", how: local run, targets: [chain_files]}
   - {match: "^wrong result: chain names: references$", how: local run, targets: [chain_names]}
+  - {match: "^wrong result: insdc headers: accessions$", how: local run, targets: [insdc_headers]}
+  - {match: "^wrong result: insdc headers: taxonomy$", how: local run, targets: [insdc_headers]}
+  - {match: "^wrong result: insdc headers: references$", how: local run, targets: [insdc_headers]}

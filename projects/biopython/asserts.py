@@ -153,6 +153,7 @@ back = PhyloXML.Sequence.from_seqrecord(record).to_seqrecord()
 
 
 PROOFS = {
+    "insdc headers: *": "\nassert found == expected, f\"expected {expected}, got {found}\"\n",
     "chain names: *": "\nassert found == expected, f\"expected {expected}, got {found}\"\n",
     "uniprot pairs: *": "\nassert found == expected, f\"expected {expected}, got {found}\"\n",
     "chain files: *": "\nassert found == expected, f\"expected {expected}, got {found}\"\n",
