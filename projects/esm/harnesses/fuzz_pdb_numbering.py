@@ -21,12 +21,12 @@ THREE = {"A": "ALA", "R": "ARG", "N": "ASN", "D": "ASP", "C": "CYS", "Q": "GLN",
          "W": "TRP", "Y": "TYR", "V": "VAL"}
 SUMMARY = {
     "plain": "from_mmcif gives a residue other coordinates than the file",
-    "insertion codes": "from_mmcif loses the coordinates of residues with insertion codes",
+    "insertion codes": "from_mmcif loses the coordinates of residues with insertion codes, or gives a residue the atoms of its neighbor",
     "numbers of the authors": "from_mmcif loses all coordinates when the authors used other residue numbers",
 }
 WHY = {
     "plain": "Every use of the structure starts from these coordinates.",
-    "insertion codes": "The binding loops of antibodies have insertion codes in the usual numbering. ESM gets a structure without these residues, and there is no warning. from_pdb reads them.",
+    "insertion codes": "The binding loops of antibodies have insertion codes in the usual numbering. ESM gets a structure without these residues, and there is no warning. In trypsin (2PTC), tyrosine 184 gets the number and the atoms of leucine 185. from_pdb reads both correctly.",
     "numbers of the authors": "ESM gets a chain without a structure, and there is no warning. PDB entry 2BEG is an example. The atoms use pdb_seq_num, not auth_seq_num.",
 }
 
@@ -39,9 +39,12 @@ def test_one_input(data: bytes) -> None:
     residues, code = [], ""
     inserted = p.int(1, len(sequence) - 2) if layout == "insertion codes" else -1
     count = p.int(1, min(3, len(sequence) - 1 - inserted)) if inserted > 0 else 0
+    first = inserted > 0 and p.bool()  # trypsin (2PTC) has 184A before 184
     for k in range(len(sequence)):
         if k:
-            if inserted <= k < inserted + count:
+            if first and k in (inserted, inserted + 1):
+                number, code = number + (k == inserted), "A" if k == inserted else ""
+            elif not first and inserted <= k < inserted + count:
                 code = "ABC"[k - inserted]  # the same number as the residue before, with the next letter
             else:
                 number, code = number + 1, ""
