@@ -107,3 +107,8 @@ known_when_written:
   - {match: "^wrong result: insdc headers: accessions$", how: local run, targets: [insdc_headers]}
   - {match: "^wrong result: insdc headers: taxonomy$", how: local run, targets: [insdc_headers]}
   - {match: "^wrong result: insdc headers: references$", how: local run, targets: [insdc_headers]}
+  - {match: "^wrong result: search outputs: infernal text$", how: local run, targets: [search_outputs]}
+  - {match: "^wrong result: search outputs: infernal table$", how: local run, targets: [search_outputs]}
+  - {match: "^wrong result: search outputs: blast xml2$", how: local run, targets: [search_outputs]}
+  - {match: "^wrong result: search outputs: blast xml2 without hits$", how: local run, targets: [search_outputs]}
+  - {match: "^wrong result: search outputs: needle$", how: local run, targets: [search_outputs]}
