@@ -60,6 +60,7 @@ assert np.allclose(stored, value, atol=1e-5, equal_nan=True), f"expected {{np.as
 
 
 PROOFS = {
+    "marker genes: illico on a view": {"fails": "KeyError"},
     "out=True equals the stored result (*": stored,
     "neighbors: graph from given distances (*": """
 weights = other.obsp["connectivities"]

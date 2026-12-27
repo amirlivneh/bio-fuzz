@@ -40,3 +40,5 @@ known_when_written:
   - {match: "^ValueError in .*:_set_iroot_via_xroot: matmul", how: local run, targets: [matrix_types]}
   - {match: "^ValueError in .*:_pearson_residuals: matmul", how: local run, targets: [matrix_types]}
   - {match: "^AttributeError in .*: 'cs[rc]_array' object has no attribute 'getnnz'", how: local run, targets: [matrix_types]}
+  - {match: "^wrong result: marker genes: logreg, two groups$", how: local run, targets: [marker_groups]}
+  - {match: "^wrong result: marker genes: illico on a view$", how: local run, targets: [marker_groups]}

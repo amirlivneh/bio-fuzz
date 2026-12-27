@@ -18,4 +18,5 @@ targets:
   sparse_lifecycle: {max_len: 1024}
 known_when_written:  # bugs already seen when their check was written: see "How it was found" in docs/how-it-works.md
   - {match: "^wrong result: copies: copy.deepcopy of a view$", how: local run, targets: [copies]}
+  - {match: "^wrong result: values of a view: stored in a table$", how: local run, targets: [view_values]}
 known_issues: []

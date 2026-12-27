@@ -275,9 +275,12 @@ def logreg(p):
     classes = list(clf.classes_)
     res = adata.uns["rank_genes_groups"]
     for g in res["names"].dtype.names:
-        # Two groups: one set of coefficients, for the second class (documented by scikit-learn).
+        # Two groups: one set of coefficients, for the second class (documented by scikit-learn). For the first class the
+        # signs are the other way round. The marker_groups target checks that they fit the name of the group.
         want = clf.coef_[0] if len(classes) == 2 else clf.coef_[classes.index(g)]
         got = dict(zip(res["names"][g].tolist(), map(float, res["scores"][g])))
+        if len(classes) == 2 and sum(v * got.get(name, 0.0) for name, v in zip(adata.var_names, map(float, want))) < 0:
+            want = -want
         w = {name: float(v) for name, v in zip(adata.var_names, want)}
         tol = 2e-2 * max(1.0, float(np.abs(want).max()))
         harness.check(set(got) == set(w) and all(abs(got[x] - w[x]) <= tol for x in w),
