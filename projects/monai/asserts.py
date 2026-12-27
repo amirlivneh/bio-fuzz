@@ -55,6 +55,9 @@ assert difference <= {0.01 if "ScaleIntensityRange" in f["reproducer"] else 1.5}
 
 
 PROOFS = {
+    "divergence of SURELoss": "\nassert abs(got - expected) < 0.01, f'the divergence per pixel is {expected}, but SURELoss measures {got}'",
+    "reduction of the hinge loss": "\nassert (got == expected if isinstance(got, list) else abs(got - expected) <= 0.02 + 1e-4 * abs(expected)), "
+                                   "f'the reduction gives {got} instead of {expected}'",
     "one file for each DICOM series": "\nassert got == expected, f'{expected} results were saved, but {got} file(s) exist'",
     "foreground crops of a wide image": "\nassert got == expected, f'{got} of {expected} crops contain foreground'",
     "foreground of a wide image": "\nassert got == expected, f'the crop has the shape {got}, expected {expected}'",

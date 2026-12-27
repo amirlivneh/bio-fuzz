@@ -82,7 +82,7 @@
 | `click_tools` | Click-driven segmentation: clicks stay with their image and on their voxel, windows near an edge have the full size, slices go back into their volume |
 | `ecg_signals` | Signal transforms on ECG-like signals: a shift keeps every channel, partial waves are added, one channel keeps its axis, the notch filter equals SciPy |
 | `peaks_and_maps` | Peak detection smooths the map when asked to, and occlusion maps use the right activation for gray and color images and for one or more classes |
-| `inference_extras` | Uncertainty of repeated predictions, fast channel attention with trained weights, patches of thin volumes, averages of many overlapping patches |
+| `inference_extras` | Uncertainty of repeated predictions, fast channel attention with trained weights, patches of thin volumes, averages of many overlapping patches, the divergence of the SURE loss, reductions of the hinge loss |
 | `image_values` | Statistics inside a mask, coordinate channels of whole-number images, sizes of random holes, inverted contrast of 8-bit images, padding of channels, small objects in nested classes, crops of very large images, names of copied items |
 | `result_files` | Names of saved results for DICOM folders, joined tables, caches after changed transforms, saving volumes over time |
 | `seeds` | Forty random transforms, alone, as dictionary transforms and in `Compose`: the same seed gives the same result, whatever else draws random numbers |

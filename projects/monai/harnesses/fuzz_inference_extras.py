@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Fuzz parts of MONAI that decide how a trained network is used: uncertainty, fast attention and patches.
+"""Fuzz parts of MONAI that decide how a trained network is used or guided: uncertainty, fast attention, patches and two losses.
 
 1. ``repeats``: ``VarianceMetric`` measures how much repeated predictions differ. Repeats that agree have no variance.
 2. ``channel_attention``: ``CABlock`` with ``flash_attention=True`` gives the output and the gradients of the ordinary computation, also for trained weights.
 3. ``thin_volume``: every patch of ``SlidingWindowSplitter`` has the requested size, also if the volume is thinner than a patch.
 4. ``many_overlaps``: ``AvgMerger`` averages all patches that cover a voxel, however many there are.
+5. ``risk_estimate``: ``SURELoss`` measures the divergence of an operator. For an operator that scales each pixel and noise of 1 and -1 the answer is exact.
+6. ``hinge_reduction``: ``PatchAdversarialLoss(criterion="hinge")`` follows ``reduction``, as the other two criteria do.
 """
 
 import logging
@@ -14,6 +16,7 @@ from biofuzz import harness
 
 with harness.instrumented_imports("monai"):
     import monai.inferers  # noqa: F401
+    import monai.losses  # noqa: F401
     import monai.metrics  # noqa: F401
     import monai.networks.blocks  # noqa: F401
     import torch
@@ -22,8 +25,9 @@ warnings.filterwarnings("ignore")
 logging.disable(logging.WARNING)
 torch.set_num_threads(1)
 
-MODES = ["repeats", "channel_attention", "thin_volume", "many_overlaps"]
-IMPORTS = ["import torch", "from monai.inferers import AvgMerger, PatchInferer, SlidingWindowSplitter", "from monai.metrics import VarianceMetric",
+MODES = ["repeats", "channel_attention", "thin_volume", "many_overlaps", "risk_estimate", "hinge_reduction"]
+IMPORTS = ["import torch", "from monai.inferers import AvgMerger, PatchInferer, SlidingWindowSplitter",
+           "from monai.losses import PatchAdversarialLoss, SURELoss", "from monai.metrics import VarianceMetric",
            "from monai.networks.blocks import CABlock"]
 
 
@@ -116,6 +120,41 @@ def mode_many_overlaps(p):
                   expected=want, got=got, priority=harness.MID,
                   why="AvgMerger counts the patches per voxel in 8 bits by default, so the count starts again at 0 after 255. "
                       "In 3-D an overlap of 0.875 already gives 512 patches per voxel. There is no warning.")
+
+
+def mode_risk_estimate(p):
+    want, got = run([
+        f"torch.manual_seed({p.int(0, 99)})",
+        f"shape = (1, 1, {p.pick([16, 32, 24])}, {p.pick([16, 32, 24])})",
+        "image, target = torch.rand(shape).double(), torch.rand(shape).double()",
+        "noise = torch.randint(0, 2, shape).double() * 2 - 1",
+        f"expected = {p.pick([0.5, 0.25, 0.8])}  # The divergence per pixel of an operator that multiplies by this number.",
+        "loss = SURELoss(perturb_noise=noise, eps=1e-3)(lambda x: expected * x, image, target)",
+        "# MONAI returns the squared error times the divergence per pixel.",
+        "got = round(float(loss / ((expected * image - target) ** 2).mean()), 3)",
+    ])
+    harness.check(abs(got - want) < 0.01, "SURELoss measures the wrong divergence: it multiplies the noise of each pixel by the changes of the whole row",
+                  check="divergence of SURELoss", expected=want, got=got, priority=harness.MID,
+                  why="The divergence is the sum of noise times change, pixel by pixel. The code multiplies the two images as matrices and adds up all entries, "
+                      "so products of different pixels are added too. The loss, which guides a reconstruction, becomes much noisier.")
+
+
+def mode_hinge_reduction(p):
+    real, reduction = p.bool(), p.pick(["sum", "none"])
+    want, got = run([
+        "torch.manual_seed(0)",
+        f"scores = torch.rand({p.int(2, 4)}, 1, {p.int(2, 6)}, {p.int(2, 6)})",
+        f"loss = PatchAdversarialLoss(reduction={reduction!r}, criterion='hinge')(scores, target_is_real={real}, for_discriminator=True)",
+        *(["mean = PatchAdversarialLoss(reduction='mean', criterion='hinge')"
+           f"(scores, target_is_real={real}, for_discriminator=True)",
+           "expected = round(float(mean) * scores.numel(), 2)", "got = round(float(loss), 2)"] if reduction == "sum" else
+          ["expected = list(scores.shape)", "got = list(loss[0].shape)"]),
+    ])
+    same = abs(got - want) <= 0.02 + 1e-4 * abs(want) if reduction == "sum" else got == want
+    harness.check(same, "PatchAdversarialLoss with criterion='hinge' ignores the reduction and always returns the mean", check="reduction of the hinge loss",
+                  expected=want, got=got, priority=harness.MID,
+                  why="The other two criteria return the sum or one value per patch when asked. The hinge criterion returns the mean without a warning, "
+                      "so weights per patch or per image cannot be applied and a sum has the wrong size.")
 
 
 def test_one_input(data):
