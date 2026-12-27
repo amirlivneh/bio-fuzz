@@ -57,3 +57,4 @@ known_when_written:
   - {match: "^wrong result: gff layouts: notes$", how: local run, targets: [gff_layouts]}
   - {match: "^wrong result: vegan results: rda proportion_explained$", how: local run, targets: [vegan_results]}
   - {match: "^wrong result: vegan results: permdisp$", how: local run, targets: [vegan_results]}
+  - {match: "^wrong result: cca: biplot scores$", how: local run, targets: [ordination]}

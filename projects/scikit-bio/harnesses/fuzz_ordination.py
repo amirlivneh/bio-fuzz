@@ -204,6 +204,18 @@ def constrained(p, gen):
         share(result, (analyzed**2).sum(), method)
     exact([list(result.samples.index), list(result.biplot_scores.index)], names, f"{method} gives the samples or variables other names", f"{method}: names", WHY)
     round_trip(p, result, names[0])
+    lines = [f"weights = {'y.sum(1) / y.sum()' if method == 'cca' else 'np.full(len(y), 1 / len(y))'}", f"axes = min(np.linalg.matrix_rank(x - x.mean(0)), y.shape[1]{' - 1' if method == 'cca' else ''})  # axes of the fit, the others belong to the rest",
+             "scores = result.sample_constraints.values[:, :axes]",
+             "def standard(table):", "    centered = table - weights @ table", "    return centered / np.sqrt(weights @ centered ** 2)",
+             "expected = (standard(x).T * weights) @ standard(scores)  # correlation of each variable with each axis",
+             "found = result.biplot_scores.values[:, :axes]"]
+    harness.code(*lines, "print(expected.tolist(), found.tolist())")
+    space = {"np": np, "x": x, "y": y, "result": result}
+    exec("\n".join(lines), space)  # noqa: S102 -- source from the lines above
+    equal(space["found"], space["expected"], f"the biplot scores of {method} are not the correlations of the variables with the axes", f"{method}: biplot scores",
+          "The biplot scores place the arrows of the explanatory variables. vegan gives the correlations in which each sample counts with its total. "
+          "scikit-bio weights the table in the same way, but then subtracts the plain mean again, so the scores change when the samples have different totals.",
+          rtol=1e-3, atol=1e-3, priority=harness.MID)
 
 
 def helpers(p, gen):
