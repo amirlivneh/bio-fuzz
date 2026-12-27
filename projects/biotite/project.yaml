@@ -28,8 +28,10 @@ native_sources: [src/rust, Cargo.toml, Cargo.lock]
 targets:
   seq_files: {max_len: 16384}
   struct_files: {max_len: 16384, timeout: 60}
+  large_structures: {workers: 2}  # about 2 GB for each worker
 known_issues: []
 # Seen while the checks were written (see docs/adding-a-project.md).
 known_when_written:
   - {match: "^wrong result: conformer numbers$", how: local run, targets: [conversions]}
   - {match: "^wrong result: large file: pdb bond numbers$", how: local run, targets: [large_files]}
+  - {match: "^wrong result: large structures: rmspd of a stack$", how: local run, targets: [large_structures]}
