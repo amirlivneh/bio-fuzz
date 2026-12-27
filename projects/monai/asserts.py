@@ -55,6 +55,10 @@ assert difference <= {0.01 if "ScaleIntensityRange" in f["reproducer"] else 1.5}
 
 
 PROOFS = {
+    "nuclei numbers": "\nassert found == expected, f\"expected {expected}, got {found}\"\n",
+    "nuclei small image": "\nassert found == expected, f\"expected {expected} pixels, got {found}\"\n",
+    "organ names kept": "\nassert all(isinstance(n, int) for n in found), f\"expected {expected}, got {found}\"\n",
+    "organ names new": "\nassert all(f == e or (isinstance(e, str) and f not in numbers.values()) for e, f in zip(expected, found)), f\"expected {expected}, got {found}\"\n",
     "organ channels": lambda f: None if "Error: " in str(f.get("got", "")) else "\nassert found == expected, f\"expected {expected}, got {found}\"\n",
     "anti-aliased edges": "\nassert float(found.min()) >= expected[0] - 0.01 * abs(expected[0]) and float(found.max()) <= expected[1] + 0.01 * abs(expected[1]), \"the resized image leaves the range of the image\"\n",
     "tta padded batch": "\nassert torch.equal(found, expected), \"the predictions are not back in the place of the image\"\n",

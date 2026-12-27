@@ -119,4 +119,6 @@ known_when_written:
   - {match: "^wrong result: nuclei threshold$", how: read, targets: [nuclei_filter]}
   - {match: "^wrong result: anti-aliased edges$", how: local run, targets: [smooth_resize]}
   - {match: "^wrong result: organ channels$", how: read, targets: [organ_channels]}
+  - {match: "^wrong result: nuclei (numbers|small image)$", how: read, targets: [nuclei_patches]}
+  - {match: "^wrong result: organ names (kept|new)$", how: read, targets: [organ_names]}
 known_issues: []

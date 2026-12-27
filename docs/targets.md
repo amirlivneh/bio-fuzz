@@ -77,6 +77,8 @@
 | `nuclei_filter` | `PostFilterLabeld` with probability maps: the label holds the pixels above the threshold |
 | `smooth_resize` | `Resize` with anti-aliasing: the result stays in the value range of the image, also at its edges |
 | `organ_channels` | The evaluation steps of DeepEdit with a perfect prediction: each organ gets its own channel |
+| `nuclei_patches` | `FlattenLabeld` with hundreds of nuclei and `ExtractPatchd` with small images: no nucleus and no pixel is lost |
+| `organ_names` | `VistaPreTransformd` with organ names: known names get their number, new names do not get the number of a known organ |
 | `seeds` | Forty random transforms, alone, as dictionary transforms and in `Compose`: the same seed gives the same result, whatever else draws random numbers |
 | `copies` | Twelve networks copied with `copy.deepcopy` or `pickle`, new, after a training step and after an evaluation step: the copy works and predicts the same |
 | `score_zoo` | about 30 losses and 25 metrics over their settings: finite loss and gradient, same call gives the same result, batch order does not matter, a metric fed in two calls equals one call; `MetricsReloadedBinary` and `MetricsReloadedCategorical` over stand-ins for the MetricsReloaded package: data and settings passed on, values, reductions, refusals; every documented name of the twenty confusion matrix metrics vs the textbook formula |
