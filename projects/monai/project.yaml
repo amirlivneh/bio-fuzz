@@ -112,4 +112,5 @@ known_when_written:
   - {match: "^wrong result: split volume size$", how: local run, targets: [split_volumes]}
   - {match: "^wrong result: grid distortion rows$", how: local run, targets: [grid_cells]}
   - {match: "^wrong result: slide patch center$", how: local run, targets: [slide_levels]}
+  - {match: "^wrong result: aperio thumbnail as level$", how: local run, targets: [aperio_slides]}
 known_issues: []
