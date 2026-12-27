@@ -27,6 +27,7 @@ targets:
   motifs: {max_len: 16384}
   records: {max_len: 16384}
   pdb_files: {max_len: 16384}
+  dn_ds_fit: {timeout: 60}  # two maximum-likelihood fits per input
   codon: {timeout: 60}  # the maximum-likelihood dN/dS method runs an optimizer
   blast: {max_len: 16384}
   blast_legacy: {max_len: 16384}
@@ -117,3 +118,4 @@ known_when_written:
   - {match: "^wrong result: hhsuite profiles: Align query profile$", how: local run, targets: [hhsuite_profiles]}
   - {match: "^wrong result: hhsuite profiles: Align short header$", how: local run, targets: [hhsuite_profiles]}
   - {match: "^wrong result: paml models: parameter list$", how: local run, targets: [paml_models]}
+  - {match: "^wrong result: dn ds fit: ML$", how: local run, targets: [dn_ds_fit]}
