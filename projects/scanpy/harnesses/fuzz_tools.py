@@ -575,6 +575,8 @@ def several_outputs(p, adata):
             if tool == "pca" and np.shape(got) == np.shape(want):  # rounding rotates components with the same variance
                 fixed = scgen.distinct(start.X, np.shape(want)[1])
                 got, want = np.asarray(got)[:, fixed], np.asarray(want)[:, fixed]
+                if len(got):  # rounding also picks the sign when the largest values, one above and one below 0, are equally far from 0
+                    got = got * np.where((got * want).sum(0) < 0, -1, 1)
             return _same_value(got, want)
 
         def place(i, kind=None, key=None):

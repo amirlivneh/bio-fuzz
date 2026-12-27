@@ -12,6 +12,9 @@ end gaps. Checks:
 The older ``global_pairwise_align`` and ``local_pairwise_align`` functions are deprecated and not tested.
 """
 
+import contextlib
+import itertools
+
 from Bio.Align import PairwiseAligner, substitution_matrices
 from skgen import equal, exact, mutate, rng, sequence
 
@@ -19,11 +22,13 @@ from biofuzz import harness
 
 with harness.instrumented_imports("skbio"):
     import skbio.alignment as sa
+    import skbio.alignment._pair as pair_module
     from skbio import DNA, RNA, Protein, SubstitutionMatrix, TabularMSA
 
 TYPES = {"DNA": DNA, "RNA": RNA, "Protein": Protein}
 IMPORTS = ["import numpy as np", "import skbio.alignment as sa", "from skbio import DNA, RNA, Protein, SubstitutionMatrix, TabularMSA"]
 WHY = "An alignment that is not the best one shows false differences between two sequences."
+TOO_MANY = "A few thousand paths instead of the requested number take seconds and much memory."
 INF = float("inf")
 SCORES = {
     "DNA": [(1.0, -1.0), (2.0, -3.0), (1.0, -2.0), (5.0, -4.0), "NUC.4.4"],
@@ -115,6 +120,33 @@ def draw(p, gen):
     return kind, a, b
 
 
+MANY = 1000  # paths; pair_align lists all paths, up to millions, after it missed the limit
+
+
+class TooManyPaths(Exception):
+    pass
+
+
+@contextlib.contextmanager
+def stop_after(limit):
+    """Let pair_align fail after this number of paths, so that a missed limit is not a hang as well."""
+    original, count = getattr(pair_module, "_encode_path", None), itertools.count(1)
+    if original is None:  # another version of scikit-bio
+        yield
+        return
+
+    def encode(*args, **kwargs):
+        if next(count) > limit:
+            raise TooManyPaths
+        return original(*args, **kwargs)
+
+    pair_module._encode_path = encode
+    try:
+        yield
+    finally:
+        pair_module._encode_path = original
+
+
 def pairs(p, gen):
     kind, a, b = draw(p, gen)
     local = harness.setting("mode", p.pick(["global", "global", "local"]), "global") == "local"
@@ -135,7 +167,11 @@ def pairs(p, gen):
                  "print(result.score, len(result.paths), [path.to_aligned((a, b)) for path in result.paths[:5]])", imports=IMPORTS)
     x, y = TYPES[kind](a), TYPES[kind](b)
     settings = dict(mode="local" if local else "global", sub_score=scheme, gap_cost=gap, free_ends=free)
-    result = sa.pair_align(x, y, **settings, trim_ends=trim, max_paths=most)
+    try:
+        with stop_after(MANY):
+            result = sa.pair_align(x, y, **settings, trim_ends=trim, max_paths=most)
+    except TooManyPaths:
+        harness.check(False, f"pair_align(max_paths={most}) returns more than {MANY} paths", check="pair_align: max_paths", expected=most, got=f"more than {MANY}", why=TOO_MANY)
     table = score_table(a, b, scheme)
     want = best(table, gap, local, four)
     equal(result.score, want, "pair_align does not find the best score", "pair_align: best score", WHY, atol=1e-3)
@@ -146,7 +182,7 @@ def pairs(p, gen):
         exact(result.paths, [], "pair_align returns a path for a local alignment without a score", "pair_align: empty local alignment", WHY)
         return
     harness.check(len(result.paths) <= most, f"pair_align(max_paths={most}) returns {len(result.paths)} paths", check="pair_align: max_paths", expected=most, got=len(result.paths),
-                  why="A few thousand paths instead of the requested number take seconds and much memory.")
+                  why=TOO_MANY)
     seen = set()
     for path in result.paths:
         top, bottom = path.to_aligned((x, y))

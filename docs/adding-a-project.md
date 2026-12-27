@@ -96,6 +96,10 @@ input, or a bug that only empty, tiny or contrived input shows. These causes wer
 | The result is of another type than the test expects, such as a list instead of text | Check the type before the comparison |
 | Two rows, atoms or images are equal, or a row is empty: a kernel width is 0, or a cosine or correlation distance is undefined | Check the property only when all rows differ, and do not give such distances to another function. See `ordinary_cells` in `projects/scanpy/harnesses/fuzz_neighbors.py` |
 | Two components have the same variance, so rounding rotates them | Compare only the components that `scgen.distinct` names |
+| A component has two largest values with opposite signs and the same size, so rounding picks its sign | Compare such components up to their sign. See `same_result` in `projects/scanpy/harnesses/fuzz_tools.py` |
+| An iteration of the project stops early for a few points in a special position: the spatial median of four samples lies on one of them | Skip the input when a longer iteration ends at another place. See `median` in `projects/scikit-bio/harnesses/fuzz_distance_stats.py` |
+| A permutation test of 4 or 5 samples has few different orders, and many of them tie with the observed one | Check the p-value from 6 samples on |
+| A missed limit also makes the call run for minutes, so one bug gives a wrong result and a hang | Stop the call from inside, and report the missed limit. See `stop_after` in `projects/scikit-bio/harnesses/fuzz_pair_align.py` |
 | A gene has one value other than 0 in all cells: rounding decides whether its variance is 0 | Leave it out. Compare the spread with the size of the values, not with 0 |
 | The settings leave nothing to work on: all genes are excluded, the mask has one cell, the crop has one voxel, three zooms in a row leave no voxel | Skip these settings |
 | The graph falls into parts, and the start lies in a part of one or two cells | Check that the graph is connected first |
