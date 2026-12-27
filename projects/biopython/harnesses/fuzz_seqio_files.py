@@ -54,6 +54,10 @@ def letters(rec):
         return None
 
 
+def as_dna(seq):
+    return seq.replace("U", "T").replace("u", "t")
+
+
 def use(rec, opt):
     """Exercise a parsed record. Garbage files give odd records (no sequence, features past the
     end), so refusals here are not findings; the checks are on what does come back."""
@@ -79,8 +83,11 @@ def use(rec, opt):
             str(f.location), f.location.start, f.location.end, len(f)
             if seq is not None:
                 piece = str(f.extract(rec.seq))
-                harness.check(letters(f.extract(rec)) == piece, "A feature gives other letters from a record than from the sequence of the record",
-                              check="feature extract from record", expected=piece[:80], got=str(letters(f.extract(rec)))[:80], why=WHY)
+                got = letters(f.extract(rec))
+                # On the reverse strand of RNA the record gives U and its sequence gives T: both are documented.
+                rna = "RNA" in str(rec.annotations.get("molecule_type", ""))
+                harness.check(got == piece or (rna and got is not None and as_dna(got) == as_dna(piece)), "A feature gives other letters from a record than from the sequence of the record",
+                              check="feature extract from record", expected=piece[:80], got=str(got)[:80], why=WHY)
                 here = len(f.location.parts) == 1 and f.location.ref is None and 0 <= f.location.start <= f.location.end <= n
                 if here and f.location.strand != -1:
                     want = seq[int(f.location.start):int(f.location.end)]
