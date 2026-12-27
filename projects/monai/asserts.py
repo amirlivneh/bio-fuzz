@@ -55,6 +55,7 @@ assert difference <= {0.01 if "ScaleIntensityRange" in f["reproducer"] else 1.5}
 
 
 PROOFS = {
+    "codebook: first training step": "\nassert second >= first / 2, f\"expected about {first} codes in use, got {second}\"",
     "strided and dilated unit": "\nassert got == expected, got",
     "response normalization of MedNeXt": "\nassert got == expected, got",
     "ControlNet corrections in MAISI": "\nassert np.allclose(got, expected, atol=0.001), f'the prediction is {got} instead of {expected}'",

@@ -141,4 +141,5 @@ known_when_written:
   - {match: "^wrong result: (one file for each DICOM series|rows of a joined table|cache after a changed transform|saved time points)$", how: read, targets: [result_files]}
   - {match: "^wrong result: (video frames for several processes|error in a threaded loader|deformation at half resolution|2D images at half resolution|spread of whole-number images|colors of a whole-number label|opacity map after blending|normalized coil maps|axes of the reconstruction steps|reference without background|ControlNet corrections in MAISI)$", how: read, targets: [frames_and_fields]}
   - {match: "^wrong result: (squeeze layer once per block|layers of Quicknat|smallest object of SplitLabeld|reconstruction from the click|strided and dilated unit|dropout of VNet|layers of the HoVerNet decoders|response normalization of MedNeXt|attention of SPADEDiffusionModelUNet|nuclei above number 255)$", how: read, targets: [unused_options]}
+  - {match: "^wrong result: codebook: first training step$", how: read, targets: [codebook]}
 known_issues: []
