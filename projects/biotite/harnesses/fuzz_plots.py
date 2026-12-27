@@ -247,6 +247,18 @@ def mode_alignment(p):
     check(numbers == want_numbers, "An alignment plot does not number each line with the position of the last symbol of each sequence in that line", "alignment: numbers", want_numbers, numbers)
     limit = n * lines + spacing * (lines - 1)
     check(close(ax.get_ylim(), (limit, 0)), "The alignment plot does not span all lines", "alignment: height", (limit, 0), ax.get_ylim(), harness.MID)
+    if kind == "array":
+        name = "viridis"
+        first = next(i for i in range(columns * n) if trace[i // n, i % n] != -1)
+        harness.code(code, "fig, ax = plt.subplots()", f"signal = np.ones({trace.shape})  # the strongest signal everywhere",
+                     f"graphics.plot_alignment_array(ax, alignment, signal, symbols_per_line={columns}, cmap={name!r})",
+                     f"expected = plt.colormaps[{name!r}](1.0)", f"got = ax.patches[{first}].get_facecolor()", "print(expected, got)", imports=IMPORTS)
+        ax = axes()
+        graphics.plot_alignment_array(ax, alignment, np.ones(trace.shape), symbols_per_line=columns, cmap=name)
+        got = ax.patches[first].get_facecolor()
+        harness.check(close(got, plt.colormaps[name](1.0), 1e-3), "plot_alignment_array ignores the color and the colormap that the caller selects", check="alignment: array colors",
+                      expected=plt.colormaps[name](1.0), got=got, priority=harness.MID,
+                      why="The documentation describes color and cmap, but the function does not pass them on. The boxes are always orange.")
 
 
 # --------------------------------------------------------------------------- sequence logo

@@ -78,6 +78,7 @@ FASTQ = "[(name, sequence, scores.tolist()) for name, (sequence, scores) in {}.i
 GFF_FIELDS = ["seqid", "source", "type", "start", "end", "strand", "phase", "attributes"]
 
 PROOFS = {
+    "alignment: array colors": "\nassert np.allclose(got, expected, atol=1e-3), f\"expected {expected}, got {got}\"\n",
     "mmseqs program: *": lambda f: None if "Error" in str(f["got"]) else "\nassert found == expected, f\"expected {expected}, got {found}\"\n",
     "dcd boxes: *": "\nassert np.allclose(found, expected, atol=0.11), f\"expected {expected}, got {found}\"\n",
     "gff layouts: *": lambda f: None if "Error" in str(f["got"]) else f"\nexpected = {f['expected']!r}\nassert features == expected, f\"expected {{expected}}, got {{features}}\"\n",

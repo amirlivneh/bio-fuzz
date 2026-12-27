@@ -45,3 +45,4 @@ known_when_written:
   - {match: "^wrong result: mmseqs program: nucleotides$", how: local run, targets: [mmseqs_program]}
   - {match: "^wrong result: mmseqs program: two places$", how: local run, targets: [mmseqs_program]}
   - {match: "^wrong result: mmseqs program: known query$", how: local run, targets: [mmseqs_program]}
+  - {match: "^wrong result: alignment: array colors$", how: read, targets: [plots]}
