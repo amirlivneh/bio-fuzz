@@ -194,6 +194,7 @@
 | `view_values` | Columns and arrays taken from a view (`X`, layers, `obsm`, `obsp`) given to common pandas and NumPy functions, or stored in a pandas table: the same result as for a plain array |
 | `text_names` | `read_csv` and `read_text` of tables that pandas wrote, with gene symbols, Ensembl accessions, Entrez numbers and yeast names with a comma: the same cells, genes and numbers |
 | `lazy_files` | Tables whose index has the name of a column, another name or no name: `read_lazy` gives the columns and values of the file |
+| `selections` | Chosen genes of `raw` in a file, batches and nested selections of `AnnCollection`, outer joins of lazily read objects |
 
 **Scanpy**:
 

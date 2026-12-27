@@ -22,4 +22,5 @@ known_when_written:  # bugs already seen when their check was written: see "How 
   - {match: "^wrong result: text names: Entrez numbers$", how: local run, targets: [text_names]}
   - {match: "^wrong result: text names: names with a comma$", how: local run, targets: [text_names]}
   - {match: "^wrong result: lazy files: columns$", how: local run, targets: [lazy_files]}
+  - {match: "^wrong result: (genes of backed raw|labels of a loose batch|genes of a view of one object|outer join of lazy text|type of lazy X)$", how: read, targets: [selections]}
 known_issues: []
