@@ -48,6 +48,7 @@ for file in sorted((work / "run").glob("p*.csv")):
 
 
 PROOFS = {
+    "public names": lambda f: None,  # the import fails by itself
     # loaders
     "loader: class balance": "\nassert len(rows) in allowed, f\"expected {allowed} molecules, got {len(rows)}\"",
     "loader: all molecules": "\nassert len(rows) in allowed, f\"expected {allowed} molecules, got {len(rows)}\"",

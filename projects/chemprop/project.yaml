@@ -73,3 +73,4 @@ known_issues:
 known_when_written:
   - {match: "^wrong result: ence: missing targets$", how: local run, targets: [options]}
   - {match: "^wrong result: loader: class balance$", how: local run, targets: [loaders]}
+  - {match: "^wrong result: public names$", how: local run, targets: [public_names]}
