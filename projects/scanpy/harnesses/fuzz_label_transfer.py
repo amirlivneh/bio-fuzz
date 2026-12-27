@@ -63,4 +63,4 @@ def test_one_input(data: bytes) -> None:
 
 
 if __name__ == "__main__":
-    harness.run(test_one_input, about=__doc__, seeds=lambda: harness.mode_seeds(8, per=8))
+    harness.run(test_one_input, about=__doc__, seeds=lambda: harness.mode_seeds(8, per=8), warm_up=b"")  # PyNNDescent compiles for a minute or more

@@ -334,3 +334,25 @@ def test_the_fuzzer_gets_feedback_from_a_module_that_is_loaded_on_first_use(tmp_
     res = subprocess.run([sys.executable, str(script), "-runs=400000", "-seed=1", str(corpus)], env=env, cwd=tmp_path,
                          capture_output=True, text=True, timeout=300)
     assert "reached the last branch" in res.stdout + res.stderr
+
+
+def test_a_slow_first_call_before_the_fuzzer_starts_does_not_count_as_a_hang(tmp_path):
+    pytest.importorskip("atheris")
+    import os
+    import subprocess
+    import sys
+
+    script = tmp_path / "fuzz_slow_start.py"
+    script.write_text(
+        "import time\n"
+        "from biofuzz import harness\n"
+        "ready = []\n"
+        "def target(data):\n"
+        "    if not ready:\n"
+        "        ready.append(time.sleep(5))\n"
+        "        raise ValueError('the fuzzer meets this input again')\n"
+        "harness.run(target, warm_up=b'')\n")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("BIOFUZZ_")}
+    res = subprocess.run([sys.executable, str(script), "-runs=10", "-timeout=2", f"-artifact_prefix={tmp_path}/"], env=env,
+                         cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    assert res.returncode == 0, res.stderr[-2000:]

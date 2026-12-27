@@ -66,6 +66,7 @@ so that the next check skips the run.
 | "The runner has received a shutdown signal" in `readiness`, again | One C call allocates all memory and holds the interpreter lock, so the watchdog thread cannot run | A second process also watches the memory of a replay (`_MEMORY_GUARD`) |
 | "No space left on device" in chemprop `hpopt` | Each input left Lightning's logs and a checkpoint in the current folder | Run each command in a temporary folder that the next input deletes |
 | ESM target: "did not start" after "out-of-memory", or hundreds of restarts | The Chemical Component Dictionary takes about 3 GB in each of four processes | Two processes with a higher limit (`workers`, `rss_limit_mb` in `project.yaml`) |
+| Scanpy target: "did not start" after "timeout after 26 seconds" on the empty input | A library compiles its Numba functions in the first input, for longer than one input may take, so every worker is stopped before it finishes one input | The harness runs one input before the fuzzer starts (`warm_up` in `harness.run`) |
 
 Add a row for each new cause.
 

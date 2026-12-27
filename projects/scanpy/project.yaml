@@ -26,6 +26,7 @@ targets:
   neighbors: {timeout: 60}  # UMAP and t-SNE layouts
   workflow: {max_len: 1024}  # up to 12 calls of a few bytes each
   vs_sklearn: {timeout: 60}  # ingest builds a UMAP model
+  label_transfer: {timeout: 60}  # PyNNDescent; the harness compiles it before the fuzzer starts
   recipes: {timeout: 60}  # label transfer runs UMAP on the reference and on the new cells
   integration: {timeout: 60}  # Harmony and scrublet on plain Python while fuzzing
   plots: {timeout: 60}  # dendrograms, layouts and doublet scores behind the figures

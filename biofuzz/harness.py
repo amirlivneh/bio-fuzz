@@ -1422,7 +1422,7 @@ def mode_seeds(*counts: int, per: int = 4) -> list[bytes]:
 
 
 def run(test_one_input: Callable[[bytes], None], about: str | None = None, *, seeds: Any = None,
-        tokens: Any = None, time_limit: float = 0, separator: bytes = b"") -> None:
+        tokens: Any = None, time_limit: float = 0, separator: bytes = b"", warm_up: bytes | None = None) -> None:
     """Entry point for a harness. See the module docstring for the modes.
 
     ``seeds`` is a list of inputs (or a function returning one) built when a campaign starts, for
@@ -1433,7 +1433,9 @@ def run(test_one_input: Callable[[bytes], None], about: str | None = None, *, se
     for parsers, where an endless loop on a damaged file is a common bug that would otherwise
     restart the fuzzer every time it is found again. ``separator`` says that an input is a list of
     parts with these bytes between them, so the minimizer drops whole parts first
-    (:mod:`biofuzz.stateful`: a part is one operation).
+    (:mod:`biofuzz.stateful`: a part is one operation). ``warm_up`` is an input that runs once before
+    the fuzzer starts, outside its time limit: use it when the first input compiles functions for longer
+    than an input may take. The fuzzer meets the same input again, so a failure here is not reported.
     """
     if "--prepare" in sys.argv:
         _prepare(_arg_after("--prepare"), seeds, tokens)
@@ -1468,6 +1470,9 @@ def run(test_one_input: Callable[[bytes], None], about: str | None = None, *, se
     import atheris
 
     _instrument_late_imports()
+    if warm_up is not None:
+        with contextlib.suppress(Exception):
+            test_one_input(warm_up)
     atheris.Setup(sys.argv, test_one_input)
     atheris.Fuzz()
 
