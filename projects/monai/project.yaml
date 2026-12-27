@@ -110,4 +110,5 @@ known_when_written:
   - {match: "^wrong result: batch maps: GradCAMpp$", how: local run, targets: [saliency_batches]}
   - {match: "^wrong result: image likelihood$", how: local run, targets: [image_likelihood]}
   - {match: "^wrong result: split volume size$", how: local run, targets: [split_volumes]}
+  - {match: "^wrong result: grid distortion rows$", how: local run, targets: [grid_cells]}
 known_issues: []
