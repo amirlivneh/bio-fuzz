@@ -55,6 +55,8 @@ assert difference <= {0.01 if "ScaleIntensityRange" in f["reproducer"] else 1.5}
 
 
 PROOFS = {
+    "loader seeds: new loader": "\nassert first != second, f\"expected new random numbers, got {second} again\"",
+    "loader seeds: processes": "\nassert different == len(values), f\"expected {len(values)} different random numbers, got {different}\"",
     "codebook: first training step": "\nassert second >= first / 2, f\"expected about {first} codes in use, got {second}\"",
     "strided and dilated unit": "\nassert got == expected, got",
     "response normalization of MedNeXt": "\nassert got == expected, got",
