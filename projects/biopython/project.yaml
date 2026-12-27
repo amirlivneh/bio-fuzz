@@ -116,3 +116,4 @@ known_when_written:
   - {match: "^wrong result: hhsuite profiles: Align insertions$", how: local run, targets: [hhsuite_profiles]}
   - {match: "^wrong result: hhsuite profiles: Align query profile$", how: local run, targets: [hhsuite_profiles]}
   - {match: "^wrong result: hhsuite profiles: Align short header$", how: local run, targets: [hhsuite_profiles]}
+  - {match: "^wrong result: paml models: parameter list$", how: local run, targets: [paml_models]}

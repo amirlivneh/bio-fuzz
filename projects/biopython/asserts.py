@@ -153,6 +153,7 @@ back = PhyloXML.Sequence.from_seqrecord(record).to_seqrecord()
 
 
 PROOFS = {
+    "paml models: *": "\nassert found == expected, f\"expected {expected}, got {found}\"\n",
     "hhsuite profiles: *": lambda f: None if "Error" in str(f["got"]) else "\nassert found == expected, f\"expected {expected}, got {found}\"\n",
     "search outputs: *": lambda f: None if "Error" in str(f["got"]) else "\nassert found == expected, f\"expected {expected}, got {found}\"\n",
     "insdc headers: *": "\nassert found == expected, f\"expected {expected}, got {found}\"\n",
