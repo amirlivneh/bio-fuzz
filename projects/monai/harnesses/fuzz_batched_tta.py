@@ -5,6 +5,9 @@ The class augments an image several times, runs the model on batches, and undoes
 have different sizes, it pads them and removes the padding later. The model here doubles its input, so every restored
 prediction must be the doubled image. Random crops and zooms lose voxels, so only flips and rotations by 90 degrees are used.
 All size differences are even, because the crop for odd differences is a separate known issue.
+
+Only one batch is made, so that an input gives the same result each time: undoing an augmentation seeds the transforms again at
+random (``Compose.inverse`` builds a new ``Compose`` around them), and the next batch would differ in each run.
 """
 
 import warnings
@@ -37,11 +40,11 @@ def test_one_input(data: bytes) -> None:
     lines = [
         f"image = torch.arange(1.0, {count + 1}).reshape{shape}",
         f"augment = Compose([{', '.join(steps)}])",
-        f"augment.set_random_state({p.int(0, 99)})",
+        f"torch.manual_seed({1 + p.int(0, 99)})  # MONAI's DataLoader seeds the transforms from PyTorch's generator",
         f"tta = TestTimeAugmentation(augment, batch_size={batch}, inferrer_fn=lambda x: 2 * x, progress=False, return_full_data=True)",
         "data = {'image': MetaTensor(image.clone()), 'label': MetaTensor(image.clone())}",
-        f"found = torch.as_tensor(tta(data, num_examples={2 * batch})).as_subclass(torch.Tensor)",
-        f"expected = torch.stack([2 * image] * {2 * batch})  # each augmentation is undone",
+        f"found = torch.as_tensor(tta(data, num_examples={batch})).as_subclass(torch.Tensor)",
+        f"expected = torch.stack([2 * image] * {batch})  # each augmentation is undone",
     ]
     imports = ["import torch", "from monai.data import MetaTensor, TestTimeAugmentation", "from monai.transforms import Compose, RandFlipd, RandRotate90d"]
     space = {"torch": torch, "MetaTensor": MetaTensor, "TestTimeAugmentation": TestTimeAugmentation, "Compose": Compose, "RandFlipd": RandFlipd, "RandRotate90d": RandRotate90d}
@@ -53,7 +56,7 @@ def test_one_input(data: bytes) -> None:
         if "stack expects" not in str(e):
             raise
         error = f"RuntimeError: {e}"
-    want = [2 * batch, *shape]
+    want = [batch, *shape]
     got = error or list(space["found"].shape)
     right = not error and got == want and torch.equal(space["found"], space["expected"])
     harness.feature("tta", batch > 1, height == width, len(steps), bool(depth))
