@@ -97,19 +97,23 @@ def test_one_input(data: bytes) -> None:
     text = write(p, names, rows, width)
     names = [name[:10] for name in names] if layout == "PHYLIP" else names
     wrapped = columns > (min(width, 60) if layout == "Clustal" else width)
-    harness.feature("tool layouts", layout, module, wrapped)
+    whole = text
+    if p.int(0, 3) == 3:  # editors and web forms often remove blank lines at the end of a file
+        text = text.rstrip("\n") + "\n"
+    stripped = text != whole
+    harness.feature("tool layouts", layout, module, wrapped, stripped)
     harness.attach("alignment.txt", text)
     lines = [f"text = {text!r}", f"alignment = {module}.read(io.StringIO(text), {(old if module == 'AlignIO' else new)!r})"]
     lines.append("rows = [(r.id, str(r.seq)) for r in alignment]" if module == "AlignIO" else "rows = [(r.id, alignment[i]) for i, r in enumerate(alignment.sequences)]")
     harness.code(*lines, imports=IMPORTS)
     space = {"io": io, "Align": Align, "AlignIO": AlignIO}
-    check = f"tool layouts: {module} reads {'wrapped ' if wrapped else ''}{layout}"
+    check = f"tool layouts: {module} reads {'wrapped ' if wrapped else ''}{layout}{' without a last blank line' if stripped else ''}"
     want = list(zip(names, rows))
     try:
         exec("\n".join(lines), space)  # noqa: S102 -- source from the lines above
     except Exception as e:  # noqa: BLE001 -- the file is valid, so any error is a finding
-        harness.check(False, f"Bio.{module} cannot read a {'wrapped ' if wrapped else ''}{layout} file", check=check, expected=want, got=repr(e)[:200], why=WHY, priority=harness.HIGH)
-    harness.check(space["rows"] == want, f"Bio.{module} reads other rows from a {'wrapped ' if wrapped else ''}{layout} file", check=check, expected=want, got=space["rows"], why=WHY, priority=harness.HIGH)
+        harness.check(False, f"Bio.{module} cannot read a {'wrapped ' if wrapped else ''}{layout} file", check=check, expected=want, got=repr(e)[:200], why=WHY, priority=harness.MID if stripped else harness.HIGH)
+    harness.check(space["rows"] == want, f"Bio.{module} reads other rows from a {'wrapped ' if wrapped else ''}{layout} file", check=check, expected=want, got=space["rows"], why=WHY, priority=harness.MID if stripped else harness.HIGH)
 
 
 if __name__ == "__main__":
