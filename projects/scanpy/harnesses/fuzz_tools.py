@@ -440,7 +440,9 @@ def outputs(p, adata):
         extra = (places()[0] - before[0] - {"mine"}) | (places()[1] - before[1] - {"mine"})
         harness.check(not extra, f"sc.tl.{tool}(out=...) also writes its result at another place", check=f"out writes one result ({tool})", expected=[], got=sorted(extra), why=why)
         repeats = True
-        if tool == "tsne" and value is not None:  # equal cells make t-SNE differ from run to run
+        if tool == "tsne" and len(np.unique(adata.X.toarray() if sp.issparse(adata.X) else adata.X, axis=0)) < n:
+            repeats = False  # many equal cells can make scikit-learn's t-SNE differ from run to run, and two equal runs do not rule that out
+        elif tool == "tsne" and value is not None:
             with harness.rejects(strict=True) as r:
                 repeats = np.allclose(np.asarray(call(out=True), dtype=float), np.asarray(value, dtype=float), equal_nan=True, atol=1e-5)
             if not r.ok:

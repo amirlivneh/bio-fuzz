@@ -122,6 +122,7 @@ input, or a bug that only empty, tiny or contrived input shows. These causes wer
 | Groups of one or two genes have no spread, so their scores are 0/0, infinite or a rounding error | Skip the input when a group has no spread. See `rounded` in `projects/scanpy/harnesses/fuzz_options.py` |
 | One batch has no counts at all | Skip the input: such a batch does not pass the first quality check of an analysis |
 | The format allows a character in free text, but the real files do not use it: an equals sign in the group names of GEO data sets | Look at a sample of real files first |
+| A seeded result differs from run to run only on some input, and a second run agrees by chance: scikit-learn's t-SNE on a sparse table with many equal cells | Skip that input by its cause, not by one repeat. See `outputs` in `projects/scanpy/harnesses/fuzz_tools.py` |
 
 The daily review closes such issues and fixes their harness: [Reviewing new issues](issue-review.md).
 
