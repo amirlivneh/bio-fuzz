@@ -70,6 +70,7 @@
 | `image_likelihood` | `DiffusionInferer.get_likelihood` with the best possible model for normally distributed pixels: close to the exact likelihood |
 | `split_volumes` | The MAISI autoencoder with `num_splits`: the same encoded and decoded volumes as without splits |
 | `grid_cells` | `GridDistortion` with sizes that are not a multiple of the number of cells: positions never go backwards |
+| `slide_levels` | `PatchWSIDataset` and `SlidingPatchWSIDataset` at each resolution level: patches show the requested place |
 | `seeds` | Forty random transforms, alone, as dictionary transforms and in `Compose`: the same seed gives the same result, whatever else draws random numbers |
 | `copies` | Twelve networks copied with `copy.deepcopy` or `pickle`, new, after a training step and after an evaluation step: the copy works and predicts the same |
 | `score_zoo` | about 30 losses and 25 metrics over their settings: finite loss and gradient, same call gives the same result, batch order does not matter, a metric fed in two calls equals one call; `MetricsReloadedBinary` and `MetricsReloadedCategorical` over stand-ins for the MetricsReloaded package: data and settings passed on, values, reductions, refusals; every documented name of the twenty confusion matrix metrics vs the textbook formula |

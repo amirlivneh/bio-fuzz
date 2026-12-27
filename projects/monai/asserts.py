@@ -55,6 +55,7 @@ assert difference <= {0.01 if "ScaleIntensityRange" in f["reproducer"] else 1.5}
 
 
 PROOFS = {
+    "slide patch center": "\nassert max(abs(a - b) for a, b in zip(expected, found)) <= 5, f\"expected the center {expected}, got {found}\"\n",
     "grid distortion rows": "\nassert smallest_step > -0.01, f\"the positions go backwards: {positions.tolist()}\"\n",
     "split volume *": "\nassert found.shape == expected.shape, f\"expected {tuple(expected.shape)}, got {tuple(found.shape)}\"\nassert torch.allclose(found, expected, rtol=1e-3, atol=1e-3)\n",
     "image likelihood": "\nassert found < exact + 3, f\"expected about {exact:.2f}, got {found:.2f}\"\n",
