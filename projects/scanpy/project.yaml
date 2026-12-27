@@ -47,3 +47,5 @@ known_when_written:
   - {match: "^wrong result: number groups: plots of ranked genes$", how: local run, targets: [number_groups]}
   - {match: "^wrong result: nullable columns: combat$", how: local run, targets: [nullable_columns]}
   - {match: "^wrong result: nullable columns: embedding by flag$", how: local run, targets: [nullable_columns]}
+  - {match: "^wrong result: geo files: missing values$", how: local run, targets: [geo_files]}
+  - {match: "^wrong result: geo files: equals sign$", how: local run, targets: [geo_files]}
