@@ -142,4 +142,5 @@ known_when_written:
   - {match: "^wrong result: codebook: first training step$", how: read, targets: [codebook]}
   - {match: "^wrong result: loader seeds: (new loader|processes)$", how: read, targets: [loader_seeds]}
   - {match: "^wrong result: gpu readers: (scaled nifti|canonical nifti|compressed dicom|color dicom)$", how: read, targets: [gpu_readers]}
+  - {match: "^wrong result: nnunet batches: (other format|several images)$", how: read, targets: [nnunet_batches]}
 known_issues: []

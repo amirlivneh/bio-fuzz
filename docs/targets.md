@@ -91,6 +91,7 @@
 | `codebook` | `EMAQuantizer`, the codebook of VQ-VAE: nearest codes, loss and gradient vs their definition, and the number of codes that stay in use after the first training step |
 | `loader_seeds` | the random changes of images from six dataset classes with 2 or 3 loader processes: none occurs twice in two epochs; a new `DataLoader` does not turn back the random numbers of PyTorch |
 | `gpu_readers` | `NibabelReader` and `PydicomReader` with `to_gpu=True`, with stand-ins for CuPy and KvikIO: the same image as without it, for scaled, reoriented, compressed and color files |
+| `nnunet_batches` | `ModelnnUNetWrapper` with batches from the data loader, with a stand-in for the nnU-Net predictor: the spacing of the file and one prediction per image, for NIfTI and NRRD |
 | `seeds` | Forty random transforms, alone, as dictionary transforms and in `Compose`: the same seed gives the same result, whatever else draws random numbers |
 | `copies` | Twelve networks copied with `copy.deepcopy` or `pickle`, new, after a training step and after an evaluation step: the copy works and predicts the same |
 | `score_zoo` | about 30 losses and 25 metrics over their settings: finite loss and gradient, same call gives the same result, batch order does not matter, a metric fed in two calls equals one call; `MetricsReloadedBinary` and `MetricsReloadedCategorical` over stand-ins for the MetricsReloaded package: data and settings passed on, values, reductions, refusals; every documented name of the twenty confusion matrix metrics vs the textbook formula |
