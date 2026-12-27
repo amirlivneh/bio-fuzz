@@ -45,6 +45,7 @@ targets:
   # the Chemical Component Dictionary take about 3 GB in each process, so two processes fit a runner.
   distributed: {timeout: 180, workers: 2, rss_limit_mb: 6144}
   widgets: {timeout: 60}  # drawing the structure and track figures
+  packed_proteins: {timeout: 60}  # every input builds a small ESM3 and runs it twice
 known_issues: []
 # Bugs that were known when their test was written: the issue says so (docs/adding-a-project.md).
 known_when_written:
@@ -57,3 +58,4 @@ known_when_written:
   - {match: "^wrong result: modified residues: from_mmcif$", how: local run, targets: [modified_residues]}
   - {match: "^wrong result: modified residues: from_pdb$", how: local run, targets: [modified_residues]}
   - {match: "^wrong result: msa formats: stockholm deletions$", how: local run, targets: [msa_formats]}
+  - {match: "^wrong result: packed proteins: structures$", how: read, targets: [packed_proteins]}

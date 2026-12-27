@@ -7,6 +7,7 @@ def protein_feature(f):
 
 
 PROOFS = {
+    "packed proteins: *": "\nassert difference < 1e-2 * max(1.0, alone.abs().max().item()), f\"the packed protein differs by {difference}\"\n",
     "msa formats: stockholm deletions": "\nassert found == expected, f\"expected {expected}, got {found}\"\n",
     "modified residues: *": "\nassert len(found) == len(expected), f\"{len(expected)} residues have an alpha carbon in the file, {len(found)} in the chain\"\n",
     "pdb numbering: *": "\nassert found == expected, f\"expected {expected}, got {found}\"\n",

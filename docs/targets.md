@@ -268,6 +268,7 @@ Every Scanpy target fuzzes the settings preset too (`scanpy-v1` and `scanpy-v2-p
 | `pdb_numbering` | mmCIF files with insertion codes, or with other residue numbers from the authors: `ProteinChain.from_mmcif` gives every residue its coordinates, number and insertion code |
 | `modified_residues` | Chains with selenomethionine and phosphorylated residues as mmCIF and PDB files: `ProteinChain.from_mmcif` and `from_pdb` keep the coordinates of every residue |
 | `msa_formats` | One alignment as A3M and as Stockholm, in the layouts of HHblits and jackhmmer: `MSA.from_a3m` and `MSA.from_stockholm` give the same sequences and deletion counts |
+| `packed_proteins` | two proteins in one row of a small ESM3, told apart by `sequence_id`: the logits and the structure tokens of a protein are those that it gets alone |
 
 **Biotite**:
 
