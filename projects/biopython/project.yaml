@@ -103,3 +103,4 @@ known_when_written:
   - {match: "^wrong result: archive files: Pfam active sites$", how: local run, targets: [archive_files]}
   - {match: "^wrong result: uniprot pairs: uniprot-xml isoform$", how: local run, targets: [uniprot_pairs]}
   - {match: "^wrong result: chain files: score$", how: local run, targets: [chain_files]}
+  - {match: "^wrong result: chain names: references$", how: local run, targets: [chain_names]}
