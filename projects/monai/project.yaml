@@ -133,4 +133,7 @@ known_when_written:
   - {match: "^wrong result: notch filter clips the signal$", how: read, targets: [ecg_signals]}
   - {match: "^wrong result: peaks without smoothing$", how: local run, targets: [peaks_and_maps]}
   - {match: "^wrong result: occlusion activation$", how: read, targets: [peaks_and_maps]}
+  - {match: "^wrong result: variance over classes$", how: read, targets: [inference_extras]}
+  - {match: "^wrong result: flash attention temperature$", how: read, targets: [inference_extras]}
+  - {match: "^wrong result: (thin volume patches|overlap count overflow)$", how: read, targets: [inference_extras]}
 known_issues: []
