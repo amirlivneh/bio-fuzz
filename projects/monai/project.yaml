@@ -114,4 +114,5 @@ known_when_written:
   - {match: "^wrong result: slide patch center$", how: local run, targets: [slide_levels]}
   - {match: "^wrong result: aperio thumbnail as level$", how: local run, targets: [aperio_slides]}
   - {match: "^wrong result: slide map name$", how: local run, targets: [slide_levels]}
+  - {match: "^wrong result: repeated gradient map$", how: local run, targets: [repeated_maps]}
 known_issues: []

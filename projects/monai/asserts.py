@@ -55,6 +55,7 @@ assert difference <= {0.01 if "ScaleIntensityRange" in f["reproducer"] else 1.5}
 
 
 PROOFS = {
+    "repeated *": "\nassert torch.allclose(found, expected, rtol=1e-4, atol=1e-6), \"the map of the last class is not the map of that class alone\"\n",
     "aperio *": "\nassert found['size'] == expected['size'] and abs(found['ratio'] - expected['ratio']) < 0.01, f\"expected {expected}, got {found}\"\n",
     "slide patch center": "\nassert max(abs(a - b) for a, b in zip(expected, found)) <= 5, f\"expected the center {expected}, got {found}\"\n",
     "grid distortion rows": "\nassert smallest_step > -0.01, f\"the positions go backwards: {positions.tolist()}\"\n",
