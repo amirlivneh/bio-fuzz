@@ -73,6 +73,8 @@
 | `slide_levels` | `PatchWSIDataset` and `SlidingPatchWSIDataset` at each resolution level, and `ProbMapProducer` on their patches: patches and map values are at the requested place |
 | `aperio_slides` | `WSIReader` with slides in the Aperio layout (thumbnail between the levels): sizes, ratios and patch places |
 | `repeated_maps` | Saliency maps for several classes of one image: each map equals the map of that class alone |
+| `batched_tta` | `TestTimeAugmentation` with batches of images that rotations give different sizes: predictions are back in place |
+| `nuclei_filter` | `PostFilterLabeld` with probability maps: the label holds the pixels above the threshold |
 | `seeds` | Forty random transforms, alone, as dictionary transforms and in `Compose`: the same seed gives the same result, whatever else draws random numbers |
 | `copies` | Twelve networks copied with `copy.deepcopy` or `pickle`, new, after a training step and after an evaluation step: the copy works and predicts the same |
 | `score_zoo` | about 30 losses and 25 metrics over their settings: finite loss and gradient, same call gives the same result, batch order does not matter, a metric fed in two calls equals one call; `MetricsReloadedBinary` and `MetricsReloadedCategorical` over stand-ins for the MetricsReloaded package: data and settings passed on, values, reductions, refusals; every documented name of the twenty confusion matrix metrics vs the textbook formula |

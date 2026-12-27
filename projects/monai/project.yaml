@@ -115,4 +115,6 @@ known_when_written:
   - {match: "^wrong result: aperio thumbnail as level$", how: local run, targets: [aperio_slides]}
   - {match: "^wrong result: slide map name$", how: local run, targets: [slide_levels]}
   - {match: "^wrong result: repeated gradient map$", how: local run, targets: [repeated_maps]}
+  - {match: "^wrong result: tta padded batch$", how: local run, targets: [batched_tta]}
+  - {match: "^wrong result: nuclei threshold$", how: read, targets: [nuclei_filter]}
 known_issues: []
