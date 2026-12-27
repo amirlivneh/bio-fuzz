@@ -66,6 +66,7 @@
 | `stain_colors` | `ExtractHEStains` with images of tissue whose hematoxylin and eosin colors are known: it finds both colors in the documented order |
 | `guided_maps` | `GuidedBackpropGrad` with DenseNet, ResNet, Classifier and HighResNet: the same saliency map as with a hook on every ReLU layer |
 | `saliency_batches` | `CAM`, `GradCAM` and `GradCAMpp` with several images in one batch: the same maps as for each image alone |
+| `image_likelihood` | `DiffusionInferer.get_likelihood` with the best possible model for normally distributed pixels: close to the exact likelihood |
 | `seeds` | Forty random transforms, alone, as dictionary transforms and in `Compose`: the same seed gives the same result, whatever else draws random numbers |
 | `copies` | Twelve networks copied with `copy.deepcopy` or `pickle`, new, after a training step and after an evaluation step: the copy works and predicts the same |
 | `score_zoo` | about 30 losses and 25 metrics over their settings: finite loss and gradient, same call gives the same result, batch order does not matter, a metric fed in two calls equals one call; `MetricsReloadedBinary` and `MetricsReloadedCategorical` over stand-ins for the MetricsReloaded package: data and settings passed on, values, reductions, refusals; every documented name of the twenty confusion matrix metrics vs the textbook formula |
