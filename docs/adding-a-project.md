@@ -119,6 +119,9 @@ input, or a bug that only empty, tiny or contrived input shows. These causes wer
 | Another library reads a number from text, and its last digit differs: SQLite reads `-7.363178687` one rounding step lower | Put the limit of a query between two values, never on one. See `samples` in `projects/scikit-bio/harnesses/fuzz_annotations.py` |
 | Two items have equal values at a quantile, so rounding decides which one is below it, and a search starts from another point | Compare only when all values differ. See `apart` in `projects/scikit-bio/harnesses/fuzz_composition.py` |
 | More items are asked for than have a score: a gene without counts has no dispersion, so Scanpy cannot select it | Count only the items that have a score. See `scored` in `projects/scanpy/harnesses/fuzz_hvg.py` |
+| Groups of one or two genes have no spread, so their scores are 0/0, infinite or a rounding error | Skip the input when a group has no spread. See `rounded` in `projects/scanpy/harnesses/fuzz_options.py` |
+| One batch has no counts at all | Skip the input: such a batch does not pass the first quality check of an analysis |
+| The format allows a character in free text, but the real files do not use it: an equals sign in the group names of GEO data sets | Look at a sample of real files first |
 
 The daily review closes such issues and fixes their harness: [Reviewing new issues](issue-review.md).
 

@@ -73,6 +73,7 @@ def test_one_input(data: bytes) -> None:
             exec("\n".join(code), space)  # noqa: S102 -- source from the lines above
         except Exception as e:  # noqa: BLE001 -- a step that works for letters has to work for numbers
             if kind == "letters":
+                harness.code(*code, imports=IMPORTS)
                 raise
             harness.code(*code, imports=IMPORTS)
             harness.check(False, f"{name} fails when the clusters are numbers", check=f"number groups: {name}", expected="the values for clusters named by letters", got=repr(e)[:200], why=WHY, priority=harness.MID)
