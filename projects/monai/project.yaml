@@ -121,4 +121,8 @@ known_when_written:
   - {match: "^wrong result: organ channels$", how: read, targets: [organ_channels]}
   - {match: "^wrong result: nuclei (numbers|small image)$", how: read, targets: [nuclei_patches]}
   - {match: "^wrong result: organ names (kept|new)$", how: read, targets: [organ_names]}
+  - {match: "^wrong result: clicks of another image$", how: read, targets: [click_tools]}
+  - {match: "^wrong result: click after resampling$", how: read, targets: [click_tools]}
+  - {match: "^wrong result: click window (size|whole axis)$", how: read, targets: [click_tools]}
+  - {match: "^wrong result: (restore a slice|tall scan slices)$", how: read, targets: [click_tools]}
 known_issues: []
