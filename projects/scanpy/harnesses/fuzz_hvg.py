@@ -117,10 +117,12 @@ def hvg(p, adata, preset):
     if n_top is not None and score_col in df and batch is None:
         sc_ = df[score_col].to_numpy(dtype=float)
         finite = np.nan_to_num(sc_, nan=-np.inf)
-        want_n = min(n_top, adata.n_vars)
-        ties = len(np.unique(finite)) < len(finite)
+        # Scanpy selects only among the genes that have a score, and warns when there are too few: a gene without counts has none.
+        scored = finite if flavor.startswith("seurat_v3") else sc_[~np.isnan(sc_)]
+        want_n = min(n_top, len(scored))
+        ties = len(np.unique(scored)) < len(scored)
         if not ties and flags.sum() != want_n:
-            diffs.append(f"selection: {int(flags.sum())} genes flagged, n_top_genes={n_top} with {adata.n_vars} genes")
+            diffs.append(f"selection: {int(flags.sum())} genes flagged, n_top_genes={n_top} with {len(scored)} genes that have a score")
         if flags.any() and (~flags).any() and finite[flags].min() < finite[~flags].max() - 1e-9:
             diffs.append(f"selection: a flagged gene scores {finite[flags].min()} but a gene left out scores {finite[~flags].max()}")
     elif n_top is None and batch is None and "dispersions_norm" in df:

@@ -210,7 +210,7 @@ def mode_invertd(p, seed, work):
     if array_form:
         with harness.rejects(strict=True) as r:
             moved = chain(img)
-        if not r.ok:
+        if not r.ok or 0 in moved.shape:
             return
         with harness.rejects(strict=True) as r:
             back = Invert(transform=chain, nearest_interp=nearest, post_func=post, to_tensor=to_tensor)(moved)
@@ -222,6 +222,8 @@ def mode_invertd(p, seed, work):
         if not r.ok:
             return
         moved = data["image"]
+        if 0 in moved.shape:  # several zooms in a row left no voxels, and an empty image has no way back
+            return
         data["pred"] = torch.as_tensor(moved).clone() if plain_pred else moved.clone()
         inv = Invertd(keys="pred", transform=chain, orig_keys="image", nearest_interp=nearest, to_tensor=to_tensor, post_func=post)
         with harness.rejects(strict=True) as r:

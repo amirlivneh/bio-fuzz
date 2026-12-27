@@ -152,9 +152,15 @@ def samples(p, gen):
     column = str(gen.choice(list(frame.columns)))
     values = frame[column].dropna()
     text = values.iloc[0] if isinstance(values.iloc[0], str) else None
-    where = f'"{column}" = \'{text.replace(chr(39), chr(39) * 2)}\'' if text is not None else f'"{column}" > {float(values.median())!r}'
+    # A limit between two values: SQLite can read a decimal number in the query one rounding step away from Python's number.
+    limit = None
+    if text is None:
+        steps = np.unique(values.to_numpy(dtype=float))
+        at = (len(steps) - 1) // 2
+        limit = float((steps[at] + steps[at + 1]) / 2 if len(steps) > 1 else steps[0] - 1)
+    where = f'"{column}" = \'{text.replace(chr(39), chr(39) * 2)}\'' if text is not None else f'"{column}" > {limit!r}'
     harness.code(f"print(sorted(md.get_ids({where!r})))")
-    hits = frame[column] == text if text is not None else frame[column] > float(values.median())
+    hits = frame[column] == text if text is not None else frame[column] > limit
     exact(sorted(md.get_ids(where)), sorted(frame.index[hits]), "get_ids finds other samples than pandas", "samples: get_ids", WHY)
     others, codes = [], []
     for k in range(p.int(1, 2)):

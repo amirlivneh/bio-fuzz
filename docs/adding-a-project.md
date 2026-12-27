@@ -97,7 +97,7 @@ input, or a bug that only empty, tiny or contrived input shows. These causes wer
 | Two rows, atoms or images are equal, or a row is empty: a kernel width is 0, or a cosine or correlation distance is undefined | Check the property only when all rows differ. See `ordinary_cells` in `projects/scanpy/harnesses/fuzz_neighbors.py` |
 | Two components have the same variance, so rounding rotates them | Compare only the components that `scgen.distinct` names |
 | A gene has one value other than 0 in all cells: rounding decides whether its variance is 0 | Leave it out. Compare the spread with the size of the values, not with 0 |
-| The settings leave nothing to work on: all genes are excluded, the mask has one cell, the crop has one voxel | Skip these settings |
+| The settings leave nothing to work on: all genes are excluded, the mask has one cell, the crop has one voxel, three zooms in a row leave no voxel | Skip these settings |
 | The graph falls into parts, and the start lies in a part of one or two cells | Check that the graph is connected first |
 | The test network returns its input itself, and the function writes into the result | Return a copy, as a real network does |
 | The expected order comes from the test and not from the call | Build the expected value in the order of the arguments |
@@ -109,6 +109,8 @@ input, or a bug that only empty, tiny or contrived input shows. These causes wer
 | Two readers get one file in different ways: one opens it as UTF-8, the test decodes it as Latin-1 for the other | Give both readers the same encoding and the same line ends, for example with `io.TextIOWrapper(io.BytesIO(body))` |
 | Two calls spell one result differently, and the documentation says so: Biopython writes RNA with U for a record and with T for its sequence | Compare what both spellings mean. See `as_dna` in `projects/biopython/harnesses/fuzz_seqio_files.py` |
 | A name or a type holds only marks that the format uses itself: a sequence called `*` in ClustalW, a percent sign in a GFF3 type | Skip such names |
+| Another library reads a number from text, and its last digit differs: SQLite reads `-7.363178687` one rounding step lower | Put the limit of a query between two values, never on one. See `samples` in `projects/scikit-bio/harnesses/fuzz_annotations.py` |
+| More items are asked for than have a score: a gene without counts has no dispersion, so Scanpy cannot select it | Count only the items that have a score. See `scored` in `projects/scanpy/harnesses/fuzz_hvg.py` |
 
 The daily review closes such issues and fixes their harness: [Reviewing new issues](issue-review.md).
 
