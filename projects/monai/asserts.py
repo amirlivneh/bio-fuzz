@@ -55,6 +55,13 @@ assert difference <= {0.01 if "ScaleIntensityRange" in f["reproducer"] else 1.5}
 
 
 PROOFS = {
+    "2D images at half resolution": "\nassert got == expected, got",
+    "normalized coil maps": "\nassert abs(got - expected) < 0.01, f'the squared sizes of the coil maps add up to {got} instead of {expected}'",
+    "axes of the reconstruction steps": "\nassert np.allclose(got, expected, rtol=1e-3, atol=1e-3), f'the image has the values {got} instead of {expected}'",
+    "reference without background": "\nassert abs(got - expected) <= 0.01 * expected, f'the standard deviation of the body is {got} instead of {expected}'",
+    "deformation at half resolution": "\nassert abs(got - expected) <= 0.1 * abs(expected), f'the displacement is {got} voxels instead of {expected}'",
+    "spread of whole-number images": "\nassert abs(got - expected) <= 0.01 * expected, f'the standard deviation is {expected}, but DatasetSummary gives {got}'",
+    "colors of a whole-number label": "\nassert np.allclose(got, expected, atol=0.01), f'the color is {got} instead of {expected}'",
     "divergence of SURELoss": "\nassert abs(got - expected) < 0.01, f'the divergence per pixel is {expected}, but SURELoss measures {got}'",
     "reduction of the hinge loss": "\nassert (got == expected if isinstance(got, list) else abs(got - expected) <= 0.02 + 1e-4 * abs(expected)), "
                                    "f'the reduction gives {got} instead of {expected}'",
