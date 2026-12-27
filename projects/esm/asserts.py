@@ -7,6 +7,7 @@ def protein_feature(f):
 
 
 PROOFS = {
+    "msa formats: stockholm deletions": "\nassert found == expected, f\"expected {expected}, got {found}\"\n",
     "modified residues: *": "\nassert len(found) == len(expected), f\"{len(expected)} residues have an alpha carbon in the file, {len(found)} in the chain\"\n",
     "pdb numbering: *": "\nassert found == expected, f\"expected {expected}, got {found}\"\n",
     # fold

@@ -227,6 +227,7 @@ Every Scanpy target fuzzes the settings preset too (`scanpy-v1` and `scanpy-v2-p
 | `cif_files` | mmCIF files as the Protein Data Bank writes them, written by the harness from drawn values (sequences longer than the residues with coordinates, author numbering, shared entities, ligands, symmetry operations): `ProteinChain.from_mmcif` by chain, by entity and by default returns the written sequence, atoms and numbers; `chain_iterable_from_mmcif` returns every chain once; `is_predicted` reads the confidence from the B-factors; `ProteinComplex.from_mmcif` builds assemblies with the operations applied; `find_nonpolymer_contacts` vs distances to the ligands |
 | `pdb_numbering` | mmCIF files with insertion codes, or with other residue numbers from the authors: `ProteinChain.from_mmcif` gives every residue its coordinates, number and insertion code |
 | `modified_residues` | Chains with selenomethionine and phosphorylated residues as mmCIF and PDB files: `ProteinChain.from_mmcif` and `from_pdb` keep the coordinates of every residue |
+| `msa_formats` | One alignment as A3M and as Stockholm, in the layouts of HHblits and jackhmmer: `MSA.from_a3m` and `MSA.from_stockholm` give the same sequences and deletion counts |
 
 **Biotite**:
 
