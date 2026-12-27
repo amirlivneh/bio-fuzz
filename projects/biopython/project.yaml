@@ -93,3 +93,9 @@ known_when_written:
   - {match: "^wrong result: tree names: nexus with spaces$", how: local run, targets: [tree_names]}
   - {match: "^wrong result: tree names: taxon labels$", how: local run, targets: [tree_names]}
   - {match: "^wrong result: tool layouts: Align reads wrapped Stockholm$", how: local run, targets: [tool_layouts]}
+  - {match: "^wrong result: blast tables: Align default columns$", how: local run, targets: [blast_tables]}
+  - {match: "^wrong result: blast tables: Align sequences$", how: local run, targets: [blast_tables]}
+  - {match: "^wrong result: blast tables: Align query coverage$", how: local run, targets: [blast_tables]}
+  - {match: "^wrong result: blast tables: Align title with a colon$", how: local run, targets: [blast_tables]}
+  - {match: "^wrong result: blast tables: Align minus strand$", how: local run, targets: [blast_tables]}
+  - {match: "^wrong result: blast tables: SearchIO query coverage$", how: local run, targets: [blast_tables]}

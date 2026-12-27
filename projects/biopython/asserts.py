@@ -153,6 +153,7 @@ back = PhyloXML.Sequence.from_seqrecord(record).to_seqrecord()
 
 
 PROOFS = {
+    "blast tables: *": lambda f: None if "Error" in str(f["got"]) or "Exception" in str(f["got"]) else "\nassert found == expected, f\"expected {expected}, got {found}\"\n",
     "tool layouts: *": lambda f: None if "Error" in str(f["got"]) else f"\nexpected = {f['expected']!r}\nassert rows == expected, f\"expected {{expected}}, got {{rows}}\"\n",
     "tree names: taxon labels": "\nquotes = line.count(chr(39))\nassert quotes >= 2, f\"expected quotes around the names, got {line}\"",
     "tree names: nexus with spaces": "\nexpected = sorted(tip.name for tip in tree.get_terminals())\nassert names == expected, f\"expected {expected}, got {names}\"",
