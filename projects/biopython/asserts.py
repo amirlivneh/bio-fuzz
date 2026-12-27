@@ -154,6 +154,7 @@ back = PhyloXML.Sequence.from_seqrecord(record).to_seqrecord()
 
 PROOFS = {
     "uniprot pairs: *": "\nassert found == expected, f\"expected {expected}, got {found}\"\n",
+    "chain files: *": "\nassert found == expected, f\"expected {expected}, got {found}\"\n",
     "archive files: *": lambda f: None if "Error" in str(f["got"]) else "\nassert found == expected, f\"expected {expected}, got {found}\"\n",
     "blast tables: *": lambda f: None if "Error" in str(f["got"]) or "Exception" in str(f["got"]) else "\nassert found == expected, f\"expected {expected}, got {found}\"\n",
     "tool layouts: *": lambda f: None if "Error" in str(f["got"]) else f"\nexpected = {f['expected']!r}\nassert rows == expected, f\"expected {{expected}}, got {{rows}}\"\n",
