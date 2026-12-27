@@ -75,3 +75,4 @@ known_when_written:
   - {match: "^wrong result: loader: class balance$", how: local run, targets: [loaders]}
   - {match: "^wrong result: public names$", how: local run, targets: [public_names]}
   - {match: "^wrong result: loader: balance with missing labels$", how: read, targets: [loaders]}
+  - {match: "^wrong result: mixed batch: (constraints|bounds)$", how: read, targets: [mixed_batches]}

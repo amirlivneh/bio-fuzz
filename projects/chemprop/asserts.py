@@ -48,6 +48,8 @@ for file in sorted((work / "run").glob("p*.csv")):
 
 
 PROOFS = {
+    "mixed batch: constraints": "\nassert (got - expected).abs().max() < 1e-3, f\"expected {expected.flatten().tolist()}, got {got.flatten().tolist()}\"",
+    "mixed batch: bounds": "\nassert got is None or got == bound, f\"expected {bound}, got {got}\"",
     "public names": lambda f: None,  # the import fails by itself
     # loaders
     "loader: balance with missing labels": "\nassert len(positive) == possible and 2 * sum(positive) == possible, f\"expected {possible // 2} of {possible}, got {sum(positive)} of {len(positive)}\"",
