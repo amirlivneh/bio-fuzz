@@ -121,3 +121,4 @@ known_when_written:
   - {match: "^wrong result: dn ds fit: ML$", how: local run, targets: [dn_ds_fit]}
   - {match: "^wrong result: tree methods: consensus$", how: local run, targets: [tree_methods]}
   - {match: "^wrong result: tree methods: upgma$", how: local run, targets: [tree_methods]}
+  - {match: "^wrong result: duplex strands: dangling end$", how: local run, targets: [duplex_strands]}

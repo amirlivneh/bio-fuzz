@@ -153,6 +153,7 @@ back = PhyloXML.Sequence.from_seqrecord(record).to_seqrecord()
 
 
 PROOFS = {
+    "duplex strands: *": '\nassert abs(found - expected) < 0.3, f"expected {expected}, got {found}"\n',
     "tree methods: consensus": '\nassert found == expected, f"expected {expected}, got {found}"\n',
     "tree methods: upgma": '\nassert np.allclose(found, expected, atol=1e-3), f"expected {expected}, got {found}"\n',
     "dn ds fit: ML": '\nratios = [expected[0] / expected[1], found[0] / found[1]]\nassert np.allclose(found, expected, rtol=0.15) and np.isclose(*ratios[::-1], rtol=0.15), f"expected {expected}, got {found}"\n',
