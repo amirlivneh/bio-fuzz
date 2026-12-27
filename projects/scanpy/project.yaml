@@ -50,3 +50,5 @@ known_when_written:
   - {match: "^wrong result: geo files: missing values$", how: local run, targets: [geo_files]}
   - {match: "^wrong result: geo files: equals sign$", how: local run, targets: [geo_files]}
   - {match: "^wrong result: harmony theta: tau$", how: read, targets: [harmony_theta]}
+  - {match: "^wrong result: duplicate names: marker table$", how: local run, targets: [duplicate_names]}
+  - {match: "^wrong result: duplicate names: Pearson residuals$", how: local run, targets: [duplicate_names]}

@@ -60,6 +60,7 @@ assert np.allclose(stored, value, atol=1e-5, equal_nan=True), f"expected {{np.as
 
 
 PROOFS = {
+    "duplicate names: *": lambda f: None if "Error" in str(f["got"]) else '\nassert found.shape == expected.shape, f"expected {expected.shape}, got {found.shape}"\nassert np.allclose(found, expected, rtol=1e-4, atol=1e-6, equal_nan=True), "expected the same values"\n',
     "harmony theta: *": '\nassert np.allclose(found, expected, rtol=0, atol=0.01), f"expected the same coordinates, got a difference of {np.abs(found - expected).max()}"\n',
     "geo files: equals sign": "\nassert found == expected, f\"expected {expected}, got {found}\"\n",
     "nullable columns: combat": {"fails": "TypeError|UFuncTypeError|_UFuncInputCastingError"},
