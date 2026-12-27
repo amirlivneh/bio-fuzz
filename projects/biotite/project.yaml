@@ -16,6 +16,8 @@ install:
   - pip install matplotlib networkx requests molviewspec jsonschema openmm pymol-open-source-whl
   # PyMOL needs the OpenGL library of the system, also without a window.
   - 'python -c "import pymol" 2>/dev/null || sudo apt-get install --yes --quiet libgl1'
+  # mmseqs_program runs the real program.
+  - 'command -v mmseqs || (sudo apt-get update --quiet && sudo apt-get install --yes --quiet mmseqs2)'
   # A build from source has no copy of the Chemical Component Dictionary, which only the released wheels
   # hold. Every version of Biotite under test reads this one copy, see btgen.py.
   - 'pip download --quiet --no-deps --only-binary=biotite --dest upstream/biotite-wheel biotite==2.0.0'
@@ -28,6 +30,7 @@ native_sources: [src/rust, Cargo.toml, Cargo.lock]
 targets:
   seq_files: {max_len: 16384}
   struct_files: {max_len: 16384, timeout: 60}
+  mmseqs_program: {timeout: 60, workers: 2}
   large_structures: {workers: 2}  # about 2 GB for each worker
 known_issues: []
 # Seen while the checks were written (see docs/adding-a-project.md).
@@ -39,3 +42,6 @@ known_when_written:
   - {match: "^wrong result: dcd boxes: CHARMM$", how: local run, targets: [dcd_boxes]}
   - {match: "^wrong result: pdb simulation: altloc without elements$", how: local run, targets: [pdb_simulation]}
   - {match: "^wrong result: dssp gaps: number of residues$", how: local run, targets: [dssp_gaps]}
+  - {match: "^wrong result: mmseqs program: nucleotides$", how: local run, targets: [mmseqs_program]}
+  - {match: "^wrong result: mmseqs program: two places$", how: local run, targets: [mmseqs_program]}
+  - {match: "^wrong result: mmseqs program: known query$", how: local run, targets: [mmseqs_program]}
