@@ -94,4 +94,7 @@ known_when_written:
   - {match: "^wrong result: half precision gradient: AsymmetricUnifiedFocalLoss$", how: local run, targets: [half_precision]}
   - {match: "^wrong result: seed: SignalRandDrop$", how: local run, targets: [seeds]}
   - {match: "^wrong result: seed: SignalRandAddGaussianNoise$", how: local run, targets: [seeds]}
+  - {match: "^wrong result: nrrd layouts: channel axis$", how: local run, targets: [nrrd_layouts]}
+  - {match: "^wrong result: nrrd layouts: no directions$", how: local run, targets: [nrrd_layouts]}
+  - {match: "^wrong result: nrrd layouts: short space name$", how: local run, targets: [nrrd_layouts]}
 known_issues: []

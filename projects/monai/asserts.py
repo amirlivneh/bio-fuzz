@@ -55,6 +55,7 @@ assert difference <= {0.01 if "ScaleIntensityRange" in f["reproducer"] else 1.5}
 
 
 PROOFS = {
+    "nrrd layouts: *": lambda f: None if "Error" in str(f["got"]) else "\nassert np.allclose(found, expected, atol=1e-4), f\"expected {expected.tolist()}, got {found.tolist()}\"\n",
     "copies: DynUNet": {"fails": "RuntimeError"},
     "casts: every norm layer wrapped": """
 norms = sum(isinstance(m, (nn.modules.batchnorm._BatchNorm, nn.modules.instancenorm._InstanceNorm)) for m in net.modules())
