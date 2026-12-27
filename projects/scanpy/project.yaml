@@ -52,5 +52,5 @@ known_when_written:
   - {match: "^wrong result: harmony theta: tau$", how: read, targets: [harmony_theta]}
   - {match: "^wrong result: duplicate names: marker table$", how: local run, targets: [duplicate_names]}
   - {match: "^wrong result: duplicate names: Pearson residuals$", how: local run, targets: [duplicate_names]}
-  - {match: "^wrong result: marker overlap threshold$", how: read, targets: [marker_threshold]}
+  - {match: "^wrong result: (marker overlap threshold|gene pool order)$", how: read, targets: [gene_sets]}
   - {match: "^wrong result: label transfer (with own|without) PCA$", how: read, targets: [label_transfer]}

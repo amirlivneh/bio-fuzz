@@ -60,6 +60,7 @@ assert np.allclose(stored, value, atol=1e-5, equal_nan=True), f"expected {{np.as
 
 
 PROOFS = {
+    "gene pool order": "\nassert abs(found - expected) <= 0.02, f\"expected a mean score of {expected}, got {found}\"\n",
     "label transfer with own PCA": "\nassert found >= 0.9, f\"expected nearly all labels to be right, got a share of {found}\"\n",
     "label transfer without PCA": "\nassert isinstance(found, float), found\n",
     "duplicate names: *": lambda f: None if "Error" in str(f["got"]) else '\nassert found.shape == expected.shape, f"expected {expected.shape}, got {found.shape}"\nassert np.allclose(found, expected, rtol=1e-4, atol=1e-6, equal_nan=True), "expected the same values"\n',
