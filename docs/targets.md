@@ -75,6 +75,7 @@
 | `repeated_maps` | Saliency maps for several classes of one image: each map equals the map of that class alone |
 | `batched_tta` | `TestTimeAugmentation` with batches of images that rotations give different sizes: predictions are back in place |
 | `nuclei_filter` | `PostFilterLabeld` with probability maps: the label holds the pixels above the threshold |
+| `smooth_resize` | `Resize` with anti-aliasing: the result stays in the value range of the image, also at its edges |
 | `seeds` | Forty random transforms, alone, as dictionary transforms and in `Compose`: the same seed gives the same result, whatever else draws random numbers |
 | `copies` | Twelve networks copied with `copy.deepcopy` or `pickle`, new, after a training step and after an evaluation step: the copy works and predicts the same |
 | `score_zoo` | about 30 losses and 25 metrics over their settings: finite loss and gradient, same call gives the same result, batch order does not matter, a metric fed in two calls equals one call; `MetricsReloadedBinary` and `MetricsReloadedCategorical` over stand-ins for the MetricsReloaded package: data and settings passed on, values, reductions, refusals; every documented name of the twenty confusion matrix metrics vs the textbook formula |

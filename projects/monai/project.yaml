@@ -117,4 +117,5 @@ known_when_written:
   - {match: "^wrong result: repeated gradient map$", how: local run, targets: [repeated_maps]}
   - {match: "^wrong result: tta padded batch$", how: local run, targets: [batched_tta]}
   - {match: "^wrong result: nuclei threshold$", how: read, targets: [nuclei_filter]}
+  - {match: "^wrong result: anti-aliased edges$", how: local run, targets: [smooth_resize]}
 known_issues: []
