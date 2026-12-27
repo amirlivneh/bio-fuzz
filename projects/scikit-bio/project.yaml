@@ -52,3 +52,4 @@ known_when_written:
   - {match: "^wrong result: sample order: rda$", how: local run, targets: [sample_order]}
   - {match: "^wrong result: sample order: cca$", how: local run, targets: [sample_order]}
   - {match: "^wrong result: sample order: mmvec$", how: local run, targets: [sample_order]}
+  - {match: "^wrong result: number names: save a distance matrix or its tree$", how: local run, targets: [number_names]}
