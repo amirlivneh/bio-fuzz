@@ -104,7 +104,10 @@ def pca(p, adata):
                 diffs.append(f"variances not sorted: {var_rep.tolist()}")
             if kw["svd_solver"] in ("full", "arpack", "covariance_eigh", None) and kw["dtype"] == "float64":
                 sv = np.linalg.svd(C, compute_uv=False)[:k] ** 2 / max(n - 1, 1)
-                if not close(sv, var_rep, rtol=1e-3, atol=1e-6 * (1 + sv.max(initial=0))):
+                # covariance_eigh subtracts the means from X.T @ X in the number type of the data. A gene with a large mean that hardly
+                # varies leaves a rounding error of the mean square there.
+                eps = np.finfo(adata.X.dtype).eps if kw["svd_solver"] == "covariance_eigh" and adata.X.dtype.kind == "f" else 0
+                if not close(sv, var_rep, rtol=1e-3, atol=1e-6 * (1 + sv.max(initial=0)) + 2 * eps * (Xs ** 2).mean(0).sum()):
                     diffs.append(f"variances {np.round(var_rep, 5).tolist()}, singular values of the centered data give {np.round(sv, 5).tolist()}")
             ratio = np.asarray(adata.uns["pca"]["variance_ratio"], dtype=float)
             tot = C.var(0, ddof=1).sum()

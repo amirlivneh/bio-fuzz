@@ -204,7 +204,8 @@ def louvain(p, adata, seed):
 
 
 def paga(p, adata):
-    graph(adata, min(p.int(2, 10), adata.n_obs))
+    neighbors = min(p.int(2, 10), adata.n_obs)
+    graph(adata, neighbors)
     model = harness.setting("model", p.pick(["v1.2", "v1.0"]), "v1.2")
     harness.code(f"sc.tl.paga(adata, groups={'group' if v1() else 'obs.group'!r}, model={model!r})")
     with harness.rejects(strict=True) as r:
@@ -219,8 +220,17 @@ def paga(p, adata):
         diffs.append(f"connectivities shape {C.shape}, {k} groups")
     if not close(C, C.T, atol=1e-6):
         diffs.append("connectivities are not symmetric")
-    if C.size and adata.obs["group"].value_counts().min() >= 5 and (np.nanmin(C) < -1e-9 or np.nanmax(C) > 1 + 1e-6 or not np.all(np.isfinite(C))):
-        diffs.append(f"connectivities outside [0, 1]: {np.round(C, 4).tolist()}")
+    # v1.0 divides the number of edges between two groups by k * sqrt(n_i * n_j) and has no upper limit of 1: groups whose cells have
+    # nearly all neighbors in the other group exceed it. Compare with this formula instead.
+    top = 1.0
+    if model == "v1.0" and C.shape == (k, k):
+        member = (adata.obs["group"].cat.codes.to_numpy()[:, None] == np.arange(k)).astype(float)
+        edges = member.T @ (scgen.dense(adata.obsp["connectivities"]) != 0) @ member
+        sizes = member.sum(0)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            top = np.where(np.eye(k, dtype=bool), 0, edges / (neighbors * np.sqrt(np.outer(sizes, sizes))))
+    if C.size and adata.obs["group"].value_counts().min() >= 5 and (np.nanmin(C) < -1e-9 or np.any(C > top + 1e-6) or not np.all(np.isfinite(C))):
+        diffs.append(f"connectivities {'outside [0, 1]' if model == 'v1.2' else 'above the formula of v1.0'}: {np.round(C, 4).tolist()}")
     if (T != 0).sum() > max(k - 1, 0):
         diffs.append(f"the tree has {(T != 0).sum()} edges for {k} groups")
     harness.check(not diffs, "sc.tl.paga: " + (diffs[0] if diffs else ""), check="paga graph", got="; ".join(diffs),

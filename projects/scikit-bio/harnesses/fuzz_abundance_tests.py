@@ -13,7 +13,7 @@ correction has no simple formula, but it shifts all taxa alike. Checks:
 import numpy as np
 import pandas as pd
 from scipy import stats
-from skgen import equal, exact, ids, rng
+from skgen import equal, exact, ids, rng, same
 
 from biofuzz import harness
 
@@ -113,8 +113,18 @@ def same_study(p, gen):
     rows, columns = gen.permutation(len(table)), gen.permutation(table.shape[1])
     harness.code(f"other = {name}(table.iloc[{rows.tolist()}, {columns.tolist()}], info, **{options!r}).result.reindex(result.index)", "print(float((other['Log(FC)'] - result['Log(FC)']).abs().max()))")
     other = call(table.iloc[rows, columns], info, **options).result.reindex(model.result.index)
+    # With so few taxa the search for the bias can have several end points, and then rounding decides where it ends. Skip the covariates
+    # whose result changes in the same order too, after a change of the counts by a rounding error.
+    covariate = model.result.index.get_level_values(1)
+    stable = np.ones(len(covariate), dtype=bool)
+    for _ in range(20):
+        if all(same(other[c].to_numpy(dtype=float)[stable], model.result[c].to_numpy(dtype=float)[stable], 2e-3, 2e-3) for c in ("Log(FC)", "SE")):
+            break
+        again = call(table * (1 + 1e-13 * gen.standard_normal(table.shape)), info, **options).result.reindex(model.result.index)
+        moved = ~np.isclose(again[["Log(FC)", "SE"]].to_numpy(dtype=float), model.result[["Log(FC)", "SE"]].to_numpy(dtype=float), rtol=1e-3, atol=1e-3, equal_nan=True).all(axis=1)
+        stable &= ~np.isin(covariate, covariate[moved].unique())
     for column in ("Log(FC)", "SE"):
-        equal(other[column].to_numpy(dtype=float), model.result[column].to_numpy(dtype=float), "Another order of the table gives another result", f"{name}: order: {column}", WHY, rtol=2e-3, atol=2e-3)
+        equal(other[column].to_numpy(dtype=float)[stable], model.result[column].to_numpy(dtype=float)[stable], "Another order of the table gives another result", f"{name}: order: {column}", WHY, rtol=2e-3, atol=2e-3)
 
 
 def follow_up(p, gen):
