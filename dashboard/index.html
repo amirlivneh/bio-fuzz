@@ -58,6 +58,15 @@ details summary { cursor: pointer; color: var(--text-secondary); }
 section.project { margin: 28px 0 8px; }
 section.project > h2 { font-size: 18px; margin-bottom: 2px; }
 td.l, th.l { text-align: left; }
+.range { position: sticky; top: 0; z-index: 3; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 8px 16px; margin-bottom: 16px; }
+.range[hidden] { display: none; }
+@media (max-width: 700px) { .range { position: static; } }
+.range .presets { display: flex; flex-wrap: wrap; gap: 4px; }
+.range button, .range input { font: inherit; font-size: 13px; color: var(--text-primary); background: var(--surface-0); border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; }
+.range button { cursor: pointer; }
+.range button[aria-pressed="true"] { border-color: var(--s1); box-shadow: inset 0 0 0 1px var(--s1); font-weight: 600; }
+.range .dates { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.range label, .range .count { color: var(--text-secondary); font-size: 12px; }
 .empty { color: var(--text-secondary); padding: 40px 0; text-align: center; }
 </style>
 </head>
@@ -66,6 +75,20 @@ td.l, th.l { text-align: left; }
 <main>
   <h1>bio-fuzz dashboard</h1>
   <p class="sub">Continuous, coverage-guided fuzzing (Atheris/libFuzzer) of open-source life-science software, run every 6 hours by GitHub Actions in <a href="https://github.com/amirlivneh/bio-fuzz">bio-fuzz</a>. The corpus is kept in the Actions cache, so every run starts where the last one stopped.</p>
+  <div class="range" id="range" role="group" aria-label="Time range" hidden>
+    <div class="presets">
+      <button type="button" data-range="24h">24 hours</button>
+      <button type="button" data-range="3d">3 days</button>
+      <button type="button" data-range="7d">7 days</button>
+      <button type="button" data-range="30d">30 days</button>
+      <button type="button" data-range="all">All time</button>
+    </div>
+    <div class="dates">
+      <label>From <input type="date" id="from"></label>
+      <label>To <input type="date" id="to"></label>
+    </div>
+    <span class="count" id="count" aria-live="polite"></span>
+  </div>
   <div id="app"><p class="empty">Loading…</p></div>
 </main>
 </div>
@@ -101,7 +124,8 @@ function lineChart(el, series, yFmt, opts = {}) {
   let svg = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(opts.label || "")}">`;
   for (const t of ticks) svg += `<line x1="${m.l}" x2="${W - m.r}" y1="${sy(t)}" y2="${sy(t)}" stroke="${css("--grid")}" stroke-width="1"/><text x="${m.l - 8}" y="${sy(t) + 4}" text-anchor="end">${yFmt(t)}</text>`;
   const nx = Math.min(6, new Set(xs).size);
-  for (let i = 0; i < nx; i++) { const x = x0 + (x1 - x0) * (nx === 1 ? 0.5 : i / (nx - 1)); svg += `<text x="${sx(x)}" y="${H - 6}" text-anchor="middle">${fmtDate(new Date(x))}</text>`; }
+  const fmtX = nx > 1 && (x1 - x0) / (nx - 1) < 864e5 ? fmtDateTime : fmtDate;  // under a day apart, dates alone repeat
+  for (let i = 0; i < nx; i++) { const x = x0 + (x1 - x0) * (nx === 1 ? 0.5 : i / (nx - 1)); svg += `<text x="${sx(x)}" y="${H - 6}" text-anchor="middle">${fmtX(new Date(x))}</text>`; }
   for (const s of series) {
     const c = css(s.colorVar), pts = s.points;
     if (!pts.length) continue;
@@ -137,6 +161,35 @@ function card(title, desc, legendSeries) {
 
 const seriesFor = (names) => names.slice(0, SERIES_VARS.length).map((n, i) => ({ name: n, colorVar: SERIES_VARS[i] }));
 
+// The time range is kept in the address (?range=7d, or ?from=2026-12-20&to=2026-12-24), so a view can be
+// linked. Days are in the reader's time zone, and "to" includes the whole day.
+const PRESETS = { "24h": 864e5, "3d": 3 * 864e5, "7d": 7 * 864e5, "30d": 30 * 864e5, all: Infinity };
+const isoDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const asDay = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v || "") && !isNaN(new Date(v + "T00:00")) ? v : "";
+
+function rangeFromUrl() {
+  const q = new URLSearchParams(location.search), from = asDay(q.get("from")), to = asDay(q.get("to"));
+  if (from || to) return { from, to };
+  return { preset: Object.hasOwn(PRESETS, q.get("range") || "") ? q.get("range") : "all" };
+}
+
+function rangeToUrl(range) {
+  const q = new URLSearchParams(location.search);
+  for (const k of ["range", "from", "to"]) q.delete(k);
+  if (range.preset) { if (range.preset !== "all") q.set("range", range.preset); }
+  else for (const k of ["from", "to"]) if (range[k]) q.set(k, range[k]);
+  const query = q.toString();
+  window.history.replaceState(null, "", location.pathname + (query ? "?" + query : "") + location.hash);
+}
+
+function inRange(runs, range) {
+  if (range.preset) return runs.filter((r) => r.date >= Date.now() - PRESETS[range.preset]);
+  const start = range.from ? new Date(range.from + "T00:00") : -Infinity;
+  const end = range.to ? new Date(range.to + "T00:00") : Infinity;
+  if (range.to) end.setDate(end.getDate() + 1);
+  return runs.filter((r) => r.date >= start && r.date < end);
+}
+
 async function main() {
   const app = document.getElementById("app");
   let history = [], meta = { projects: {}, issues: [] };
@@ -150,10 +203,50 @@ async function main() {
   if (!history.length) { app.innerHTML = '<p class="empty">No fuzzing runs recorded yet.</p>'; return; }
   history.forEach((r) => (r.date = new Date(r.time)));
   history.sort((a, b) => a.date - b.date);
-  const projects = [...new Set(history.flatMap((r) => Object.keys(r.projects)))].sort();
+
+  const bar = document.getElementById("range"), from = document.getElementById("from"), to = document.getElementById("to");
+  let range = rangeFromUrl(), draw = () => {};
+  const show = () => {
+    const runs = inRange(history, range);
+    bar.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.range === range.preset)));
+    if (range.preset) {  // show the days that the preset covers
+      from.value = isoDay(range.preset === "all" ? history[0].date : new Date(Date.now() - PRESETS[range.preset]));
+      to.value = isoDay(new Date());
+    } else {  // setting an unchanged value would interrupt someone who is typing a date
+      if (from.value !== range.from) from.value = range.from;
+      if (to.value !== range.to) to.value = range.to;
+    }
+    from.max = to.value; to.min = from.value;
+    document.getElementById("count").textContent = `${runs.length} of ${history.length} runs. Open issues, line-by-line reports and unreached files are always current.`;
+    draw = render(app, runs, history, meta, gaps, pct);
+    draw();
+  };
+  bar.addEventListener("click", (ev) => {
+    const b = ev.target.closest("button");
+    if (b) { range = { preset: b.dataset.range }; rangeToUrl(range); show(); }
+  });
+  bar.addEventListener("change", () => {
+    range = from.value || to.value ? { from: from.value, to: to.value } : { preset: "all" };
+    rangeToUrl(range); show();
+  });
+  bar.hidden = false;
+  show();
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => draw());
+  let t; addEventListener("resize", () => { clearTimeout(t); t = setTimeout(() => draw(), 150); });
+}
+
+// Fill the page from the runs in the time range and return the function that draws the charts.
+// Series are named from all runs, so a project or target keeps its color in every range.
+function render(app, history, allRuns, meta, gaps, pct) {
+  if (!history.length) {
+    app.innerHTML = `<p class="empty">No fuzzing runs in this time range. The latest run was ${fmtDateTime(allRuns[allRuns.length - 1].date)}.</p>`;
+    return () => {};
+  }
+  const allProjects = [...new Set(allRuns.flatMap((r) => Object.keys(r.projects)))].sort();
+  const projects = allProjects.filter((p) => history.some((r) => r.projects[p]));
   const latest = (p) => { for (let i = history.length - 1; i >= 0; i--) if (history[i].projects[p]) return history[i]; };
   const firstOf = (p) => history.find((r) => r.projects[p] && pct(r.projects[p].overall) != null);
-  const pSeries = seriesFor(projects).map((s) => ({ ...s,
+  const pSeries = seriesFor(allProjects).filter((s) => projects.includes(s.name)).map((s) => ({ ...s,
     points: history.filter((r) => r.projects[s.name] && pct(r.projects[s.name].overall) != null).map((r) => ({ x: r.date, y: pct(r.projects[s.name].overall) })) }));
   pSeries.forEach((s) => (s.name = (meta.projects[s.name] || {}).display_name || s.name));
   const issues = meta.issues || [];
@@ -161,32 +254,33 @@ async function main() {
 
   const tiles = projects.map((p) => {
     const r = latest(p), d = r.projects[p], f = firstOf(p), name = d.display_name || p;
-    const o = d.overall || {}, delta = f && f !== r && pct(o) != null ? pct(o) - pct(f.projects[p].overall) : null;
+    const o = d.overall || {}, delta = f && f !== r && pct(o) != null ? Math.round((pct(o) - pct(f.projects[p].overall)) * 10) / 10 || 0 : null;
     const corpus = Object.values(d.targets).reduce((a, s) => a + (s.corpus_files || 0), 0);
     return `<div class="tile"><div class="label">${esc(name)}: reached by fuzzing (${Object.keys(d.targets).length} targets)</div>
       <div class="value">${fmtPct(pct(o))}</div>
       <div class="delta">${pct(o) != null ? `${fmtInt(o.lines_fuzzed)} of ${fmtInt(o.lines_reachable)} lines beyond import · ` : ""}${fmtPct(o.line_pct)} with import-time lines${delta != null ? ` · ${delta >= 0 ? "+" : ""}${delta.toFixed(1)} pts since ${fmtDate(f.date)}` : ""} · corpus ${fmtInt(corpus)}</div>
-      <div class="delta">Open issues: <b class="prio-high">${nIssues(p, "high")} high</b> · <b class="prio-mid">${nIssues(p, "mid")} mid</b> · ${nIssues(p, "low")} low</div></div>`;
+      <div class="delta">Open issues now: <b class="prio-high">${nIssues(p, "high")} high</b> · <b class="prio-mid">${nIssues(p, "mid")} mid</b> · ${nIssues(p, "low")} low</div></div>`;
   }).join("");
   const totalExecs = history.reduce((a, r) => a + Object.values(r.projects).reduce((b, d) => b + Object.values(d.targets).reduce((c, s) => c + (s.execs || 0), 0), 0), 0);
   const last = history[history.length - 1];
 
   let html = `<div class="tiles">${tiles}
-    <div class="tile"><div class="label">Inputs executed, all runs</div><div class="value">${fmtInt(totalExecs)}</div>
-      <div class="delta">${history.length} runs since ${fmtDate(history[0].date)} · ${last.run_url ? `<a href="${esc(last.run_url)}">latest run</a>` : "latest run"} ${fmtDateTime(last.date)}</div></div>
+    <div class="tile"><div class="label">Inputs executed${history.length === allRuns.length ? ", all runs" : " in this time range"}</div><div class="value">${fmtInt(totalExecs)}</div>
+      <div class="delta">${history.length} run${history.length === 1 ? "" : "s"} since ${fmtDate(history[0].date)} · ${last.run_url ? `<a href="${esc(last.run_url)}">last run</a>` : "last run"} ${fmtDateTime(last.date)}</div></div>
   </div>
   <div class="grid">${card("Reached by fuzzing, by project", "Share of each project's lines that some target's corpus executes, leaving out the lines that run merely because the package is imported (every def, class and module-level statement). Union over targets, measured with coverage.py.", pSeries)}</div>`;
 
   const perProject = [];
   for (const p of projects) {
     const r = latest(p), d = r.projects[p], name = d.display_name || p;
-    const targets = [...new Set(history.flatMap((h) => h.projects[p] ? Object.keys(h.projects[p].targets) : []))].sort();
-    const tSeries = (key) => seriesFor(targets).map((s) => ({ ...s,
+    const allTargets = [...new Set(allRuns.flatMap((h) => h.projects[p] ? Object.keys(h.projects[p].targets) : []))].sort();
+    const targets = allTargets.filter((t) => history.some((h) => h.projects[p] && h.projects[p].targets[t]));
+    const tSeries = (key) => seriesFor(allTargets).filter((s) => targets.includes(s.name)).map((s) => ({ ...s,
       points: history.filter((h) => h.projects[p] && h.projects[p].targets[s.name] && h.projects[p].targets[s.name][key] != null).map((h) => ({ x: h.date, y: h.projects[p].targets[s.name][key] })) }));
     const lines = tSeries("lines_fuzzed"), corp = tSeries("corpus_files");
     const gap = (gaps[p] || []).filter((g) => g.unreached > 0);
     perProject.push([lines, corp]);
-    const more = targets.length > SERIES_VARS.length ? ` Charts show the first ${SERIES_VARS.length} targets; the table lists all.` : "";
+    const more = allTargets.length > SERIES_VARS.length ? ` Charts show the first ${SERIES_VARS.length} targets; the table lists all.` : "";
     html += `<section class="project"><h2>${esc(name)}</h2><p class="sub">${esc(d.description || "")} ${d.repo ? `Fuzzing <a href="${esc(d.repo)}">${esc(d.repo.replace("https://github.com/", ""))}</a>` : ""}${d.commit ? ` at <a href="${esc(d.repo)}/commit/${esc(d.commit)}"><code>${esc(d.commit.slice(0, 10))}</code></a>` : ""}.${more}</p>
     <div class="grid">${card("Lines reached per target", `Lines of ${esc(name)} each target's corpus executes beyond the import-time lines.`, lines)}${card("Corpus size per target", "Inputs kept after minimization (libFuzzer -merge).", corp)}</div>
     <div class="card"><table><thead><tr><th>Target</th><th>Reached by fuzzing</th><th>Lines reached</th><th>With import lines</th><th>Features</th><th>Corpus</th><th>Execs, latest run</th><th>Fuzzed for</th><th>Findings, latest run</th><th>Report</th></tr></thead><tbody>
@@ -199,23 +293,20 @@ async function main() {
       </tbody></table></details></div>` : ""}</section>`;
   }
 
-  html += `<div class="card" style="margin-top:16px"><details><summary>All runs as a table</summary>
+  html += `<div class="card" style="margin-top:16px"><details><summary>Runs as a table</summary>
     <table><thead><tr><th>Run</th>${projects.map((p) => `<th>${esc((meta.projects[p] || {}).display_name || p)} reached by fuzzing</th>`).join("")}</tr></thead><tbody>
     ${history.slice().reverse().map((r) => `<tr><td>${r.run_url ? `<a href="${esc(r.run_url)}">${fmtDateTime(r.date)}</a>` : fmtDateTime(r.date)}</td>${projects.map((p) => `<td>${fmtPct(r.projects[p] && pct(r.projects[p].overall))}</td>`).join("")}</tr>`).join("")}
     </tbody></table></details></div>`;
   app.innerHTML = html;
 
   const charts = app.querySelectorAll(".grid .chart");
-  const draw = () => {
+  return () => {
     lineChart(charts[0], pSeries, (v) => v.toFixed(1) + "%", { label: "Lines reached by fuzzing, by project, over time" });
     perProject.forEach(([lines, corp], i) => {
       lineChart(charts[1 + 2 * i], lines, fmtInt, { label: "Lines reached per target over time" });
       lineChart(charts[2 + 2 * i], corp, fmtInt, { label: "Corpus size per target over time", zero: true });
     });
   };
-  draw();
-  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", draw);
-  let t; addEventListener("resize", () => { clearTimeout(t); t = setTimeout(draw, 150); });
 }
 main();
 </script>
