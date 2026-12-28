@@ -6,12 +6,11 @@
 3. ``half_field``: ``VoxelMorph`` with ``half_res`` gives nearly the same deformation as at full resolution.
 4. ``half_flat``: ``VoxelMorph`` with ``half_res`` registers 2D images.
 5. ``whole_numbers``: ``DatasetSummary`` gives the standard deviation of images that are stored as whole numbers.
-6. ``label_colors``: ``blend_images`` draws a label map of whole numbers as it draws the same map of decimal numbers.
+6. ``label_colors``: ``blend_images`` mixes the image with the color that the color map gives to the label, also for whole numbers.
 7. ``opacity_map``: ``blend_images`` leaves the opacity map of the caller alone.
-8. ``coil_maps``: ``CoilSensitivityModel`` gives maps whose squared sizes add up to 1 over the coils.
-9. ``cascade_axes``: ``VariationalNetworkModel`` treats all three axes of a volume as k-space in each of its steps.
-10. ``nonzero_reference``: ``ReferenceBasedNormalizeIntensityd`` with ``nonzero`` normalizes like ``NormalizeIntensity``.
-11. ``control_corrections``: ``DiffusionModelUNetMaisi`` uses the corrections of a ControlNet as ``DiffusionModelUNet`` does.
+8. ``cascade_axes``: ``VariationalNetworkModel`` treats all three axes of a volume as k-space in each of its steps.
+9. ``nonzero_reference``: ``ReferenceBasedNormalizeIntensityd`` with ``nonzero`` normalizes like ``NormalizeIntensity``.
+10. ``control_corrections``: ``DiffusionModelUNetMaisi`` uses the corrections of a ControlNet as ``DiffusionModelUNet`` does.
 """
 
 import logging
@@ -34,8 +33,9 @@ torch.set_num_threads(1)
 threading.excepthook = lambda args: None  # ``failed_item`` stops a thread of MONAI each time, and the log would fill up
 
 MODES = ["video_frames", "failed_item", "half_field", "half_flat", "whole_numbers", "label_colors", "opacity_map",
-         "coil_maps", "cascade_axes", "nonzero_reference", "control_corrections"]
-IMPORTS = ["import os", "import tempfile", "import cv2", "import numpy as np", "import torch",
+         "cascade_axes", "cascade_axes",  # the first of the two was a check of CoilSensitivityModel, which ``recon`` in net_utils already has
+         "nonzero_reference", "control_corrections"]
+IMPORTS = ["import os", "import tempfile", "import cv2", "import matplotlib.pyplot as plt", "import numpy as np", "import torch",
            "from monai import data, transforms",
            "from monai.apps.generation.maisi.networks.diffusion_model_unet_maisi import DiffusionModelUNetMaisi",
            "from monai.apps.reconstruction.networks.nets.coil_sensitivity_model import CoilSensitivityModel",
@@ -177,8 +177,9 @@ def mode_label_colors(p):
         f"    shown = blend_images(image, {make}(label.astype(kind)), cmap='gray', rescale_arrays=False)",
         "    return np.round(np.asarray(shown)[:, 2, 2], 3).tolist()",
         "",
-        "# The label has the color white, and it is mixed with the image in equal parts.",
-        "expected = np.round(np.full(3, 0.5 * float(image[0, 2, 2]) + 0.5), 3).tolist()",
+        "# The color of the label is mixed with the image in equal parts. A color map reads 1 as an index and 1.0 as its upper end.",
+        f"shade = float(plt.get_cmap('gray')(label.astype('{kind}'))[0, 2, 2, 0])",
+        "expected = np.round(np.full(3, 0.5 * float(image[0, 2, 2]) + 0.5 * shade), 3).tolist()",
         f"got = color('{kind}')",
     ])
     harness.check(all(abs(a - b) < 0.01 for a, b in zip(got, want)), "blend_images does not draw a label map of whole numbers", check="colors of a whole-number label",
@@ -201,26 +202,6 @@ def mode_opacity_map(p):
     harness.check(got == want, "blend_images clears the opacity map of the caller, so a second label is not drawn", check="opacity map after blending",
                   expected=want, got=got, priority=harness.MID,
                   why="With a transparent background, the opacity outside the label is set to 0 in the array of the caller. The next label that is drawn with this array is invisible there.")
-
-
-def mode_coil_maps(p):
-    seed, coils = p.int(0, 999), p.int(2, 6)
-    want, got = run([
-        f"torch.manual_seed({seed})",
-        "model = CoilSensitivityModel(spatial_dims=2, features=(4, 4, 4, 4, 4, 4)).eval()",
-        f"kspace = torch.randn(1, {coils}, 32, 32, 2)  # one scan, its coils, height, width, and real and imaginary parts",
-        "mask = torch.zeros(1, 1, 1, 32, 1, dtype=torch.bool)",
-        "mask[..., 10:22, :] = True  # the fully sampled center",
-        "with torch.no_grad():",
-        "    maps = model(kspace * mask, mask)",
-        "got = round(float((maps**2).sum(dim=(1, -1)).mean()), 3)  # the squared sizes, added up over the coils",
-        "expected = 1.0",
-    ])
-    harness.check(abs(got - want) < 0.01, "CoilSensitivityModel normalizes the real and imaginary parts separately", check="normalized coil maps",
-                  expected=want, got=got, priority=harness.HIGH,
-                  why="Each coil map must be divided by the root of the summed squared sizes of all coils. MONAI divides the real parts by the root of the real parts only, "
-                      "and the imaginary parts by their own. This changes the phase of the maps, so the coils no longer add up correctly in the reconstruction. "
-                      "The fastMRI code that the documentation names as the source uses one value for both parts.")
 
 
 def mode_cascade_axes(p):

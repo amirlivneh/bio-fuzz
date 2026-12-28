@@ -234,7 +234,9 @@ def test_one_input(data: bytes) -> None:
                       got=f"values from {float(got.min()):.6g} to {float(got.max()):.6g}",
                       why="clip=True promises the output range the model was trained on. Unclipped values (e.g. "
                           "0 to 900 instead of 0 to 1 on a sparse PET or lesion image) push inputs far outside it.")
-    if kind == "NormalizeIntensity" and const.sum() > 1 and np.array_equal(xd[const], np.round(xd[const])):  # other constants leave a rounding error
+    # Only whole numbers whose sum float32 holds exactly: the mean of any other constant has a rounding error.
+    exact = kind == "NormalizeIntensity" and np.array_equal(xd[const], np.round(xd[const])) and np.abs(xd[const]).sum() < 2**24
+    if exact and const.sum() > 1:
         harness.check(np.abs(got[const]).max() <= 1e-3,
                       "NormalizeIntensity turns a constant image into -1/+1 instead of 0",
                       check="constant image normalizes to 0", expected=np.zeros_like(xd), got=got, priority=harness.MID,

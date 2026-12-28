@@ -405,6 +405,8 @@ def mode_calibration(p, g):
         options["empty_weight"] = empty
     got = (SoftL1ACELoss if soft else HardL1ACELoss)(**options)(logits, label)
     probability = logits.softmax(1).numpy()
+    if not soft and np.abs(probability * bins - np.round(probability * bins)).min() < 1e-5:
+        return  # MONAI's edges are up to 1.2e-7 higher, so a value on an edge can belong to either bin
     want = np.zeros((batch, classes))
     for b in range(batch):
         for c in range(classes):
