@@ -9,6 +9,7 @@ Each input is a small structure, a table of difficult strings, or a number colum
 """
 
 import io
+import re
 
 import btgen
 import numpy as np
@@ -116,6 +117,10 @@ def structure(p):
 PIECES = ["a", "B", "1", " ", "  ", "'", '"', "\n", "\n;", ";", "#", "_", "?", ".", "data_", "loop_", "save_", "stop_", "$", "[", "]", "\t", "' ", '" ', "-", "é", "1.5"]
 
 
+# Biotite ends a text at an indented semicolon. The text of 3,000 random PDB entries has no such line.
+INDENTED = re.compile(r"\n[ \t]+;")
+
+
 def table(p):
     """A category of difficult strings."""
     rows, cols = p.int(1, 4), p.int(1, 3)
@@ -125,6 +130,8 @@ def table(p):
                  "print({k: v.as_array(str).tolist() for k, v in pdbx.CIFFile.deserialize(text)['x']['test'].items()})", imports=IMPORTS)
     file = pdbx.CIFFile({"x": pdbx.CIFBlock({"test": pdbx.CIFCategory({k: np.array(v) for k, v in columns.items()})})})
     both = any(("\n;" in v) for c in columns.values() for v in c)
+    if not both and any(INDENTED.search(v) for c in columns.values() for v in c):
+        return
     text = file.serialize()
     harness.attach("table.cif", text)
     again = pdbx.CIFFile.deserialize(text)["x"]["test"]

@@ -27,7 +27,7 @@ def two_atom_area(r1, r2, distance, probe):
     """The two caps and the saddle between two atoms, or None when the probe does not touch both atoms."""
     a, b = r1 + probe, r2 + probe
     x = (distance**2 + a**2 - b**2) / (2 * distance)
-    if abs(x) >= a:
+    if abs(x) >= a or abs(distance - x) >= b:  # rounding decides which one it is when the spheres just touch
         return None
     ring = np.sqrt(a**2 - x**2)  # the probe center runs around the axis on this circle
     start = np.arccos(ring / probe) if ring < probe else 0.0
