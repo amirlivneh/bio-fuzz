@@ -127,6 +127,7 @@ input, or a bug that only empty, tiny or contrived input shows. These causes wer
 | A seeded result differs from run to run only on some input, and a second run agrees by chance: scikit-learn's t-SNE on a sparse table with many equal cells | Skip that input by its cause, not by one repeat. See `outputs` in `projects/scanpy/harnesses/fuzz_tools.py` |
 | The reference comes from an iterative optimizer that stops before the best value and still reports success: statsmodels' `MixedLM` when the groups do not differ | Compare the likelihood of both answers with a dense search, and use the other library only where it reaches the best value. See `reml` in `projects/scikit-bio/harnesses/fuzz_multiomics.py` |
 | A fixed limit for data with random noise: with few atoms, the noise alone is larger once in about 100 inputs | Compute the limit from the noise of this input. See `symmetry_copy` in `projects/biopython/harnesses/fuzz_structure_tools.py` |
+| Part of an output is padding that nobody reads: ESMFold2 also returns coordinates for empty atom slots, and rounding decides them when the complex has two atoms | Compare only the real entries. See `same_outputs` in `projects/esm/harnesses/fuzz_fold.py` |
 
 The daily review closes such issues and fixes their harness: [Reviewing new issues](issue-review.md).
 

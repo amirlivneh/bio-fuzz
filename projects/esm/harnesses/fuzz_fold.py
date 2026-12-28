@@ -156,8 +156,14 @@ def close(a, b, tol: float = 2e-3) -> bool:
     return bool(np.allclose(a, b, rtol=tol, atol=tol * scale, equal_nan=True))
 
 
-def same_outputs(base, other, summary: str, check: str, rows=None):
-    """Every compared output of ``other`` equals the one of ``base``."""
+def same_outputs(base, other, summary: str, check: str, features, rows=None):
+    """Every compared output of ``other`` equals the one of ``base``.
+
+    The coordinates of the empty atom slots at the end are left out. The sampler turns the whole
+    array to fit the real atoms, and two atoms leave the turn around their own axis open, so
+    rounding decides where the empty slots go.
+    """
+    real = features["atom_attention_mask"][0].bool()
     for key in COMPARED:
         first, second = base.get(key), other.get(key)
         if not isinstance(first, torch.Tensor) or not isinstance(second, torch.Tensor):
@@ -165,6 +171,8 @@ def same_outputs(base, other, summary: str, check: str, rows=None):
                           check=f"{check} keys", expected=type(first).__name__, got=type(second).__name__,
                           why=WHY)
             continue
+        if key == "sample_atom_coords" and first.shape == second.shape:
+            first, second = first[..., real, :], second[..., real, :]
         if rows is not None:
             first, second = rows(key, first), rows(key, second)
         if not torch.isfinite(first).all():
@@ -248,7 +256,7 @@ def switch(p, model, name: str, value, text: str):
         other = forward(model, features, noise, **kwargs)
     if not r.ok:
         return
-    same_outputs(base, other, f"{text} changes the fold", check=name)
+    same_outputs(base, other, f"{text} changes the fold", check=name, features=features)
 
 
 def chunking(p, model):
@@ -458,7 +466,7 @@ def reload(p, model):
         harness.check(False, "a saved and loaded model cannot fold an input that the original folds",
                       check="model round trip runs", got=f"{type(error).__name__}: {error}", why=WHY)
         return
-    same_outputs(base, other, "a saved and loaded model folds differently", check="model round trip")
+    same_outputs(base, other, "a saved and loaded model folds differently", check="model round trip", features=features)
 
 
 def protein(p, model):
@@ -531,7 +539,7 @@ def shortcuts(p, model):
         if not r.ok:
             return
         same_outputs(base, other, "language model states computed ahead of the fold change it",
-                     check="precomputed lm states")
+                     check="precomputed lm states", features=features)
     elif which == "one_hot":
         harness.code("one_hot = torch.nn.functional.one_hot(features['res_type'], NUM_RES_TYPES).float()",
                      "other = run(res_type=one_hot)",
@@ -542,7 +550,8 @@ def shortcuts(p, model):
             other = forward(model, dict(features, res_type=one_hot), noise, **kwargs)
         if not r.ok:
             return
-        same_outputs(base, other, "residue types given as one-hot rows change the fold", check="one-hot residue types")
+        same_outputs(base, other, "residue types given as one-hot rows change the fold", check="one-hot residue types",
+                     features=features)
     else:
         if not isinstance(model, foldgen.EsmFold2ExperimentalModel):
             return

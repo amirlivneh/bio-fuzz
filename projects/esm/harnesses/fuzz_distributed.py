@@ -337,7 +337,14 @@ def close(a, b, tol: float) -> bool:
     return bool(np.allclose(a, b, rtol=tol, atol=tol * scale, equal_nan=True))
 
 
-def same_fold(base, other, summary: str, check: str, tol: float = 2e-3):
+def same_fold(base, other, summary: str, check: str, tensors, tol: float = 2e-3):
+    """``other`` equals ``base``, without the coordinates of empty atom slots (see ``same_outputs`` in fuzz_fold.py)."""
+    real = tensors["atom_attention_mask"][0].bool()
+    base, other = dict(base), dict(other)
+    for out in (base, other):
+        coords = out.get("sample_atom_coords")
+        if coords is not None and coords.shape[-2] == len(real):
+            out["sample_atom_coords"] = coords[..., real, :]
     for key in COMPARED:
         if base.get(key) is None:
             continue
@@ -366,10 +373,10 @@ def wrapped_fold(p, wrap, text: str, check: str, alignment_blocks: int = 0):
     if not replaced:
         return  # the model has no such module (the alignment encoder is optional)
     out = fold(other, tensors, options)
-    same_fold(base, out, "a fold changes when part of the model runs distributed", check)
+    same_fold(base, out, "a fold changes when part of the model runs distributed", check, tensors)
     again = fold(other, tensors, options)
     same_fold(out, again, "the distributed fold of one input and one seed differs between two calls",
-              check + " repeats", tol=1e-6)
+              check + " repeats", tensors, tol=1e-6)
 
 
 def trunks(p):
@@ -430,7 +437,7 @@ def full(p):
                       got=np.round(got.float().flatten()[:12].tolist(), 4).tolist(), why=WHY)
     again = fold(other, tensors, options)
     same_fold(out, again, "the distributed fold of one input and one seed differs between two calls",
-              "distributed fold repeats", tol=1e-5)
+              "distributed fold repeats", tensors, tol=1e-5)
 
 
 def settings(p):
