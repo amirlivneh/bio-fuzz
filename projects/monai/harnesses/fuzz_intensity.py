@@ -9,7 +9,7 @@ constant images, plateaus, zeros and large magnitudes), picks one transform and 
    docstring, with a tolerance set by the dtype MONAI documents computing in (so a silent
    float64 -> float32 downgrade is caught) and by the conditioning of the formula.
 2. ``clip=True`` really clips to ``[b_min, b_max]`` (each bound that is not None), in every case,
-   including a degenerate range (``a_min == a_max``, e.g. both percentiles 0 on a sparse image).
+   except for a range that is empty within float32 rounding (``a_min == a_max``).
 3. A constant image (or channel) normalizes to 0.
 4. Transforms without a ``dtype`` argument keep the input dtype.
 5. NumPy and torch inputs give the same result.
@@ -225,7 +225,10 @@ def test_one_input(data: bytes) -> None:
                       check="output dtype", expected=str(x.dtype), got=str(got.dtype), priority=harness.MID,
                       why="This transform has no dtype argument, so it should keep the input's precision; "
                           "float64 images silently lose about 9 significant digits.")
-    if kind in ("ScaleIntensityRange", "ScaleIntensityRangePercentiles") and kw["clip"] and a_max - a_min > 1e-6 * max(abs(a_min), abs(a_max)):
+    # A percentile between two voxels is rounded at the size of those voxels, so two percentiles closer than that can become
+    # equal, also when both are near 0. For an empty range, MONAI warns and returns the shifted image without clipping.
+    largest = max(abs(a_min), abs(a_max), float(np.abs(xd).max())) if kind.startswith("ScaleIntensityRange") else 0.0
+    if kind in ("ScaleIntensityRange", "ScaleIntensityRangePercentiles") and kw["clip"] and a_max - a_min > 1e-6 * largest:
         lo_ok = b_lo is None or (got >= b_lo - 1e-5 * max(1.0, abs(b_lo))).all()
         hi_ok = b_hi is None or (got <= b_hi + 1e-5 * max(1.0, abs(b_hi))).all()
         harness.check(lo_ok and hi_ok,
