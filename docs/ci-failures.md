@@ -67,6 +67,9 @@ so that the next check skips the run.
 | "No space left on device" in chemprop `hpopt` | Each input left Lightning's logs and a checkpoint in the current folder | Run each command in a temporary folder that the next input deletes |
 | ESM target: "did not start" after "out-of-memory", or hundreds of restarts | The Chemical Component Dictionary takes about 3 GB in each of four processes | Two processes with a higher limit (`workers`, `rss_limit_mb` in `project.yaml`) |
 | Scanpy target: "did not start" after "timeout after 26 seconds" on the empty input | A library compiles its Numba functions in the first input, for longer than one input may take, so every worker is stopped before it finishes one input | The harness runs one input before the fuzzer starts (`warm_up` in `harness.run`) |
+| Many "out-of-memory" restarts in a target that compares arrays | Atheris 3.1.0 never frees the result of a comparison in instrumented code | The harness drops the extra reference (`_free_comparisons`) |
+| Many "out-of-memory" restarts in a target with saliency maps | A circle through PyTorch's C++ code keeps every network in memory | Break the circle after each input (`projects/monai/harnesses/saliency.py`) |
+| Many "out-of-memory" restarts on inputs of a few bytes | A damaged file gives a huge number of atoms, and the project makes room for them | The harness skips such a file (`promises_too_much`) |
 
 Add a row for each new cause.
 

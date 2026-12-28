@@ -16,6 +16,8 @@ with harness.instrumented_imports("monai"):
     from monai.networks.nets import DenseNet
     from monai.visualize import CAM, GradCAM, GradCAMpp
 
+    import saliency
+
 warnings.filterwarnings("ignore")
 torch.set_num_threads(1)
 
@@ -24,6 +26,7 @@ IMPORTS = ["import torch", "from monai.networks.nets import DenseNet", "from mon
 
 
 def test_one_input(data: bytes) -> None:
+    saliency.release()
     p = harness.Params(data)
     method = p.pick([*METHODS])
     dims, batch = p.pick([2, 2, 3]), p.int(2, 6)

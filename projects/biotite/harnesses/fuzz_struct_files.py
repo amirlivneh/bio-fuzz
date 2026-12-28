@@ -49,6 +49,20 @@ def written(fmt, file):
     return out if fmt == "bcif" else out.encode("latin-1", "replace")
 
 
+def promises_too_much(body):
+    """True when a GRO file gives far more atoms than it has lines. Biotite makes room for that number of atoms before it
+    reads them, so a damaged number of a few bytes takes gigabytes. A file that lost some of its lines is still tested."""
+    lines = body.splitlines()
+    for line in lines:
+        try:
+            atoms = int(line)  # Biotite takes every line with only a number as the number of atoms of a model
+        except ValueError:
+            continue
+        if atoms > len(lines) + 1000:
+            return True
+    return False
+
+
 def structure(fmt, file, model=1):
     if fmt in ("cif", "bcif"):
         return pdbx.get_structure(file, model=model)
@@ -67,6 +81,8 @@ def test_one_input(data: bytes) -> None:
         return
     fmt, option, body = parts
     if fmt != "bcif" and not filefuzz.plain_text(body):
+        return
+    if fmt == "gro" and promises_too_much(body):
         return
     harness.note("format", fmt)
     harness.attach(f"input.{fmt}", readable(body))

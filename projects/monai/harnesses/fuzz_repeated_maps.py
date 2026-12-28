@@ -16,6 +16,8 @@ with harness.instrumented_imports("monai"):
 
     from monai.visualize import CAM, GradCAM, GradCAMpp, GuidedBackpropGrad, VanillaGrad
 
+    import saliency
+
 warnings.filterwarnings("ignore")
 torch.set_num_threads(1)
 METHODS = {
@@ -33,6 +35,7 @@ NET = [
 
 
 def test_one_input(data: bytes) -> None:
+    saliency.release()
     p = harness.Params(data)
     method = p.pick(list(METHODS))
     call, argument = METHODS[method]

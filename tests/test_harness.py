@@ -349,3 +349,24 @@ def test_a_slow_first_call_before_the_fuzzer_starts_does_not_count_as_a_hang(tmp
     res = subprocess.run([sys.executable, str(script), "-runs=10", "-timeout=2", f"-artifact_prefix={tmp_path}/"], env=env,
                          cwd=tmp_path, capture_output=True, text=True, timeout=60)
     assert res.returncode == 0, res.stderr[-2000:]
+
+
+def test_fuzzing_frees_the_results_of_comparisons(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    script = tmp_path / "compare.py"
+    # 300 inputs with a result of 10 MB each: 3 GB if the results stay in memory
+    script.write_text("from biofuzz import harness\n"
+                      "class Big:\n"
+                      "    def __gt__(self, other):\n"
+                      "        return b'x' * 10_000_000\n"
+                      "BIG = Big()\n"
+                      "def test_one_input(data):\n"
+                      "    BIG > len(data)\n"
+                      "harness.run(test_one_input)\n")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("BIOFUZZ_")}
+    res = subprocess.run([sys.executable, str(script), "-runs=300", "-rss_limit_mb=1000"], env=env,
+                         capture_output=True, text=True, timeout=120)
+    assert res.returncode == 0, res.stderr[-2000:]

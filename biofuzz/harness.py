@@ -729,6 +729,48 @@ def instrumented_imports(*packages: str):
         yield
 
 
+def _free_comparisons() -> None:
+    """Free the results of the comparisons in instrumented code, which Atheris 3.1.0 never does.
+
+    Atheris replaces each comparison with ``atheris._trace_cmp``, which leaks one reference to the result. ``True`` and
+    ``False`` take no memory, but the result of ``array > 0`` is a new array, so a target that compares arrays grew until
+    it reached the memory limit. This drops the extra reference. A version without the leak stays as it is. Atheris sets
+    ``_trace_cmp`` again when fuzzing starts, so call this from the first input.
+    """
+    import ctypes
+
+    import atheris
+
+    trace_cmp = atheris._trace_cmp
+    if getattr(trace_cmp, "frees_result", False):
+        return
+
+    result = object()
+
+    class Probe:
+        def __gt__(self, other: Any) -> Any:
+            return result
+
+    probe = atheris.instrument_func(lambda left, right: left > right and None)
+    before = sys.getrefcount(result)
+    for _ in range(10):
+        probe(Probe(), 0)
+    if sys.getrefcount(result) - before != 10:
+        return
+
+    drop = ctypes.pythonapi.Py_DecRef
+    drop.argtypes, drop.restype = [ctypes.py_object], None
+
+    def freeing(left: Any, right: Any, op: int, index: int, left_is_const: bool) -> Any:
+        out = trace_cmp(left, right, op, index, left_is_const)
+        if out is not True and out is not False:
+            drop(out)
+        return out
+
+    freeing.frees_result = True
+    atheris._trace_cmp = freeing
+
+
 def _instrument_late_imports() -> None:
     """Keep Atheris' import hook for the project's packages until the process ends.
 
@@ -1402,7 +1444,16 @@ def run(test_one_input: Callable[[bytes], None], about: str | None = None, *, se
     if warm_up is not None:
         with contextlib.suppress(Exception):
             test_one_input(warm_up)
-    atheris.Setup(sys.argv, test_one_input)
+
+    started = [False]
+
+    def first_frees_comparisons(data: bytes) -> None:
+        if not started[0]:
+            started[0] = True
+            _free_comparisons()
+        test_one_input(data)
+
+    atheris.Setup(sys.argv, first_frees_comparisons)
     atheris.Fuzz()
 
 

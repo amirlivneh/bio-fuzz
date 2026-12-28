@@ -35,6 +35,8 @@ with harness.instrumented_imports("monai"):
     from monai.networks import nets
     from monai.networks import schedulers as S
 
+    import saliency
+
 warnings.filterwarnings("ignore")
 torch.set_num_threads(1)
 
@@ -431,6 +433,7 @@ def arguments(p):
 
 
 def test_one_input(data: bytes) -> None:
+    saliency.release()
     p = harness.Params(data)
     mode = p.pick(MODES)
     harness.note("mode", mode)
