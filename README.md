@@ -54,9 +54,9 @@ their input is replayed alone, and crashes in the harness itself.
 ```sh
 pip install torch --index-url https://download.pytorch.org/whl/cpu
 pip install -e ".[dev]"
-biofuzz show projects/monai --commit dev | jq -r '.install[]' | sh   # install the project
-biofuzz run projects/monai --target spatial --seconds 120            # fuzz, minimize, measure coverage
-biofuzz reproduce projects/monai spatial input.bin                    # explain one input
+biofuzz show projects/monai --commit dev | jq -r '.install[]' | sh     # install the project
+biofuzz run projects/monai --target spatial --seconds 120              # fuzz, minimize, measure coverage
+biofuzz reproduce projects/monai spatial input.bin                     # explain one input
 biofuzz file-issues out/monai/spatial/report.json --repo OWNER/NAME --dry-run
 python dashboard/build.py --artifacts out/monai --site site            # build the dashboard locally
 ```
