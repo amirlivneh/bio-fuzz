@@ -1,0 +1,27 @@
+name: blast
+display_name: BLAST+
+description: NCBI's sequence search programs (blastn, blastp, blastx, tblastn, tblastx) and their database tools, written in C++.
+repo: https://github.com/ncbi/ncbi-cxx-toolkit-public
+branch: main
+# BLAST+ is a set of programs, not a Python package. The harnesses start the programs of NCBI's newest release, because a
+# build from source takes hours. So there is no line coverage, and `biofuzz bisect` has no older versions to try.
+release_command: blastn -version
+packages: [ncbi_blast]
+install:
+  - python projects/blast/install.py  # the newest release from NCBI's server
+  - pip install biopython numpy  # genetic codes and scoring matrices for the independent calculations
+# Each input starts several programs, so the fuzzer sees few inputs per second and needs more time between new results.
+targets:
+  table: {plateau_seconds: 3600, timeout: 120}
+  formats: {plateau_seconds: 3600, timeout: 120}
+  same_search: {plateau_seconds: 3600, timeout: 120}
+  filters: {plateau_seconds: 3600, timeout: 120}
+  database: {plateau_seconds: 3600, timeout: 120}
+known_issues: []
+known_when_written:
+  # Seen in random searches on BLAST+ 2.17.0 before this project was added.
+  - {match: "^wrong result: table: qcovhsp$", how: local run, targets: [table]}
+  # Seen in the first local runs of these harnesses.
+  - {match: "^wrong result: same search: database \\(with -db_gencode\\)$", how: local run, targets: [same_search]}
+  - {match: "^wrong result: format 17 \\(ungapped\\)$", how: local run, targets: [formats]}
+  - {match: "^wrong result: database: stop letter$", how: local run, targets: [database]}

@@ -1,0 +1,258 @@
+"""Sequences, options and program runs that the BLAST+ harnesses share.
+
+A search is drawn in two steps. First a program and related sequences: a few ancestors, and queries and subjects that are
+pieces of them with substitutions, insertions and deletions, on either strand, between unrelated letters. Then options
+that BLAST+ documents for this program. Every search runs in its own empty folder.
+"""
+
+import os
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from Bio.Align import substitution_matrices
+from Bio.Data import CodonTable
+
+from biofuzz import harness
+
+AMINO = "ACDEFGHIKLMNPQRSTVWY"
+PROGRAMS = ["blastn", "blastp", "blastx", "tblastn", "tblastx"]
+QUERY_DNA = {"blastn", "blastx", "tblastx"}  # the query is DNA
+SUBJECT_DNA = {"blastn", "tblastn", "tblastx"}
+QUERY_CODONS = {"blastx", "tblastx"}  # the query is translated
+SUBJECT_CODONS = {"tblastn", "tblastx"}
+GAPS = {"BLOSUM62": [(11, 1), (10, 1), (9, 2), (12, 1)], "BLOSUM45": [(14, 2), (13, 3), (15, 2)],
+        "PAM30": [(9, 1), (10, 1), (7, 2)], "PAM70": [(10, 1), (11, 1), (8, 2)]}  # as in NCBI's manual; BLOSUM80 has other values in Biopython
+SCORES = [(1, -2, 5, 2), (2, -3, 5, 2), (1, -3, 5, 2), (1, -2, 2, 2), (1, -1, 5, 2), (4, -5, 12, 8), (1, -4, 5, 2)]
+CODES = [1, 2, 4, 5, 11]
+_COMPLEMENT = str.maketrans("ACGTRYSWKMBDHVN", "TGCAYRSWMKVHDBN")
+_CODON = {}
+# BLAST+ sends usage statistics to NCBI unless this is off.
+ENV = {**os.environ, "BLAST_USAGE_REPORT": "false", "PATH": os.pathsep.join([str(Path(sys.executable).parent), os.environ.get("PATH", "")])}
+WORK = "/dev/shm" if os.access("/dev/shm", os.W_OK) else None
+
+
+def installed() -> bool:
+    return shutil.which("blastn", path=ENV["PATH"]) is not None
+
+
+def reverse_complement(dna: str) -> str:
+    return dna.translate(_COMPLEMENT)[::-1]
+
+
+def translate(dna: str, code: int = 1) -> str:
+    if code not in _CODON:
+        table = CodonTable.unambiguous_dna_by_id[code]
+        _CODON[code] = {**table.forward_table, **{c: "*" for c in table.stop_codons if c not in table.forward_table}}
+    return "".join(_CODON[code].get(dna[i:i + 3], "X") for i in range(0, len(dna) - 2, 3))
+
+
+@dataclass
+class Search:
+    program: str
+    queries: dict[str, str]
+    subjects: dict[str, str]
+    options: list[str] = field(default_factory=list)
+    ungapped: bool = False
+    scores: tuple = ()  # (reward, penalty, gap open, gap extend), or (matrix, gap open, gap extend)
+    exact_scores: bool = True  # False when BLAST+ rescales the matrix for each pair of sequences
+    query_code: int = 1
+    subject_code: int = 1
+
+    def note(self) -> None:
+        harness.note("program", " ".join([self.program, *self.options]))
+        harness.note("queries", {k: len(v) for k, v in self.queries.items()})
+        harness.note("subjects", {k: len(v) for k, v in self.subjects.items()})
+
+
+def _change(rng, text, letters, substitutions, indels):
+    out = []
+    for letter in text:
+        x = rng.random()
+        if x < substitutions:
+            out.append(rng.choice(letters))
+        elif x < substitutions + indels:
+            continue
+        else:
+            out.append(letter)
+            if x > 1 - indels:
+                out.append("".join(rng.choice(letters) for _ in range(rng.choice([1, 1, 2, 3, 6]))))
+    return "".join(out)
+
+
+def _family(p, rng, letters, size, count_q, count_s):
+    """Queries and subjects that share pieces of the same ancestors."""
+    ancestors = ["".join(rng.choice(letters) for _ in range(rng.randint(size, 3 * size))) for _ in range(p.int(1, 3))]
+    substitutions, indels = p.pick([0.05, 0.0, 0.15, 0.3]), p.pick([0.0, 0.01, 0.03])
+    flank, repeats = p.pick([0, size // 10, size // 2]), p.pick([False, True])
+
+    def member():
+        text = ""
+        for _ in range(2 if repeats and rng.random() < 0.4 else 1):
+            ancestor = rng.choice(ancestors)
+            n = rng.randint(size // 2, len(ancestor))
+            start = rng.randint(0, len(ancestor) - n)
+            text += "".join(rng.choice(letters) for _ in range(rng.randint(0, flank)))
+            text += _change(rng, ancestor[start:start + n], letters, substitutions, indels)
+        return text + "".join(rng.choice(letters) for _ in range(rng.randint(0, flank)))
+
+    return [member() for _ in range(count_q)], [member() for _ in range(count_s)]
+
+
+def _encode(rng, protein, code):
+    """DNA of a protein, with a few bases around it, on either strand."""
+    translate("ATG", code)
+    codons = {}
+    for codon, amino in _CODON[code].items():
+        codons.setdefault(amino, []).append(codon)
+    dna = "".join(rng.choice(codons[a]) for a in protein)
+    dna = "".join(rng.choice("ACGT") for _ in range(rng.randint(0, 8))) + dna + "".join(rng.choice("ACGT") for _ in range(rng.randint(0, 8)))
+    return reverse_complement(dna) if rng.random() < 0.5 else dna
+
+
+def draw(p: harness.Params, programs=PROGRAMS, masking: bool = True) -> Search:
+    """A search with documented options. The first choice of every option is its default."""
+    program = p.pick(programs)
+    rng = random.Random(p.int(0, 2**32 - 1))
+    count_q, count_s = p.int(1, 5), p.int(1, 7)
+    s = Search(program, {}, {})
+    if program == "blastn":
+        qs, ss = _family(p, rng, "ACGT", 120, count_q, count_s)
+        qs, ss = ([reverse_complement(x) if rng.random() < 0.3 else x for x in xs] for xs in (qs, ss))
+    else:
+        qs, ss = _family(p, rng, AMINO, 50, count_q, count_s)
+        if program in QUERY_CODONS:
+            s.query_code = harness.setting("query_gencode", p.pick(CODES), 1)
+            qs = [_encode(rng, x, s.query_code) for x in qs]
+        if program in SUBJECT_CODONS:
+            s.subject_code = harness.setting("db_gencode", p.pick(CODES), 1)
+            ss = [_encode(rng, x, s.subject_code) for x in ss]
+    s.queries = {f"q{k + 1}": x for k, x in enumerate(qs)}
+    s.subjects = {f"s{k + 1}": x for k, x in enumerate(ss)}
+
+    def option(name, values, default=None):
+        value = harness.setting(name, p.pick([default, *values]), default)
+        if value is not None:
+            s.options += [f"-{name}", str(value)]
+        return value
+
+    option("evalue", [1e-5, 1e-3, 1], None)
+    if s.query_code != 1:
+        s.options += ["-query_gencode", str(s.query_code)]
+    if s.subject_code != 1:
+        s.options += ["-db_gencode", str(s.subject_code)]
+    s.ungapped = harness.setting("ungapped", program != "tblastx" and p.int(0, 3) == 3, False)
+    if s.ungapped:
+        s.options += ["-ungapped"]
+    if program == "blastn":
+        option("task", ["blastn", "dc-megablast", "blastn-short"], None)
+        s.scores = harness.setting("scores", p.pick(SCORES), SCORES[0])
+        for name, value in zip(("reward", "penalty", "gapopen", "gapextend"), s.scores):
+            s.options += [f"-{name}", str(value)]
+        option("strand", ["plus", "minus"], None)
+        if masking:
+            option("dust", ["no", "yes"], None)
+            option("soft_masking", ["false"], None)
+    else:
+        matrix = harness.setting("matrix", p.pick(list(GAPS)), "BLOSUM62")
+        gaps = harness.setting("gap costs", p.pick(GAPS[matrix]), GAPS[matrix][0])
+        s.scores = (matrix, *gaps)
+        s.options += ["-matrix", matrix]
+        if program != "tblastx":
+            if not s.ungapped:
+                s.options += ["-gapopen", str(gaps[0]), "-gapextend", str(gaps[1])]
+            adjust = harness.setting("comp_based_stats", 0 if s.ungapped else p.pick([2, 0, 1, 3]), 2)
+            s.exact_scores = adjust == 0
+            if adjust != 2:
+                s.options += ["-comp_based_stats", str(adjust)]
+            if not s.ungapped and program in ("blastp", "tblastn") and harness.setting("use_sw_tback", p.int(0, 5) == 5, False) and adjust:
+                s.options += ["-use_sw_tback"]
+        if masking:
+            option("seg", ["no", "yes"], None)
+        if program in QUERY_CODONS:
+            option("strand", ["plus", "minus"], None)
+    harness.feature("search", program, s.ungapped, s.scores[0], count_q > 1)
+    return s
+
+
+class Folder:
+    """An empty folder, the files of one search and the programs that run in it."""
+
+    def __init__(self):
+        self.tmp = tempfile.TemporaryDirectory(dir=WORK, ignore_cleanup_errors=True)
+
+    def __enter__(self):
+        self.path = Path(self.tmp.name)
+        return self
+
+    def __exit__(self, *exc):
+        self.tmp.cleanup()
+
+    def fasta(self, name: str, sequences: dict[str, str]) -> str:
+        (self.path / name).write_text(fasta(sequences))
+        return name
+
+    def run(self, *command) -> str | None:
+        """The output of a program, or None when it refuses its options. A program that dies is a finding."""
+        command = [str(x) for x in command]
+        done = subprocess.run(command, cwd=self.path, env=ENV, capture_output=True, text=True, errors="replace", timeout=100)
+        harness.feature("exit", command[0], done.returncode)
+        if done.returncode < 0 or done.returncode in (3, 4, 255):
+            script(self, command)
+            harness.code("value = done.returncode", "print(value, done.stderr)")
+            harness.check(False, f"{command[0]} stops with an internal error", check=f"{command[0]} stops: {harness.message_class(Exception(done.stderr.strip()))}",
+                          expected=0, got=done.returncode, why="The search has valid sequences and documented options, but the program gives no result.",
+                          priority=harness.MID)
+        return done.stdout if done.returncode == 0 else None
+
+
+def fasta(sequences: dict[str, str]) -> str:
+    return "".join(f">{name}\n{letters}\n" for name, letters in sequences.items())
+
+
+def script(folder: Folder, *commands) -> None:
+    """The start of a standalone script: the FASTA files of the folder, and the commands. ``done`` is the result of the last one."""
+    harness.code(*[f"open({path.name!r}, 'w').write({path.read_text()!r})" for path in sorted(folder.path.glob("*.fa"))], imports=["import subprocess"])
+    for command in commands:
+        odd = ", errors='replace'" if command[0] == "blastdbcmd" else ""  # it can write bytes that are no text
+        harness.code(f"done = subprocess.run({[str(x) for x in command]!r}, capture_output=True, text=True{odd})")
+
+
+def command(s: Search, fields: list[str], *extra, query="query.fa", subject=("-subject", "subject.fa"), outfmt="6") -> list[str]:
+    layout = " ".join([outfmt, *fields])
+    return [s.program, "-query", query, *subject, *s.options, *map(str, extra), "-outfmt", layout]
+
+
+def rows(text: str, fields: list[str]) -> list[dict[str, str]]:
+    return [dict(zip(fields, line.split("\t"))) for line in text.splitlines() if line and not line.startswith("#")]
+
+
+# a hit: what identifies one alignment
+HIT = ["qseqid", "sseqid", "qstart", "qend", "sstart", "send", "score", "nident", "length"]
+
+
+def hits(text: str) -> list[tuple]:
+    return [(q, s, *map(int, rest)) for q, s, *rest in (line.split("\t") for line in text.splitlines() if line)]
+
+
+def _overlap(a, b, i):
+    (a1, a2), (b1, b2) = sorted(a[i:i + 2]), sorted(b[i:i + 2])
+    return (min(a2, b2) - max(a1, b1) + 1) / (a2 - a1 + 1)
+
+
+def missing(want: list[tuple], got: list[tuple]) -> list[tuple]:
+    """Hits of ``want`` that ``got`` lacks, without those that share their place with a hit at least as good.
+
+    BLAST+ drops one of two alignments of the same place, and which of two equal ones it keeps can depend on the order of the search.
+    """
+    have = set(got)
+    return [h for h in want if h not in have and not any(
+        g[:2] == h[:2] and g[6] >= h[6] and _overlap(h, g, 2) > 0.5 and _overlap(h, g, 4) > 0.5 for g in got)]
+
+
+def matrix(name: str):
+    return substitution_matrices.load(name)

@@ -160,3 +160,15 @@ def test_damaged_memory_has_one_signature_wherever_the_process_stops(tmp_path):
         with mock.patch.object(campaign, "_run_captured", return_value=done):
             signatures.append(campaign.classify_artifact(project, "ratio", path)["signature"])
     assert signatures == ["native crash", "native crash in toylib/__init__.py:crash"]
+
+
+def test_focus_limits_runs_until_its_time(tmp_path):
+    from datetime import datetime
+
+    from biofuzz.cli import focus
+
+    path = tmp_path / "focus.yaml"
+    assert focus(path) == []
+    path.write_text('projects: [blast]\nuntil: "2026-12-30T15:00:00+00:00"\n')
+    assert focus(path, datetime.fromisoformat("2026-12-30T14:59:00+00:00")) == ["blast"]
+    assert focus(path, datetime.fromisoformat("2026-12-30T15:00:00+00:00")) == []

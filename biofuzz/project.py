@@ -67,6 +67,7 @@ class Project:
     renamed_parameters: dict[str, str] = field(default_factory=dict)  # new name: old name (for ``biofuzz bisect``)
     build_native: str = ""  # builds extension modules in place, in a checkout (for ``biofuzz bisect``)
     native_sources: list[str] = field(default_factory=list)  # paths outside of the packages that ``build_native`` compiles
+    release_command: str = ""  # prints the version of a project that is tested as released programs, not as a Python package
 
     @property
     def harness_dir(self) -> Path:
@@ -136,6 +137,7 @@ def load_project(path: str | Path) -> Project:
         renamed_parameters=dict(meta.get("renamed_parameters") or {}),
         build_native=meta.get("build_native", ""),
         native_sources=list(meta.get("native_sources") or []),
+        release_command=meta.get("release_command", ""),
     )
 
 

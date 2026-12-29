@@ -355,3 +355,16 @@ Every Scanpy target fuzzes the settings preset too (`scanpy-v1` and `scanpy-v2-p
 | `seq_files` | FASTA, FASTQ, GenBank, EMBL, Stockholm, CLUSTAL, PHYLIP and GFF3 files exchanged with Biopython in both directions |
 | `annotations` | `IntervalMetadata` steps vs a plain list; `SampleMetadata` vs pandas and SQLite; sample and BLAST tables |
 | `sampling` | subsampling limits and proportions, mixup-style augmentation, the co-speciation test vs SciPy, embeddings vs the plain vectors |
+
+**BLAST+**:
+
+The harnesses start the programs of NCBI's newest release with drawn sequences and documented options. There is no line coverage,
+because the programs are compiled. The fuzzer is steered by the options, the exit codes and the kinds of hits.
+
+| Target | What it checks |
+| --- | --- |
+| `table` | Every column of the result table of `blastn`, `blastp`, `blastx`, `tblastn` and `tblastx` vs the same value from the aligned sequences |
+| `formats` | XML, JSON, SAM, comma-separated values, the text report and a saved archive vs the table |
+| `same_search` | One search asked in two ways: all queries or one by one, database or FASTA file, threads, strands, the order of the subjects, a part of a sequence |
+| `filters` | `-perc_identity`, `-qcov_hsp_perc`, `-evalue`, `-max_hsps`, `-max_target_seqs` and `-subject_besthit` vs the search without them |
+| `database` | `makeblastdb`, then `blastdbcmd`: sequences, names, ranges, strands, lists and alias databases vs the input |

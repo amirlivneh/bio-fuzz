@@ -5,15 +5,19 @@ from __future__ import annotations
 import argparse
 import base64
 import collections
+import datetime as dt
 import importlib.metadata
 import json
 import os
 import platform
+import shlex
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
+
+import yaml
 
 from . import bisect, campaign, fixed, issues, links, search
 from .project import all_projects, load_project
@@ -26,7 +30,15 @@ def _environment(project) -> dict:
             env[dist] = importlib.metadata.version(dist)
         except importlib.metadata.PackageNotFoundError:
             pass
+    if project.release_command:
+        env["Tested release"] = release(project)
     return env
+
+
+def release(project) -> str:
+    """The version of the installed programs, for a project with a ``release_command``."""
+    out = subprocess.run(shlex.split(project.release_command), capture_output=True, text=True)
+    return out.stdout.strip().splitlines()[0] if out.stdout.strip() else "unknown"
 
 
 def _resolve(repo: str, branch: str) -> str:
@@ -53,8 +65,22 @@ def batches(jobs: list[dict], most: int = MATRIX_JOBS) -> list[list[dict]]:
     return [jobs[i:i + most] for i in range(0, len(jobs), most)]
 
 
+def focus(path: Path, now: dt.datetime | None = None) -> list[str]:
+    """The only projects that runs without ``--project`` fuzz for now, from ``focus.yaml``; empty when its time is over."""
+    if not path.exists():
+        return []
+    spec = yaml.safe_load(path.read_text()) or {}
+    if not spec or (now or dt.datetime.now(dt.timezone.utc)) >= dt.datetime.fromisoformat(str(spec["until"])):
+        return []
+    return list(spec["projects"])
+
+
 def cmd_matrix(a) -> int:
     include = []
+    if not a.project:
+        a.project = focus(Path(a.root).parent / "focus.yaml")
+        if a.project:
+            print(f"focus.yaml: only {', '.join(a.project)} for now", file=sys.stderr)
     for p in all_projects(a.root):
         if a.project and p.name not in a.project:
             continue
@@ -213,7 +239,8 @@ def cmd_verify_issues(a) -> int:
     """Replay the saved input of every open issue at the current upstream commit."""
     project = load_project(a.project)
     api = _api(a)
-    where = f"{project.name} commit {a.upstream_commit[:10] or '(unknown)'}" + (f" ([run]({a.run_url}))" if a.run_url else "")
+    version = f"release {release(project)}" if project.release_command else f"commit {a.upstream_commit[:10] or '(unknown)'}"
+    where = f"{project.name} {version}" + (f" ([run]({a.run_url}))" if a.run_url else "")
     seen: dict[str, dict] = {}  # bug -> the oldest open issue that has it
     for issue, data in sorted(issues.open_issue_inputs(api, project.name, a.target), key=lambda x: x[0]["number"]):
         target = issues._MARKER_RE.search(issue["body"]).group(1).split("|")[1]
@@ -309,6 +336,9 @@ def cmd_summary(a) -> int:
 def cmd_bisect(a) -> int:
     """The upstream commit that introduced each open issue's bug, and the one that fixed a closed one, written into the issues."""
     project = load_project(a.project)
+    if project.release_command:
+        print(f"{project.name}: the tests run a release, so there are no commits to search")
+        return 0
     dev = a.upstream_commit or _resolve(project.repo, project.branch)
     print(f"{project.name}: development branch {dev[:10]}", flush=True)
     started = time.time()

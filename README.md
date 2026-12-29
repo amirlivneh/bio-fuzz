@@ -6,7 +6,7 @@ OSS-Fuzz.
 **[Coverage dashboard](https://amirlivneh.github.io/bio-fuzz/)**: line coverage, corpus growth
 and open issues for every project, updated after each fuzzing run.
 
-bio-fuzz continuously fuzzes life-science libraries, such as chemprop, MONAI, Biopython, anndata, Scanpy, ESM, Biotite and scikit-bio,
+bio-fuzz continuously fuzzes life-science libraries, such as chemprop, MONAI, Biopython, anndata, Scanpy, ESM, Biotite, scikit-bio and BLAST+,
 to find wrong results as well as crashes and hangs. Each harness checks its output against an independent
 calculation or a known property, such as a rotated input giving a matching output. It fuzzes each
 API's settings and parameters together with its input data, and it files a GitHub issue for each
@@ -24,6 +24,7 @@ finding.
 | [`esm`](projects/esm) | [Biohub/esm](https://github.com/Biohub/esm) `main` | [Verified issues](https://github.com/amirlivneh/bio-fuzz/issues?q=is%3Aissue+is%3Aopen+label%3A%22project%3A+esm%22+label%3A%22triage%3A+llm-verified%22%2C%22triage%3A+human-verified%22) | `structure`, `affine`, `metrics`, `msa`, `tokenizers`, `misc`, `sampling`, `complex`, `esmc`, `inputs`, `fold`, `esm3`, `molecular`, `assembly`, `guided`, `client`, `distributed`, `widgets`, `cif_files`, `comparisons`, `pdb_numbering`, `modified_residues`, `msa_formats`, `packed_proteins` |
 | [`biotite`](projects/biotite) | [biotite-dev/biotite](https://github.com/biotite-dev/biotite) `main` | [Verified issues](https://github.com/amirlivneh/bio-fuzz/issues?q=is%3Aissue+is%3Aopen+label%3A%22project%3A+biotite%22+label%3A%22triage%3A+llm-verified%22%2C%22triage%3A+human-verified%22) | `pairwise`, `align_tools`, `kmers`, `seq`, `seq_io`, `annotation`, `seq_files`, `phylo`, `geometry`, `celllist`, `bonds`, `atoms`, `pdb`, `pdbx`, `mol_files`, `struct_files`, `trajectories`, `rna`, `struct_tools`, `struct_extras`, `apps`, `viennarna`, `mmseqs`, `databases`, `plots`, `interfaces`, `options`, `conversions`, `matrices`, `settings`, `large_files`, `large_structures`, `gff_layouts`, `dcd_boxes`, `pdb_simulation`, `dssp_gaps`, `mmseqs_program`, `surface_points` |
 | [`scikit-bio`](projects/scikit-bio) | [scikit-bio/scikit-bio](https://github.com/scikit-bio/scikit-bio) `main` | [Verified issues](https://github.com/amirlivneh/bio-fuzz/issues?q=is%3Aissue+is%3Aopen+label%3A%22project%3A+scikit-bio%22+label%3A%22triage%3A+llm-verified%22%2C%22triage%3A+human-verified%22) | `seq`, `seq_distance`, `pair_align`, `align_path`, `msa`, `tree`, `tree_edit`, `tree_build`, `compact_tree`, `diversity`, `matrix`, `distance_stats`, `ordination`, `composition`, `seq_files`, `annotations`, `sampling`, `sample_stats`, `substitution`, `abundance_tests`, `multiomics`, `other_files`, `helpers`, `table_formats`, `options`, `measures`, `settings`, `number_types`, `copies`, `sample_order`, `number_names`, `gff_layouts`, `vegan_results`, `deep_samples`, `array_libraries` |
+| [`blast`](projects/blast) | [ncbi/ncbi-cxx-toolkit-public](https://github.com/ncbi/ncbi-cxx-toolkit-public), newest release | [Verified issues](https://github.com/amirlivneh/bio-fuzz/issues?q=is%3Aissue+is%3Aopen+label%3A%22project%3A+blast%22+label%3A%22triage%3A+llm-verified%22%2C%22triage%3A+human-verified%22) | `table`, `formats`, `same_search`, `filters`, `database` |
 
 What each target checks: [docs/targets.md](docs/targets.md).
 

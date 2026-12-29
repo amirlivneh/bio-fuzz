@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""Fuzz the options of BLAST+ that limit the reported hits, against the same search without them.
+
+``-perc_identity``, ``-qcov_hsp_perc`` and ``-evalue``: every reported hit passes the limit, and the best hit of a pair of sequences is
+reported when it passes. ``-max_hsps`` and ``-max_target_seqs``: the first hits of the full table, in the same order.
+``-subject_besthit``: the best hit of each pair stays.
+"""
+
+import blastgen as bg
+
+from biofuzz import harness
+
+LIMITS = ["qcov_hsp_perc", "perc_identity", "evalue", "max_hsps", "max_target_seqs", "subject_besthit"]
+FIELDS = [*bg.HIT, "qlen", "evalue"]
+WHY = "The option is there to select hits. A hit that is lost, or kept against the limit, changes the result without a warning."
+
+
+def test_one_input(data: bytes) -> None:
+    if not bg.installed():
+        return
+    p = harness.Params(data)
+    limit = p.pick(LIMITS)
+    programs = {"perc_identity": ["blastn"], "subject_besthit": ["blastn"], "max_hsps": ["blastn", "blastp"]}
+    s = bg.draw(p, programs.get(limit, bg.PROGRAMS))
+    if limit == "max_hsps" and s.ungapped:
+        return  # these hits are ordered by the E-value of a group of hits, as in all translated searches
+    s.options += ["-searchsp", "10000000"]
+    value = {"qcov_hsp_perc": [50, 20, 80, 95], "perc_identity": [90, 80, 95, 100], "evalue": [1e-3, 1e-10, 1e-20], "max_hsps": [1, 2, 3],
+             "max_target_seqs": [5, 6], "subject_besthit": [None]}[limit]
+    value = p.pick(value)
+    if "-evalue" in s.options:
+        at = s.options.index("-evalue")
+        del s.options[at:at + 2]
+    s.note()
+    option = [f"-{limit}", *([] if value is None else [str(value)])]
+    harness.note("limit", " ".join(option))
+    with bg.Folder() as folder:
+        folder.fasta("query.fa", s.queries)
+        folder.fasta("subject.fa", s.subjects)
+        commands = [bg.command(s, FIELDS), bg.command(s, FIELDS, *option)]
+        texts = [folder.run(*c) for c in commands]
+        if None in texts:
+            return
+        full, part = ([dict(r, hit=h) for r, h in zip(bg.rows(t, FIELDS), bg.hits("\n".join("\t".join(x.split("\t")[:9]) for x in t.splitlines())))] for t in texts)
+        harness.feature("limit", limit, value, s.program, min(len(full), 4), len(full) - len(part) > 0)
+
+        def margin(r):
+            """How far a hit is above the limit, and how much of that BLAST+ may round away."""
+            if limit == "perc_identity":
+                return 100 * int(r["nident"]) / int(r["length"]) - value, 1e-6
+            if limit == "evalue":
+                return value - float(r["evalue"]), value * 0.01
+            covered = abs(int(r["qend"]) - int(r["qstart"])) + 1
+            return 100 * covered / int(r["qlen"]) - value, 0.51 + (300 / int(r["qlen"]) if s.program in bg.QUERY_CODONS else 0)
+
+        def check(ok, summary, name, want, got):
+            if not ok:
+                bg.script(folder, *commands[:1])
+                harness.code("print(done.stdout)", f"done = subprocess.run({commands[1]!r}, capture_output=True, text=True)", "print(done.stdout)")
+            harness.check(ok, summary, check=f"{limit}: {name}", expected=want, got=got, why=WHY)
+
+        pairs = {}
+        for r in full:
+            pairs.setdefault((r["qseqid"], r["sseqid"]), []).append(r)
+        reported = {r["hit"] for r in part}
+        if limit in ("perc_identity", "qcov_hsp_perc", "evalue"):
+            low = [r["hit"] for r in part if margin(r)[0] < -margin(r)[1]]
+            check(not low, f"{s.program} reports hits below -{limit}", "reports a hit below the limit", f"no hit below {value}", low[:3])
+            best = [max(rs, key=lambda r: int(r["score"])) for rs in pairs.values()]
+            lost = [h for h in (r["hit"] for r in best if margin(r)[0] > margin(r)[1]) if bg.missing([h], list(reported))]
+            if limit == "evalue" and not s.exact_scores:
+                return  # a first look with the plain matrix already drops weak hits, and the final E-value uses another one
+            check(not lost, f"{s.program} loses a hit that passes -{limit}", "loses a hit above the limit", lost[:3], "not reported")
+        elif limit == "max_hsps":
+            # hits with the same score can take each other's place
+            want = sorted((*k, r["hit"][6]) for k, rs in pairs.items() for r in rs[:value])
+            got = sorted((*h[:2], h[6]) for h in reported)
+            check(want == got, f"{s.program} does not report the first hits with -max_hsps", "first hits", want[:6], got[:6])
+        elif limit == "max_target_seqs":
+            seen, want = {}, []
+            for r in full:
+                names = seen.setdefault(r["qseqid"], [])
+                if r["sseqid"] not in names:
+                    names.append(r["sseqid"])
+                if names.index(r["sseqid"]) < value:
+                    want.append(r["hit"])
+            ties = any(a["evalue"] == b["evalue"] and a["qseqid"] == b["qseqid"] and a["sseqid"] != b["sseqid"] for a, b in zip(full, full[1:]))
+            check(ties or sorted(want) == sorted(reported), f"{s.program} does not keep the best subjects with -max_target_seqs", "best subjects", want[:6], sorted(reported)[:6])
+        else:
+            best = [max(rs, key=lambda r: int(r["score"])) for rs in pairs.values()]
+            best = [r for r in best if float(r["evalue"]) < 1e-3]  # chance hits lose their place to others
+            lost = [r["hit"] for r in best if bg.missing([r["hit"]], list(reported))]
+            check(not lost, "blastn loses the best hit with -subject_besthit", "loses the best hit", lost[:3], "not reported")
+
+
+if __name__ == "__main__":
+    harness.run(test_one_input, about=__doc__, seeds=lambda: harness.mode_seeds(len(LIMITS), len(bg.PROGRAMS), per=2))

@@ -211,7 +211,12 @@ def _commit_link(repo: str, commit: str) -> str:
 
 def _seen(report: dict, run_url: str) -> str:
     run = f"[run]({run_url})" if run_url else "local run"
-    return f"{run} at {report.get('project', '')} commit {_commit_link(report.get('repo', ''), report.get('upstream_commit', ''))}"
+    return f"{run} at {report.get('project', '')} {_version(report)}"
+
+
+def _version(report: dict) -> str:
+    release = (report.get("environment") or {}).get("Tested release")
+    return f"release {release}" if release else f"commit {_commit_link(report.get('repo', ''), report.get('upstream_commit', ''))}"
 
 
 def body(report: dict, finding: dict, run_url: str, first_seen: str = "", hits: int | None = None,
@@ -297,9 +302,11 @@ def body(report: dict, finding: dict, run_url: str, first_seen: str = "", hits: 
         "",
         "### Environment",
         "",
-        f"- {display}: commit {_commit_link(report.get('repo', ''), report.get('upstream_commit', ''))}",
+        f"- {display}: {_version(report)}",
     ]
     for k, v in (report.get("environment") or {}).items():
+        if k == "Tested release":
+            continue
         lines.append(f"- {k}: {v}")
 
     if finding.get("traceback"):

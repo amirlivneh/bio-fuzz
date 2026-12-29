@@ -1,0 +1,3 @@
+# Until this time, fuzzing runs only these projects (docs/continuous-fuzzing.md). After it, all projects run again.
+projects: [blast]
+until: "2026-12-30T14:36:00+00:00"

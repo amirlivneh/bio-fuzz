@@ -574,8 +574,10 @@ def measure_coverage(project: Project, target: str, corpus: Path, seeds: Path, o
     nothing still "covers" a third of a typical project. The harness is therefore also run on no
     inputs at all; the lines that run executes are the *import baseline*. ``lines_fuzzed`` counts
     only lines beyond the baseline, out of ``lines_reachable`` (all lines minus the baseline), and
-    that ratio (``reach_pct``) is what the dashboard leads with.
+    that ratio (``reach_pct``) is what the dashboard leads with. Programs have no Python lines to measure.
     """
+    if project.release_command:
+        return {"lines_covered": 0, "lines_total": 0, "line_pct": 0.0}
     cov = [sys.executable, "-m", "coverage"]
     with tempfile.TemporaryDirectory() as tmp_s:
         tmp = Path(tmp_s)

@@ -23,3 +23,14 @@ the `dashboard` workflow by hand to republish without fuzzing.
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs the unit tests and a 30-second smoke
 fuzz of every target on each pull request. A project with many targets is split over several smoke jobs
 (`shard: I/N` in the matrix), so that each job ends within its 60-minute limit.
+
+## Fuzzing one project for a while
+
+`focus.yaml` in the root of the repository limits all runs, scheduled and back to back, to some projects until a time:
+
+```yaml
+projects: [blast]
+until: "2026-12-30T15:00:00+00:00"
+```
+
+After that time the next run fuzzes every project again, and the file has no effect. A run that is already in progress is not changed.
