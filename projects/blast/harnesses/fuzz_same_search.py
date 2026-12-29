@@ -85,6 +85,13 @@ def test_one_input(data: bytes) -> None:
             b = [(*h[:2], h[2] + shift[0], h[3] + shift[0], h[4] + shift[1], h[5] + shift[1], *h[6:]) for h in b]
         harness.feature("way", way, s.program, min(len(a), 4))
         lost, new = bg.missing(b, a), bg.missing(a, b)
+        if (lost or new) and s.program == "blastn" and way not in ("order", "database", "threads"):
+            # blastn first scores a piece in blocks of four letters. Where the blocks start depends on the other queries and on the strand,
+            # so a weak piece near the limit (27 bits) can get lost, on purpose (reduced_nucl_cutoff_score in blast_parameters.c).
+            pieces = bg.pieces(folder, s, 40)
+            if pieces is None:
+                return
+            lost, new = ([h for h in hs if bg.holds(h, pieces)] for hs in (lost, new))
         if lost or new:
             bg.script(folder, *([prepare] if prepare else []))
             harness.code("hits = []", f"for commands in {[first, second]!r}:",

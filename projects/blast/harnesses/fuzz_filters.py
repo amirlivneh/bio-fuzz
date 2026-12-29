@@ -6,6 +6,8 @@ reported when it passes. ``-max_hsps`` and ``-max_target_seqs``: the first hits 
 ``-subject_besthit``: the best hit of each pair stays.
 """
 
+import math
+
 import blastgen as bg
 
 from biofuzz import harness
@@ -83,18 +85,13 @@ def test_one_input(data: bytes) -> None:
                 # The limit also sets the score that a first piece without gaps needs, so a hit made of weak pieces gets lost, on purpose
                 # (MIN of gap_trigger and cutoff_score_max in blast_parameters.c). A piece that passes the limit by itself always counts.
                 # The factor 0.8 allows for the other statistics of alignments with gaps.
-                at = s.options.index("-xdrop_gap")
-                s.options[at:at + 2] = ["-ungapped"]
-                text = folder.run(*bg.command(s, [*bg.HIT[:6], "bitscore"]))
-                if text is None:
+                pieces = bg.pieces(folder, s, math.log2(1e7 / value) / 0.8)
+                if pieces is None:
                     return
-                pieces = [(r["qseqid"], r["sseqid"], *(int(r[f]) for f in bg.HIT[2:6])) for r in bg.rows(text, [*bg.HIT[:6], "bitscore"])
-                          if 1e7 * 2 ** (-0.8 * float(r["bitscore"])) < value]
                 score = {}
                 for r in part:
                     score[r["hit"][:2]] = max(score.get(r["hit"][:2], 0), r["hit"][6])
-                lost = [h for h in lost if score.get(h[:2], 0) < h[6]
-                        and any(h[:2] == x[:2] and bg.overlap(x, h, 2) > 0.5 and bg.overlap(x, h, 4) > 0.5 for x in pieces)]
+                lost = [h for h in lost if score.get(h[:2], 0) < h[6] and bg.holds(h, pieces)]
             check(not lost, f"{s.program} loses a hit that passes -{limit}", "loses a hit above the limit", lost[:3], "not reported")
         elif limit == "max_hsps":
             # hits with the same score can take each other's place

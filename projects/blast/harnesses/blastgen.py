@@ -254,5 +254,23 @@ def missing(want: list[tuple], got: list[tuple]) -> list[tuple]:
         g[:2] == h[:2] and g[6] >= h[6] and overlap(h, g, 2) > 0.5 and overlap(h, g, 4) > 0.5 for g in got)]
 
 
+def pieces(folder: Folder, s: Search, bits: float) -> list[tuple] | None:
+    """The hits of ``s`` without gaps from this score on, or None when the program refuses the search. BLAST+ builds every hit on such a piece."""
+    options = list(s.options)
+    if "-xdrop_gap" in options:
+        at = options.index("-xdrop_gap")
+        del options[at:at + 2]
+    if "-ungapped" not in options:
+        options.append("-ungapped")
+    fields = [*HIT[:6], "bitscore"]
+    text = folder.run(*command(Search(s.program, {}, {}, options), fields))
+    return None if text is None else [(r["qseqid"], r["sseqid"], *(int(r[f]) for f in HIT[2:6])) for r in rows(text, fields) if float(r["bitscore"]) >= bits]
+
+
+def holds(hit: tuple, pieces: list[tuple]) -> bool:
+    """Whether a piece shares most of its places with the hit, or lies around it (when the search saw a part of the sequence only)."""
+    return any(hit[:2] == x[:2] and all(max(overlap(x, hit, i), overlap(hit, x, i)) > 0.5 for i in (2, 4)) for x in pieces)
+
+
 def matrix(name: str):
     return substitution_matrices.load(name)
