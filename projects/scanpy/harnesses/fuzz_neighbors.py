@@ -98,16 +98,18 @@ def pca(p, adata):
         if rounding < 1e-3 * np.abs(scores).max() and not close(C @ load, scores, rtol=1e-2, atol=1e-3 * (1 + np.abs(scores).max())):
             diffs.append("X_pca is not the (centered) data times the loadings")
         if kw["zero_center"]:
-            if not close(scores.var(0, ddof=1), var_rep, rtol=1e-2, atol=1e-5 * (1 + var_rep.max(initial=0))):
+            # covariance_eigh subtracts the means from X.T @ X in the number type of the data. A gene with a large mean that hardly varies
+            # leaves a rounding error of the mean square there. The products of a sparse matrix are added one by one, so each of the n
+            # additions can round.
+            eps = np.finfo(adata.X.dtype).eps if kw["svd_solver"] == "covariance_eigh" and adata.X.dtype.kind == "f" else 0
+            rounding_var = n * eps * (Xs ** 2).mean(0).sum()
+            if not close(scores.var(0, ddof=1), var_rep, rtol=1e-2, atol=1e-5 * (1 + var_rep.max(initial=0)) + rounding_var):
                 diffs.append(f"reported variance {np.round(var_rep, 5).tolist()}, variance of X_pca {np.round(scores.var(0, ddof=1), 5).tolist()}")
             if np.any(np.diff(var_rep) > 1e-6 * (1 + var_rep[:-1])):
                 diffs.append(f"variances not sorted: {var_rep.tolist()}")
             if kw["svd_solver"] in ("full", "arpack", "covariance_eigh", None) and kw["dtype"] == "float64":
                 sv = np.linalg.svd(C, compute_uv=False)[:k] ** 2 / max(n - 1, 1)
-                # covariance_eigh subtracts the means from X.T @ X in the number type of the data. A gene with a large mean that hardly
-                # varies leaves a rounding error of the mean square there.
-                eps = np.finfo(adata.X.dtype).eps if kw["svd_solver"] == "covariance_eigh" and adata.X.dtype.kind == "f" else 0
-                if not close(sv, var_rep, rtol=1e-3, atol=1e-6 * (1 + sv.max(initial=0)) + 2 * eps * (Xs ** 2).mean(0).sum()):
+                if not close(sv, var_rep, rtol=1e-3, atol=1e-6 * (1 + sv.max(initial=0)) + rounding_var):
                     diffs.append(f"variances {np.round(var_rep, 5).tolist()}, singular values of the centered data give {np.round(sv, 5).tolist()}")
             ratio = np.asarray(adata.uns["pca"]["variance_ratio"], dtype=float)
             tot = C.var(0, ddof=1).sum()
