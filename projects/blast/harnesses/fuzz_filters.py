@@ -25,6 +25,13 @@ def test_one_input(data: bytes) -> None:
     if limit == "max_hsps" and s.ungapped:
         return  # these hits are ordered by the E-value of a group of hits, as in all translated searches
     s.options += ["-searchsp", "10000000"]
+    if limit == "evalue" and (s.program == "tblastx" or s.ungapped):
+        # Without gaps, BLAST groups hits and gives each the E-value of its group. A stricter limit drops weak members before the
+        # grouping, so the E-values of the others change, on purpose.
+        s.options += ["-sum_stats", "false"]
+    if limit == "subject_besthit":
+        # The option works on the quick first alignments. With a larger drop-off, these already have their final length and score.
+        s.options += ["-xdrop_gap", "100"]
     value = {"qcov_hsp_perc": [50, 20, 80, 95], "perc_identity": [90, 80, 95, 100], "evalue": [1e-3, 1e-10, 1e-20], "max_hsps": [1, 2, 3],
              "max_target_seqs": [5, 6], "subject_besthit": [None]}[limit]
     value = p.pick(value)
@@ -50,8 +57,9 @@ def test_one_input(data: bytes) -> None:
                 return 100 * int(r["nident"]) / int(r["length"]) - value, 1e-6
             if limit == "evalue":
                 return value - float(r["evalue"]), value * 0.01
+            # In a translated query, the length is that of the reading frame, which can be up to four letters shorter.
             covered = abs(int(r["qend"]) - int(r["qstart"])) + 1
-            return 100 * covered / int(r["qlen"]) - value, 0.51 + (300 / int(r["qlen"]) if s.program in bg.QUERY_CODONS else 0)
+            return 100 * covered / int(r["qlen"]) - value, 0.51 + (400 / int(r["qlen"]) if s.program in bg.QUERY_CODONS else 0)
 
         def check(ok, summary, name, want, got):
             if not ok:
@@ -85,7 +93,7 @@ def test_one_input(data: bytes) -> None:
                 if names.index(r["sseqid"]) < value:
                     want.append(r["hit"])
             ties = any(a["evalue"] == b["evalue"] and a["qseqid"] == b["qseqid"] and a["sseqid"] != b["sseqid"] for a, b in zip(full, full[1:]))
-            check(ties or sorted(want) == sorted(reported), f"{s.program} does not keep the best subjects with -max_target_seqs", "best subjects", want[:6], sorted(reported)[:6])
+            check(ties or set(want) == reported, f"{s.program} does not keep the best subjects with -max_target_seqs", "best subjects", want[:6], sorted(reported)[:6])
         else:
             best = [max(rs, key=lambda r: int(r["score"])) for rs in pairs.values()]
             best = [r for r in best if float(r["evalue"]) < 1e-3]  # chance hits lose their place to others
