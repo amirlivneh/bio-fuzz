@@ -110,6 +110,8 @@ def test_one_input(data: bytes) -> None:
             harness.check(ok, f"{s.program} reports a wrong {column}", check=f"table: {column}", expected=want, got=got, why=WHY)
 
         for k, r in enumerate(table):
+            if bg.starts_with_gap(s, r["qseq"], r["sseq"]):
+                continue  # one known bug, which would make most columns wrong
             harness.feature("hit", s.program, "-" in r["qseq"], int(r["sstart"]) > int(r["send"]), len(groups[r["qseqid"], r["sseqid"]]) > 1)
             for side, text, codons, code in (("q", s.queries[r["qseqid"]], s.program in bg.QUERY_CODONS, s.query_code),
                                              ("s", s.subjects[r["sseqid"]], s.program in bg.SUBJECT_CODONS, s.subject_code)):

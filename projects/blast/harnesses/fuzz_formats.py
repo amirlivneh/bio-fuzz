@@ -74,6 +74,8 @@ def test_one_input(data: bytes) -> None:
             return
         table = [(*h[:9], int(line.split("\t")[9]), *line.split("\t")[10:]) for h, line in
                  zip(bg.hits("\n".join("\t".join(line.split("\t")[:9]) for line in text.splitlines())), text.splitlines())]
+        if any(bg.starts_with_gap(s, *h[10:12]) for h in table):
+            return  # one known bug; fuzz_table.py reports it
         harness.feature("format", number, s.program, s.ungapped, min(len(table), 4))
         other = bg.command(s, FIELDS if number in ("7", "10") else [], outfmt=number)
         commands = [table_command, other]

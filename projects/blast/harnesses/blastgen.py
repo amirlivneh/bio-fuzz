@@ -272,5 +272,15 @@ def holds(hit: tuple, pieces: list[tuple]) -> bool:
     return any(hit[:2] == x[:2] and all(max(overlap(x, hit, i), overlap(hit, x, i)) > 0.5 for i in (2, 4)) for x in pieces)
 
 
+def starts_with_gap(s: Search, *aligned: str) -> bool:
+    """Whether an alignment of ``-use_sw_tback`` starts with a gap, which no best alignment does.
+
+    BLAST+ aligns the sequences again from the first place that Smith-Waterman found, without the places that other hits took
+    (s_SWFindFinalEndsUsingXdrop in blast_kappa.c). In repeats, the gap can then come first. The table shows it as
+    spaces, most columns and the other formats are wrong too, and tblastn stops. The issue about tblastn stands for all of them.
+    """
+    return "-use_sw_tback" in s.options and any(text[:1] in (" ", "-") for text in aligned)
+
+
 def matrix(name: str):
     return substitution_matrices.load(name)

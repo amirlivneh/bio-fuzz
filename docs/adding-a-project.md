@@ -137,6 +137,7 @@ input, or a bug that only empty, tiny or contrived input shows. These causes wer
 | A formula divides two lengths that are equal at the edge of its range, and rounding makes the ratio larger than 1, so the reference is not a number: two spheres that just touch | Give every ratio the same range check. See `two_atom_area` in `projects/biotite/harnesses/fuzz_surface_points.py` |
 | The text pieces of a generator form a line that no real file has: an indented semicolon in a multi-line CIF text | Count such lines in a sample of real files, then skip them. See `INDENTED` in `projects/biotite/harnesses/fuzz_pdbx.py` |
 | A fast search drops weak candidates by a quick first score, so a limit removes a hit whose final score passes: `-evalue` and `-max_target_seqs` in BLAST+ | Read which stage applies the limit. The quick score can also depend on the strand or on the other queries. Report a lost hit only when it holds a piece that clearly passes. See `pieces` in `projects/blast/harnesses/blastgen.py` |
+| One broken alignment makes many values and formats wrong, so one bug gets an issue for each: `-use_sw_tback` in BLAST+ | Recognize the broken alignment once and skip the checks that depend on it, while one check still reports the bug. See `starts_with_gap` in `projects/blast/harnesses/blastgen.py` |
 
 The daily review closes such issues and fixes their harness: [Reviewing new issues](issue-review.md).
 
