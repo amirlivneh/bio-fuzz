@@ -22,6 +22,10 @@ def test_one_input(data: bytes) -> None:
     way = p.pick(WAYS)
     s = bg.draw(p, [x for x in bg.PROGRAMS if x in bg.QUERY_DNA] if way == "strands" else bg.PROGRAMS)
     s.options += ["-searchsp", "10000000"]
+    if way in ("one by one", "strands") and s.program in ("blastx", "tblastn", "tblastx") and (s.program == "tblastx" or "-ungapped" in s.options):
+        # Without gaps, BLAST groups weak hits, and the rule uses the average length of all queries in the run. So the weak
+        # hits of one query may change with the other queries, on purpose (CalculateLinkHSPCutoffs).
+        s.options += ["-sum_stats", "false"]
     if way == "strands" and "-strand" in s.options:
         at = s.options.index("-strand")
         del s.options[at:at + 2]
