@@ -15,7 +15,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import bisect, campaign, fixed, issues, links, releases, search
+from . import bisect, campaign, fixed, issues, links, search
 from .project import all_projects, load_project
 
 
@@ -306,23 +306,6 @@ def cmd_summary(a) -> int:
     return 0
 
 
-def cmd_check_releases(a) -> int:
-    """Releases affected and regression range for every open issue."""
-    project = load_project(a.project)
-    dev = a.upstream_commit or _resolve(project.repo, project.branch)
-    tags = releases.release_tags(project.repo, a.releases)
-    print(f"{project.name}: development branch {dev[:10]}, releases {tags or 'none found'}", flush=True)
-    envs = {}
-    for ref in [*tags, dev]:
-        python = releases.build_env(project, ref, Path(a.envs) / project.name)
-        if python is not None:
-            envs[ref] = python
-    tags = [t for t in tags if t in envs]
-    n = releases.check_issues(project, _api(a), envs, dev, tags, dry_run=a.dry_run)
-    print(f"{n} open issues checked against {len(tags)} releases")
-    return 0
-
-
 def cmd_bisect(a) -> int:
     """The upstream commit that introduced each open issue's bug, and the one that fixed a closed one, written into the issues."""
     project = load_project(a.project)
@@ -401,15 +384,6 @@ def main(argv=None) -> int:
     s.add_argument("--earlier", default="", help="tests.json of the dashboard (file or URL): what earlier runs did")
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(fn=cmd_file_issues)
-
-    s = sub.add_parser("check-releases", help="releases affected and regression range of every open issue")
-    s.add_argument("project")
-    s.add_argument("--repo", required=True)
-    s.add_argument("--upstream-commit", default="")
-    s.add_argument("--releases", type=int, default=3, help="how many recent minor releases to test")
-    s.add_argument("--envs", default="envs", help="where the per-version environments are built")
-    s.add_argument("--dry-run", action="store_true")
-    s.set_defaults(fn=cmd_check_releases)
 
     s = sub.add_parser("bisect", help="find the upstream commit that introduced each open issue's bug")
     s.add_argument("project")

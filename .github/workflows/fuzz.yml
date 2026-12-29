@@ -7,9 +7,9 @@
 #      each finding's input;
 #   5. open, update or reopen one GitHub issue per finding signature (with a priority label);
 #   6. save the grown corpus under a new cache key and prune older ones;
-# then, per project, replay every open issue on the latest releases (check-releases), find the upstream
-# commit that introduced each new issue's bug and the one that fixed each closed issue's (bisect), and
-# finally append the run to the dashboard and publish it with GitHub Pages (dashboard.yml).
+# then close duplicate issues, find the upstream commit that introduced each new issue's bug and the one
+# that fixed each closed issue's (bisect), and finally append the run to the dashboard and publish it with
+# GitHub Pages (dashboard.yml).
 #
 # Fuzzing is back to back: the last job of each run starts the next run. The 6-hour schedule is only
 # a restart in case the chain breaks (GitHub often delays or skips scheduled runs). To stop, cancel
@@ -98,54 +98,33 @@ jobs:
       issues: write
       actions: write
 
-  # What a maintainer asks first, answered for every open issue: is the latest release affected,
-  # since which release, and is it already known upstream.
-  check-releases:
-    name: check-releases ${{ matrix.project }}
+  # Two targets that hit a new bug at the same time each open an issue for it.
+  close-duplicates:
     needs: [plan, fuzz]
-    if: always() && needs.plan.result == 'success'
+    if: always() && needs.plan.result == 'success' && (github.event_name == 'schedule' || inputs.file_issues)
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 60
     permissions:
       contents: read
       issues: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.plan.outputs.projects) }}
-    env:
-      FILE_ISSUES: ${{ github.event_name == 'schedule' || inputs.file_issues }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: ${{ matrix.python || '3.12' }}
-      - name: Install PyTorch (CPU) and bio-fuzz
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
-          python -m pip install -e .
-      # Two targets that hit a new bug at the same time each open an issue for it.
+          python-version: "3.12"
+      - run: pip install -e .
       - name: Close open issues whose bug has another open issue
-        if: env.FILE_ISSUES == 'true'
         continue-on-error: true
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: biofuzz close-duplicates --project ${{ matrix.project }} --repo "${{ github.repository }}"
-      - name: Check open issues on the latest releases and ${{ matrix.commit }}
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          flags=""
-          if [ "$FILE_ISSUES" != "true" ]; then flags="--dry-run"; fi
-          biofuzz check-releases projects/${{ matrix.project }} --repo "${{ github.repository }}" \
-            --upstream-commit ${{ matrix.commit }} $flags
+          PROJECT: ${{ inputs.project }}
+        run: biofuzz close-duplicates --project "$PROJECT" --repo "${{ github.repository }}"
 
-  # Which upstream commit introduced each bug (bisect.yml). It runs after check-releases, because both write
+  # Which upstream commit introduced each bug (bisect.yml). It runs after close-duplicates, because both write
   # to the issues. Each issue is searched once, so later runs spend time on new issues only.
   bisect:
     name: Bisect
-    needs: [plan, fuzz, check-releases]
+    needs: [plan, fuzz, close-duplicates]
     if: always() && !cancelled() && needs.plan.result == 'success' && (github.event_name == 'schedule' || inputs.file_issues)
     uses: ./.github/workflows/bisect.yml
     with:
@@ -157,7 +136,7 @@ jobs:
 
   dashboard:
     name: Update dashboard
-    needs: [fuzz, check-releases]
+    needs: [fuzz, close-duplicates]
     if: always() && github.ref == 'refs/heads/main'
     uses: ./.github/workflows/dashboard.yml
     permissions:

@@ -30,7 +30,7 @@ import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import bisect, issues, releases
+from . import bisect, issues, replay
 from .bisect import DIFFERS, FAILS, PASSES, REFUSES, UNKNOWN, Answer, Dependencies, History, Judge, Result
 from .project import Project, load_project
 
@@ -154,7 +154,7 @@ def own_change(history: History, judge: Judge, seen: str, own: str) -> str | Non
                 return UNKNOWN
             judge.replays += 1
             env = {"PYTHONPATH": f"{source}:{root}", "BIOFUZZ_UPSTREAM": judge.upstream}
-            result = releases.replay(judge.python, old, judge.target, judge.data, extra_env=env,
+            result = replay.replay(judge.python, old, judge.target, judge.data, extra_env=env,
                                       patient=not judge.signature.startswith("hang"))
             return bisect.judge(judge.signature, result, {}, None).state
 

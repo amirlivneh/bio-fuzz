@@ -126,13 +126,12 @@ def test_a_new_issue_says_how_the_bug_was_found_and_keeps_it():
                  "45 of 90,000 new inputs in this run (about 1 in 2,000)", "Earlier runs of this test: none",
                  "Bug known when the test was written: yes, from reading the project's code"):
         assert text in issue["body"]
-    section = issue["body"].split("### How it was found")[1].split("<!-- biofuzz-readiness:start")[0]
+    section = issue["body"].split("### How it was found")[1].split("### Reproduce")[0]
     issue.update(state="closed", state_reason="completed")
     report["targets"][0]["findings"][0]["found"] = {"saved": 1}
     file_issues(report, gh, log=quiet)
     assert issue["state"] == "open" and issue["body"].count("### How it was found") == 1
-    assert issue["body"].count("biofuzz-readiness:start") == 1
-    assert issue["body"].split("### How it was found")[1].split("<!-- biofuzz-readiness:start")[0] == section
+    assert issue["body"].split("### How it was found")[1].split("### Reproduce")[0] == section
 
 
 def test_an_issue_claims_nothing_that_was_not_recorded():

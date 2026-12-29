@@ -9,13 +9,9 @@ key are kept as hidden markers in the issue body, so later runs find the issue a
 * closed as not planned: left alone (*ignored*).
 * no issue: one is opened (*new*), labelled ``fuzz-finding``, ``project: <name>``,
   ``priority: high|mid|low`` and ``triage: unverified``. Priority follows the evidence (kind of
-  failure, whether the project rejected the input on purpose, whether default settings suffice,
-  later whether a release is affected and whether it is a regression). A priority changed by
-  hand is kept: bio-fuzz only moves a priority label it set itself.
+  failure, whether the project rejected the input on purpose, whether default settings suffice).
+  Later runs do not change it.
 
-Every issue carries an *Upstream status* block that answers what a maintainer asks first: which
-releases are affected, since when, and whether default settings are enough. ``biofuzz check-releases`` (see
-:mod:`biofuzz.releases`) keeps that block current.
 Triage moves through the ``triage:`` labels: unverified, then llm-verified (set by the daily review) or
 human-verified (set by a person only), upstream-candidate, reported-upstream, fixed-upstream.
 
@@ -59,8 +55,7 @@ EVIDENCE_LABELS = {
     "validation-error": ("bfdadc", "The project rejects the input on purpose; a defect only if the input is documented as valid"),
 }
 NO_ASSERT = "This script has no `assert`. The correct result is described above."
-_PRIO_RE = re.compile(r"<!-- biofuzz-priority: (\w+) -->")
-# The markers keep the old name of the check-releases job: open issues contain them, and the block is found by them.
+# Issues from before 2026-12-29 have this section about the releases that a bug affects. New issues do not get it.
 _UPSTREAM_STATUS_RE = re.compile(r"<!-- biofuzz-readiness:start -->.*?<!-- biofuzz-readiness:end -->", re.DOTALL)
 _BISECT_RE = re.compile(r"<!-- biofuzz-bisect:start (\w*) -->.*?<!-- biofuzz-bisect:end -->", re.DOTALL)
 _ORDER = ["low", "mid", "high"]
@@ -127,11 +122,6 @@ def _settings_lines(finding: dict) -> list[str]:
     shown = ", ".join(f"`{k}={v}` (default `{d}`)" for k, v, d in changed[:8])
     return ["", f"**Settings away from their defaults:** {shown}" + (" ..." if len(changed) > 8 else "") +
             f". The other {len(settings) - len(changed)} are at their defaults."]
-
-
-def upstream_status_block(lines: list[str]) -> str:
-    return "\n".join(["<!-- biofuzz-readiness:start -->", "### Upstream status", "", *lines, "",
-                      "<!-- biofuzz-readiness:end -->"])
 
 
 WHY = {
@@ -234,7 +224,6 @@ def body(report: dict, finding: dict, run_url: str, first_seen: str = "", hits: 
         f"<!-- {MARKER}: {signature(project, finding)} -->",
         *([f"<!-- biofuzz-bug: {finding['bug']} -->"] if finding.get("bug") else []),
         f"<!-- biofuzz-format: {FORMAT_VERSION} -->",
-        f"<!-- biofuzz-priority: {prio} -->",
         f"<!-- biofuzz-input: {finding.get('input_b64', '')} -->",
         f"> Found by [bio-fuzz]({FUZZER_URL}) while fuzzing {display}'s `{target}` target. "
         f"Kind: **{KIND_TEXT.get(kind, kind)}**, priority: **{prio}**. Not filed upstream.",
@@ -286,8 +275,8 @@ def body(report: dict, finding: dict, run_url: str, first_seen: str = "", hits: 
 
     if how_found:
         lines += ["", how_found.rstrip()]
-    lines += ["", upstream_status or upstream_status_block([
-        "- Releases affected: not checked yet (the next `check-releases` run replays this input on the latest releases)."])]
+    if upstream_status:
+        lines += ["", upstream_status]
 
     lines += ["", "### Reproduce", ""]
     for name, text in (finding.get("files") or {}).items():
@@ -870,10 +859,10 @@ def bisect_fingerprint(issue: dict) -> str:
 def origin_labels(text: str) -> set[str]:
     """Which of ``culprit-found`` and ``regression`` an issue's text supports.
 
-    Both the check-releases and the bisect job call this with the whole text, so neither undoes the other's
-    label. ``culprit-found``: one commit broke working code, or added the code with the bug in it.
-    ``regression``: an older commit or release gives the right answer. The search decides that when it
-    can, because a release that refuses the input looks like one that passes in *Upstream status*."""
+    ``culprit-found``: one commit broke working code, or added the code with the bug in it.
+    ``regression``: an older commit gives the right answer, or the *Upstream status* section of an old
+    issue names a release that does. The search decides when it can, because a release that refuses the
+    input looks like one that passes in that section."""
     found, ready, marker = _BISECT_RE.search(text), _UPSTREAM_STATUS_RE.search(text), _MARKER_RE.search(text)
     section = found.group(0) if found else ""
     out = set()
@@ -932,33 +921,3 @@ def update_bisect(api: Api, issue: dict, block: str, dry_run: bool = False, log=
             api("PATCH", f"issues/{num}", {"body": new})
     issue["body"] = new
     sync_origin_labels(api, {**now, "number": num, "body": new}, dry_run=dry_run, log=log)
-
-
-def update_upstream_status(api: Api, issue: dict, block: str, add_labels: list[str], drop_labels: list[str],
-                           raise_priority: bool, dry_run: bool = False, log=print) -> None:
-    """Write the Upstream status block, set the evidence labels, and raise priority on a regression.
-
-    Priority is raised one step only when the label still equals the one bio-fuzz recorded in the
-    body, i.e. nobody changed it by hand.
-    """
-    num = issue["number"]
-    # The replays took a while: read the issue again, so that nothing written meanwhile is lost.
-    now = issue if dry_run else api("GET", f"issues/{num}", None) or issue
-    old = now.get("body") or ""
-    new = _UPSTREAM_STATUS_RE.sub(lambda _: block, old, count=1) if _UPSTREAM_STATUS_RE.search(old) else old.replace(
-        "\n### Reproduce", "\n" + block + "\n\n### Reproduce", 1)
-    labels = _label_names(now)
-    wanted = (labels | set(add_labels)) - set(drop_labels) - ORIGIN_LABELS | origin_labels(new)
-    recorded = _PRIO_RE.search(new)
-    current = next((lbl.split(": ", 1)[1] for lbl in labels if lbl.startswith("priority: ")), "")
-    if raise_priority and recorded and current == recorded.group(1) and current in _ORDER[:-1] \
-            and "biofuzz-priority-raised" not in new:
-        higher = _ORDER[_ORDER.index(current) + 1]
-        wanted = (wanted - {f"priority: {current}"}) | {f"priority: {higher}"}
-        new = new.replace(recorded.group(0), f"<!-- biofuzz-priority: {higher} --><!-- biofuzz-priority-raised -->", 1)
-        log(f"#{num}: priority {current} -> {higher} (regression)")
-    if new != old or wanted != labels:
-        log(f"#{num}: upstream status updated; labels {sorted(wanted - labels)} added, {sorted(labels - wanted)} removed")
-        if not dry_run:
-            api("PATCH", f"issues/{num}", {"body": new, "labels": sorted(wanted)})
-    issue["body"] = new

@@ -50,7 +50,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from . import issues, links, releases, shim
+from . import issues, links, replay, shim
 from .project import Project
 
 METHOD = 3  # raise it to search again for every issue
@@ -345,7 +345,7 @@ class Judge:
                    "PYTHONSAFEPATH": "1", "BIOFUZZ_UPSTREAM": self.upstream, "BIOFUZZ_DEFAULTS": self.defaults,
                    "BIOFUZZ_CONSTANTS": str(self.constants),
                    "BIOFUZZ_OLD_NAMES": json.dumps(self.history.project.renamed_parameters)}
-            result = releases.replay(python, self.project, self.target, self.data,
+            result = replay.replay(python, self.project, self.target, self.data,
                                       runner=["-m", "biofuzz.shim", str(out)], extra_env=env,
                                       patient=not self.signature.startswith("hang"))
             try:
@@ -582,7 +582,7 @@ class Dependencies:
                 return python
             if (env_dir / "failed").exists():
                 return None
-            releases.child_env(self.python, env_dir)
+            replay.child_env(self.python, env_dir)
             torch = [f"{k}=={v}" for k, v in pins.items() if k in ("torch", "torchvision")]
             rest = [f"{k}=={v}" for k, v in pins.items() if k not in ("torch", "torchvision")]
             ok = True
