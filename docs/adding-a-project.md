@@ -136,6 +136,7 @@ input, or a bug that only empty, tiny or contrived input shows. These causes wer
 | Part of an output is padding that nobody reads: ESMFold2 also returns coordinates for empty atom slots, and rounding decides them when the complex has two atoms | Compare only the real entries. See `same_outputs` in `projects/esm/harnesses/fuzz_fold.py` |
 | A formula divides two lengths that are equal at the edge of its range, and rounding makes the ratio larger than 1, so the reference is not a number: two spheres that just touch | Give every ratio the same range check. See `two_atom_area` in `projects/biotite/harnesses/fuzz_surface_points.py` |
 | The text pieces of a generator form a line that no real file has: an indented semicolon in a multi-line CIF text | Count such lines in a sample of real files, then skip them. See `INDENTED` in `projects/biotite/harnesses/fuzz_pdbx.py` |
+| A fast search drops weak candidates by a quick first score, so a limit removes a hit whose final score passes: `-evalue` and `-max_target_seqs` in BLAST+ | Read which stage applies the limit. Report a lost hit only when the quick score passes too. See `pieces` in `projects/blast/harnesses/fuzz_filters.py` |
 
 The daily review closes such issues and fixes their harness: [Reviewing new issues](issue-review.md).
 

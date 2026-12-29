@@ -27,10 +27,11 @@ def test_one_input(data: bytes) -> None:
     s.options += ["-searchsp", "10000000"]
     if limit == "evalue" and (s.program == "tblastx" or s.ungapped):
         # Without gaps, BLAST groups hits and gives each the E-value of its group. A stricter limit drops weak members before the
-        # grouping, so the E-values of the others change, on purpose.
-        s.options += ["-sum_stats", "false"]
-    if limit == "subject_besthit":
-        # The option works on the quick first alignments. With a larger drop-off, these already have their final length and score.
+        # grouping, so the E-values of the others change, on purpose. blastn and blastp cannot turn this off.
+        if s.program in bg.QUERY_CODONS | bg.SUBJECT_CODONS:
+            s.options += ["-sum_stats", "false"]
+    elif limit in ("evalue", "subject_besthit"):
+        # These options work on the quick first alignments. With a larger drop-off, these already have their final length and score.
         s.options += ["-xdrop_gap", "100"]
     value = {"qcov_hsp_perc": [50, 20, 80, 95], "perc_identity": [90, 80, 95, 100], "evalue": [1e-3, 1e-10, 1e-20], "max_hsps": [1, 2, 3],
              "max_target_seqs": [5, 6], "subject_besthit": [None]}[limit]
@@ -76,8 +77,24 @@ def test_one_input(data: bytes) -> None:
             check(not low, f"{s.program} reports hits below -{limit}", "reports a hit below the limit", f"no hit below {value}", low[:3])
             best = [max(rs, key=lambda r: int(r["score"])) for rs in pairs.values()]
             lost = [h for h in (r["hit"] for r in best if margin(r)[0] > margin(r)[1]) if bg.missing([h], list(reported))]
-            if limit == "evalue" and not s.exact_scores:
-                return  # a first look with the plain matrix already drops weak hits, and the final E-value uses another one
+            if limit == "evalue" and (not s.exact_scores or s.ungapped and "-sum_stats" not in s.options):
+                return  # a first look with the plain matrix already drops weak hits, and the final E-value uses another one or a group
+            if lost and limit == "evalue" and "-xdrop_gap" in s.options:
+                # The limit also sets the score that a first piece without gaps needs, so a hit made of weak pieces gets lost, on purpose
+                # (MIN of gap_trigger and cutoff_score_max in blast_parameters.c). A piece that passes the limit by itself always counts.
+                # The factor 0.8 allows for the other statistics of alignments with gaps.
+                at = s.options.index("-xdrop_gap")
+                s.options[at:at + 2] = ["-ungapped"]
+                text = folder.run(*bg.command(s, [*bg.HIT[:6], "bitscore"]))
+                if text is None:
+                    return
+                pieces = [(r["qseqid"], r["sseqid"], *(int(r[f]) for f in bg.HIT[2:6])) for r in bg.rows(text, [*bg.HIT[:6], "bitscore"])
+                          if 1e7 * 2 ** (-0.8 * float(r["bitscore"])) < value]
+                score = {}
+                for r in part:
+                    score[r["hit"][:2]] = max(score.get(r["hit"][:2], 0), r["hit"][6])
+                lost = [h for h in lost if score.get(h[:2], 0) < h[6]
+                        and any(h[:2] == x[:2] and bg.overlap(x, h, 2) > 0.5 and bg.overlap(x, h, 4) > 0.5 for x in pieces)]
             check(not lost, f"{s.program} loses a hit that passes -{limit}", "loses a hit above the limit", lost[:3], "not reported")
         elif limit == "max_hsps":
             # hits with the same score can take each other's place
@@ -92,6 +109,16 @@ def test_one_input(data: bytes) -> None:
                     names.append(r["sseqid"])
                 if names.index(r["sseqid"]) < value:
                     want.append(r["hit"])
+            if not s.exact_scores:
+                # BLAST+ gives every pair of proteins its own matrix, but not to a subject whose quick first E-value is over five times the
+                # limit so far. Such a subject can be better than a reported one, on purpose (EVALUE_STRETCH in redo_alignment.c).
+                got = {(h[0], h[1]) for h in reported}
+                count = {q: min(len(names), value) for q, names in seen.items()}
+                check(reported <= {r["hit"] for r in full},
+                      f"{s.program} reports other hits with -max_target_seqs", "same hits", "hits of the full table", sorted(reported)[:6])
+                check(count == {q: sum(g[0] == q for g in got) for q in seen},
+                      f"{s.program} reports too few or too many subjects with -max_target_seqs", "number of subjects", count, sorted(got)[:6])
+                return
             ties = any(a["evalue"] == b["evalue"] and a["qseqid"] == b["qseqid"] and a["sseqid"] != b["sseqid"] for a, b in zip(full, full[1:]))
             check(ties or set(want) == reported, f"{s.program} does not keep the best subjects with -max_target_seqs", "best subjects", want[:6], sorted(reported)[:6])
         else:

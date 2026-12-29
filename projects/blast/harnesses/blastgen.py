@@ -239,7 +239,7 @@ def hits(text: str) -> list[tuple]:
     return [(q, s, *map(int, rest)) for q, s, *rest in (line.split("\t") for line in text.splitlines() if line)]
 
 
-def _overlap(a, b, i):
+def overlap(a, b, i):
     (a1, a2), (b1, b2) = sorted(a[i:i + 2]), sorted(b[i:i + 2])
     return (min(a2, b2) - max(a1, b1) + 1) / (a2 - a1 + 1)
 
@@ -251,7 +251,7 @@ def missing(want: list[tuple], got: list[tuple]) -> list[tuple]:
     """
     have = set(got)
     return [h for h in want if h not in have and not any(
-        g[:2] == h[:2] and g[6] >= h[6] and _overlap(h, g, 2) > 0.5 and _overlap(h, g, 4) > 0.5 for g in got)]
+        g[:2] == h[:2] and g[6] >= h[6] and overlap(h, g, 2) > 0.5 and overlap(h, g, 4) > 0.5 for g in got)]
 
 
 def matrix(name: str):
