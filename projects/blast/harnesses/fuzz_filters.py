@@ -34,7 +34,9 @@ def test_one_input(data: bytes) -> None:
             s.options += ["-sum_stats", "false"]
     elif limit in ("evalue", "subject_besthit"):
         # These options work on the quick first alignments. With a larger drop-off, these already have their final length and score.
-        s.options += ["-xdrop_gap", "100"]
+        # A gap of 30 letters can cost more than the default of the final alignment (100 bits). Then only a chance hit between two pieces
+        # joins them, and a stricter limit drops it, on purpose.
+        s.options += ["-xdrop_gap", "1000", "-xdrop_gap_final", "1000"]
     value = {"qcov_hsp_perc": [50, 20, 80, 95], "perc_identity": [90, 80, 95, 100], "evalue": [1e-3, 1e-10, 1e-20], "max_hsps": [1, 2, 3],
              "max_target_seqs": [5, 6], "subject_besthit": [None]}[limit]
     value = p.pick(value)

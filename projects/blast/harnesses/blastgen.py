@@ -248,18 +248,20 @@ def missing(want: list[tuple], got: list[tuple]) -> list[tuple]:
     """Hits of ``want`` that ``got`` lacks, without those that share their place with a hit at least as good.
 
     BLAST+ drops one of two alignments of the same place, and which of two equal ones it keeps can depend on the order of the search.
+    Two equal ones can differ much in length, when the gain of the longer part pays exactly for its gaps and mismatches.
     """
     have = set(got)
     return [h for h in want if h not in have and not any(
-        g[:2] == h[:2] and g[6] >= h[6] and overlap(h, g, 2) > 0.5 and overlap(h, g, 4) > 0.5 for g in got)]
+        g[:2] == h[:2] and g[6] >= h[6] and all(max(overlap(h, g, i), overlap(g, h, i)) > 0.5 for i in (2, 4)) for g in got)]
 
 
 def pieces(folder: Folder, s: Search, bits: float) -> list[tuple] | None:
     """The hits of ``s`` without gaps from this score on, or None when the program refuses the search. BLAST+ builds every hit on such a piece."""
     options = list(s.options)
-    if "-xdrop_gap" in options:
-        at = options.index("-xdrop_gap")
-        del options[at:at + 2]
+    for name in ("-xdrop_gap", "-xdrop_gap_final"):
+        if name in options:
+            at = options.index(name)
+            del options[at:at + 2]
     if "-ungapped" not in options:
         options.append("-ungapped")
     fields = [*HIT[:6], "bitscore"]
