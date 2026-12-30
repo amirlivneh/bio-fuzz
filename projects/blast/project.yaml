@@ -3,9 +3,10 @@ display_name: BLAST+
 description: NCBI's sequence search programs (blastn, blastp, blastx, tblastn, tblastx) and their database tools, written in C++.
 repo: https://github.com/ncbi/ncbi-cxx-toolkit-public
 branch: main
-# BLAST+ is a set of programs, not a Python package. The harnesses start the programs of NCBI's newest release, because a
-# build from source takes hours. So there is no line coverage, and `biofuzz bisect` has no older versions to try.
+# BLAST+ is a set of programs, not a Python package. The harnesses start the programs of NCBI's newest release, because those
+# are what people use. `biofuzz bisect` has no older versions to try.
 release_command: blastn -version
+coverage_build: python projects/blast/build_coverage.py  # the same release, only for the line coverage after fuzzing
 packages: [ncbi_blast]
 install:
   - python projects/blast/install.py  # the newest release from NCBI's server

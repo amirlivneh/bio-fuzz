@@ -10,6 +10,9 @@ the latest commit of its default branch, restores the target's corpus from the *
 saves the corpus under a new cache key and prunes older ones. A manual run can pick a project and
 the fuzzing time.
 
+For released programs (`coverage_build:` in project.yaml), the `coverage-programs` job ([coverage-programs.yml](../.github/workflows/coverage-programs.yml)) first builds the same release with programs
+that record their lines. It does this once per release and keeps the result in the Actions cache.
+
 The `bisect` job ([bisect.yml](../.github/workflows/bisect.yml)) then looks for the upstream commit that
 introduced each open issue's bug, for up to 2 hours per project. It skips issues that have an answer. Run
 the `bisect` workflow by hand to search now, with more shards for a large backlog.

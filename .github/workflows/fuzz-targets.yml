@@ -61,6 +61,28 @@ jobs:
           biofuzz show projects/${{ matrix.project }} --commit ${{ matrix.commit }} \
             | jq -r '.install[]' | while read -r cmd; do echo "+ $cmd"; bash -ec "$cmd" || { sleep 30; bash -ec "$cmd"; }; done  # a second try: GitHub sometimes refuses a clone
 
+      # Released programs do not record which lines run. A second build of the same release does (coverage-programs in fuzz.yml).
+      - name: Look for a coverage build
+        id: programs
+        run: |
+          build=$(biofuzz show projects/${{ matrix.project }} | jq -r .coverage_build)
+          if [ -n "$build" ]; then echo "key=programs-${{ matrix.project }}-$ImageOS-$($build --version)-" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Restore the coverage build
+        id: restore-programs
+        if: steps.programs.outputs.key != ''
+        uses: actions/cache/restore@v6
+        with:
+          path: coverage-programs/${{ matrix.project }}
+          key: ${{ steps.programs.outputs.key }}${{ hashFiles(format('projects/{0}/build_coverage.py', matrix.project)) }}
+
+      - name: Install the LLVM tools that read its data
+        if: steps.restore-programs.outputs.cache-hit == 'true'
+        continue-on-error: true
+        run: |
+          version=$(cat coverage-programs/${{ matrix.project }}/llvm)
+          command -v "llvm-cov-$version" || { sudo apt-get update -q && sudo apt-get install -y -q "llvm-$version"; }
+
       - name: Restore corpus
         uses: actions/cache/restore@v6
         with:

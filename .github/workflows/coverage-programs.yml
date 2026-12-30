@@ -1,0 +1,58 @@
+# Build released programs once more, so that they record which of their lines run (biofuzz/programs.py). The continuous-fuzzing
+# workflow (fuzz.yml) calls this before it fuzzes. One build serves all runs until the next release: the Actions cache keeps it.
+# Run it by hand to make a missing build now.
+
+name: coverage-programs
+
+on:
+  workflow_call:
+    inputs:
+      builds:
+        description: JSON list of {project, python, build}, where build is coverage_build of project.yaml
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      builds:
+        description: JSON list of {project, python, build}, where build is coverage_build of project.yaml
+        default: '[{"project": "blast", "python": "3.12", "build": "python projects/blast/build_coverage.py"}]'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.project }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.builds) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - id: key  # the same key as in fuzz-targets.yml
+        run: echo "key=programs-${{ matrix.project }}-$ImageOS-$(${{ matrix.build }} --version)-" >> "$GITHUB_OUTPUT"
+      - name: Look for this release in the cache
+        id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: coverage-programs/${{ matrix.project }}
+          key: ${{ steps.key.outputs.key }}${{ hashFiles(format('projects/{0}/build_coverage.py', matrix.project)) }}
+          lookup-only: true
+      - name: Build
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q clang-18 llvm-18 libclang-rt-18-dev
+          ${{ matrix.build }} "coverage-programs/${{ matrix.project }}" > build.log 2>&1 || { grep -n -i "error" build.log | tail -40; tail -60 build.log; exit 1; }
+          du -sh coverage-programs/*/*
+      - name: Save the build
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: coverage-programs/${{ matrix.project }}
+          key: ${{ steps.key.outputs.key }}${{ hashFiles(format('projects/{0}/build_coverage.py', matrix.project)) }}

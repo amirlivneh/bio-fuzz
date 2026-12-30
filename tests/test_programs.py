@@ -1,0 +1,62 @@
+"""Line coverage of released programs, from a second build that records its lines."""
+
+import json
+
+from biofuzz import campaign, programs
+from biofuzz.project import load_project
+from conftest import FIXTURES
+
+LCOV = """SF:/build/c++/src/algo/blast/a.c
+FN:1,main
+DA:1,5
+DA:2,0
+DA:4,18446744073709551615
+end_of_record
+SF:/build/c++/src/app/../algo/blast/b.c
+DA:7,0
+end_of_record
+SF:/usr/include/c++/13/vector
+DA:9,1
+end_of_record
+"""
+
+
+def _build(tmp_path):
+    build = tmp_path / "coverage-programs" / "toy"
+    (build / "bin").mkdir(parents=True)
+    (build / "source/src/algo/blast").mkdir(parents=True)
+    (build / "source/src/algo/blast/a.c").write_text("int main() {\n  if (a<b) return 1;\n\n  return 0;\n")
+    (build / "root").write_text("/build/c++")
+    (build / "llvm").write_text("18")
+    return build
+
+
+def test_lcov_lines_of_the_project_only():
+    assert programs.parse_lcov(LCOV, "/build/c++") == {"src/algo/blast/a.c": ({1, 4}, {2}), "src/algo/blast/b.c": (set(), {7})}
+
+
+def test_programs_are_measured_like_a_package(tmp_path, monkeypatch):
+    """Lines that run when a program only starts count as import lines, and the report shows the source."""
+    _build(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    lines = programs.parse_lcov(LCOV, "/build/c++")
+    monkeypatch.setattr(programs, "read_lines", lambda build, profiles: {"src/algo/blast/a.c": ({1}, {2, 4})} if profiles.name == "started" else lines)
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    (corpus / "x").write_bytes(b"abc")
+    project = load_project(FIXTURES / "projects" / "toy")
+    project.release_command = "toy -version"
+    stats = campaign.measure_coverage(project, "ratio", corpus, tmp_path / "coverage-programs/toy/bin", tmp_path)
+    assert (stats["lines_covered"], stats["lines_total"], stats["lines_import"], stats["reach_pct"]) == (2, 4, 1, 33.333)
+    files = json.loads((tmp_path / "coverage.json").read_text())["files"]
+    assert files["src/algo/blast/a.c"] == {"executed": [1, 4], "missing": [2], "import": [1]}
+    page = (tmp_path / "coverage-html/0.html").read_text()
+    assert "<b>    1 int main() {\n</b><i>    2   if (a&lt;b) return 1;\n</i>    3 \n<b>    4   return 0;\n</b>" in page
+    assert not (tmp_path / "coverage-html/1.html").exists()  # nothing ran in b.c: only listed
+
+
+def test_no_coverage_build_means_no_numbers(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    project = load_project(FIXTURES / "projects" / "toy")
+    project.release_command = "toy -version"
+    assert campaign.measure_coverage(project, "ratio", tmp_path, tmp_path, tmp_path) == {}

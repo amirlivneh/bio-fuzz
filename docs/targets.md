@@ -358,8 +358,10 @@ Every Scanpy target fuzzes the settings preset too (`scanpy-v1` and `scanpy-v2-p
 
 **BLAST+**:
 
-The harnesses start the programs of NCBI's newest release with drawn sequences and documented options. There is no line coverage,
-because the programs are compiled. The fuzzer is steered by the options, the exit codes and the kinds of hits.
+The harnesses start the programs of NCBI's newest release with drawn sequences and documented options. The fuzzer
+is steered by the options, the exit codes and the kinds of hits, because the released programs do not record their lines. The line
+coverage on the dashboard comes from a second build of the same release, which replays the corpus after fuzzing
+([`biofuzz/programs.py`](../biofuzz/programs.py)). It counts BLAST's own code, not the rest of NCBI's C++ toolkit.
 
 | Target | What it checks |
 | --- | --- |

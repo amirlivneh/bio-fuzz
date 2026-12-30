@@ -18,7 +18,8 @@
    renamed_parameters: {new: old}  # optional: lets `biofuzz bisect` call older versions
    targets:                     # optional per-target settings
      slow_target: {timeout: 120, max_seconds: 12600, workers: 2, plateau_seconds: 0, dict: smiles}
-   release_command: mytool --version  # only for released programs that are not a Python package: no coverage and no bisect (projects/blast)
+   release_command: mytool --version  # only for released programs that are not a Python package: no bisect (projects/blast)
+   coverage_build: python projects/mytool/build_coverage.py  # optional, with release_command: builds programs that record their lines (biofuzz/programs.py)
    known_issues: []             # optional: findings tracked elsewhere
    ```
 

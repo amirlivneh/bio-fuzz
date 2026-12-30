@@ -268,7 +268,7 @@ function render(app, history, allRuns, meta, gaps, pct) {
     <div class="tile"><div class="label">Inputs executed${history.length === allRuns.length ? ", all runs" : " in this time range"}</div><div class="value">${fmtInt(totalExecs)}</div>
       <div class="delta">${history.length} run${history.length === 1 ? "" : "s"} since ${fmtDate(history[0].date)} · ${last.run_url ? `<a href="${esc(last.run_url)}">last run</a>` : "last run"} ${fmtDateTime(last.date)}</div></div>
   </div>
-  <div class="grid">${card("Reached by fuzzing, by project", "Share of each project's lines that some target's corpus executes, leaving out the lines that run merely because the package is imported (every def, class and module-level statement). Union over targets, measured with coverage.py.", pSeries)}</div>`;
+  <div class="grid">${card("Reached by fuzzing, by project", "Share of each project's lines that some target's corpus executes, leaving out the lines that run merely because the package is imported (every def, class and module-level statement) or the program starts. Union over targets, measured with coverage.py, or with LLVM for BLAST+.", pSeries)}</div>`;
 
   const perProject = [];
   for (const p of projects) {

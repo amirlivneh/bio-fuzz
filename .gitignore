@@ -13,3 +13,4 @@ upstream/
 /slow-unit-*
 # Files that sc.tl.sim writes while a Scanpy harness runs
 /write/
+/coverage-programs/

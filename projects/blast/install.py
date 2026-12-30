@@ -1,4 +1,7 @@
-"""Install the programs of the newest BLAST+ release next to this Python. Usage: python projects/blast/install.py"""
+"""Install the programs of the newest BLAST+ release next to this Python. Usage: python projects/blast/install.py
+
+``build_coverage.py`` builds the same release from source, to measure which lines the searches reach.
+"""
 
 import hashlib
 import os
@@ -15,21 +18,31 @@ LATEST = "https://ftp.ncbi.nlm.nih.gov/blast/executables/blast+/LATEST/"
 PROGRAMS = {"blastn", "blastp", "blastx", "tblastn", "tblastx", "makeblastdb", "blastdbcmd", "blastdb_aliastool", "blast_formatter"}
 
 
+def newest(ending: str) -> str:
+    """The file of the newest release on NCBI's server whose name ends this way, for example ``ncbi-blast-2.17.0+-src.tar.gz``."""
+    page = urllib.request.urlopen(LATEST, timeout=60).read().decode()
+    return re.search(rf'"(ncbi-blast-[\d.]+\+-{ending})"', page).group(1)
+
+
+def download(name: str, folder: Path) -> Path:
+    archive, digest = folder / name, hashlib.md5()
+    with urllib.request.urlopen(LATEST + name, timeout=60) as src, open(archive, "wb") as dst:
+        while block := src.read(1 << 20):
+            digest.update(block)
+            dst.write(block)
+    wanted = urllib.request.urlopen(LATEST + name + ".md5", timeout=60).read().decode().split()[0]
+    if digest.hexdigest() != wanted:
+        raise SystemExit(f"{name}: the download is damaged")
+    return archive
+
+
 def main() -> None:
     system = {"Linux": "linux", "Darwin": "macosx"}[platform.system()]
     machine = {"x86_64": "x64", "arm64": "aarch64"}.get(platform.machine(), platform.machine())
-    page = urllib.request.urlopen(LATEST, timeout=60).read().decode()
-    name = re.search(rf'"(ncbi-blast-[\d.]+\+-{machine}-{system}\.tar\.gz)"', page).group(1)
+    name = newest(rf"{machine}-{system}\.tar\.gz")
     bin_dir = Path(sys.executable).parent
     with tempfile.TemporaryDirectory() as tmp:
-        archive, digest = Path(tmp, name), hashlib.md5()
-        with urllib.request.urlopen(LATEST + name, timeout=60) as src, open(archive, "wb") as dst:
-            while block := src.read(1 << 20):
-                digest.update(block)
-                dst.write(block)
-        wanted = urllib.request.urlopen(LATEST + name + ".md5", timeout=60).read().decode().split()[0]
-        if digest.hexdigest() != wanted:
-            raise SystemExit(f"{name}: the download is damaged")
+        archive = download(name, Path(tmp))
         with tarfile.open(archive) as tar:
             for member in tar:
                 program = os.path.basename(member.name)

@@ -33,9 +33,10 @@ import sys
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import asserts, bugs, harness, search
+from . import asserts, bugs, harness, programs, search
 from .project import Project
 
 DONE_RE = re.compile(r"#(\d+)\s+(?:DONE|INITED|NEW|REDUCE|pulse)\s+cov: (\d+) ft: (\d+) corp: (\d+)/")
@@ -574,10 +575,10 @@ def measure_coverage(project: Project, target: str, corpus: Path, seeds: Path, o
     nothing still "covers" a third of a typical project. The harness is therefore also run on no
     inputs at all; the lines that run executes are the *import baseline*. ``lines_fuzzed`` counts
     only lines beyond the baseline, out of ``lines_reachable`` (all lines minus the baseline), and
-    that ratio (``reach_pct``) is what the dashboard leads with. Programs have no Python lines to measure.
+    that ratio (``reach_pct``) is what the dashboard leads with. For released programs, see :mod:`biofuzz.programs`.
     """
     if project.release_command:
-        return {"lines_covered": 0, "lines_total": 0, "line_pct": 0.0}
+        return _measure_programs(project, target, [corpus, seeds], out)
     cov = [sys.executable, "-m", "coverage"]
     with tempfile.TemporaryDirectory() as tmp_s:
         tmp = Path(tmp_s)
@@ -607,19 +608,63 @@ def measure_coverage(project: Project, target: str, corpus: Path, seeds: Path, o
         return next((p + "/" + norm.rsplit(f"/{p}/", 1)[1] for p in project.packages if f"/{p}/" in norm), norm)
 
     baseline = {rel(f): set(info["executed_lines"]) for f, info in base_raw["files"].items()}
-    files, fuzzed, imported = {}, 0, 0
-    for fname, info in raw["files"].items():
-        r = rel(fname)
-        imp = sorted(baseline.get(r, set()) & set(info["executed_lines"]))
-        files[r] = {"executed": info["executed_lines"], "missing": info["missing_lines"], "import": imp}
-        imported += len(imp)
-        fuzzed += len(info["executed_lines"]) - len(imp)
+    return _write_coverage(out, {rel(f): (info["executed_lines"], info["missing_lines"]) for f, info in raw["files"].items()}, baseline)
+
+
+def _write_coverage(out: Path, lines: dict, baseline: dict[str, set[int]]) -> dict:
+    """Write coverage.json from the (executed, missing) lines per file; return the totals for stats.json."""
+    files = {name: {"executed": sorted(ran), "missing": sorted(missed), "import": sorted(baseline.get(name, set()) & set(ran))}
+             for name, (ran, missed) in lines.items()}
     (out / "coverage.json").write_text(json.dumps({"files": files}))
-    t = raw["totals"]
-    reachable = t["num_statements"] - imported
-    return {"lines_covered": t["covered_lines"], "lines_total": t["num_statements"],
-            "line_pct": round(t["percent_covered"], 3), "lines_import": imported, "lines_fuzzed": fuzzed,
-            "lines_reachable": reachable, "reach_pct": round(100.0 * fuzzed / reachable, 3) if reachable else 0.0}
+    covered = sum(len(f["executed"]) for f in files.values())
+    total = covered + sum(len(f["missing"]) for f in files.values())
+    imported = sum(len(f["import"]) for f in files.values())
+    fuzzed, reachable = covered - imported, total - imported
+    return {"lines_covered": covered, "lines_total": total, "line_pct": round(100.0 * covered / total, 3) if total else 0.0,
+            "lines_import": imported, "lines_fuzzed": fuzzed, "lines_reachable": reachable,
+            "reach_pct": round(100.0 * fuzzed / reachable, 3) if reachable else 0.0}
+
+
+def _measure_programs(project: Project, target: str, roots: list[Path], out: Path) -> dict:
+    """Replay the corpus with the programs of the coverage build (:mod:`biofuzz.programs`), one replay per CPU."""
+    build = programs.folder(project)
+    if build is None:
+        print("no coverage build of the programs on this machine: no line coverage", flush=True)
+        return {}
+    inputs = sorted(p for root in roots for p in root.iterdir() if p.is_file())
+    shards = max(1, min(os.cpu_count() or 1, len(inputs)))
+    limit = float(project.option(target, "coverage_seconds", COVERAGE_SECONDS))
+    with tempfile.TemporaryDirectory() as tmp_s:
+        tmp = Path(tmp_s)
+        started, searched = tmp / "started", tmp / "searched"
+        started.mkdir()
+        searched.mkdir()
+        programs.start_all(build, started)
+        env = {**_env(project, target, tmp / "ignored"), **programs.environment(build, searched)}
+
+        def replay(shard: int) -> None:
+            part = tmp / f"inputs-{shard}"
+            part.mkdir()
+            for i, path in enumerate(inputs[shard::shards]):
+                (part / f"{i:06}").symlink_to(path)
+            res = _run_bounded([*_harness_cmd(project, target), "--replay", str(part)], env, limit, _idle_limit(project, target))
+            if res.returncode != 0:
+                print(f"coverage replay {shard + 1} of {shards} stopped with code {res.returncode}: the rest of its inputs is not counted\n"
+                      + res.stdout[-1000:] + res.stderr[-2000:], flush=True)
+
+        with ThreadPoolExecutor(shards) as pool:
+            list(pool.map(replay, range(shards)))
+        try:
+            lines, baseline = programs.read_lines(build, searched), programs.read_lines(build, started) or {}
+        except (OSError, RuntimeError) as e:  # LLVM tools are missing or of another version: keep the results of the fuzzing
+            print(f"no line coverage: {e}", flush=True)
+            return {}
+        if lines is None:
+            print("no line coverage: the coverage replay started no program", flush=True)
+            return {}
+    programs.write_html(build, lines, out / "coverage-html",
+                        f"{project.display_name or project.name} / {target}: lines reached by the fuzzing corpus")
+    return _write_coverage(out, lines, {name: ran for name, (ran, _) in baseline.items()})
 
 
 def _merge_worker_findings(findings: Path) -> None:

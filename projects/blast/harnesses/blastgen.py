@@ -32,7 +32,9 @@ CODES = [1, 2, 4, 5, 11]
 _COMPLEMENT = str.maketrans("ACGTRYSWKMBDHVN", "TGCAYRSWMKVHDBN")
 _CODON = {}
 # BLAST+ sends usage statistics to NCBI unless this is off.
-ENV = {**os.environ, "BLAST_USAGE_REPORT": "false", "PATH": os.pathsep.join([str(Path(sys.executable).parent), os.environ.get("PATH", "")])}
+# The coverage replay sets BIOFUZZ_PROGRAMS to the folder of the programs that record their lines (biofuzz/programs.py).
+_FOLDERS = [os.environ.get("BIOFUZZ_PROGRAMS", ""), str(Path(sys.executable).parent), os.environ.get("PATH", "")]
+ENV = {**os.environ, "BLAST_USAGE_REPORT": "false", "PATH": os.pathsep.join(filter(None, _FOLDERS))}
 WORK = "/dev/shm" if os.access("/dev/shm", os.W_OK) else None
 
 
