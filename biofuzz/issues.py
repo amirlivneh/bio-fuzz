@@ -8,9 +8,8 @@ key are kept as hidden markers in the issue body, so later runs find the issue a
 * closed as completed: the bug is back, so the issue is reopened with a comment (*regressed*).
 * closed as not planned: left alone (*ignored*).
 * no issue: one is opened (*new*), labelled ``fuzz-finding``, ``project: <name>``,
-  ``priority: high|mid|low`` and ``triage: unverified``. Priority follows the evidence (kind of
-  failure, whether the project rejected the input on purpose, whether default settings suffice).
-  Later runs do not change it.
+  and ``triage: unverified``. It has no priority: the review that verifies the issue sets the
+  ``priority: high|mid|low`` label (docs/issue-review.md). bio-fuzz never sets or changes it.
 
 Triage moves through the ``triage:`` labels: unverified, then llm-verified (set by the daily review) or
 human-verified (set by a person only), upstream-candidate, reported-upstream, fixed-upstream.
@@ -58,7 +57,6 @@ NO_ASSERT = "This script has no `assert`. The correct result is described above.
 # Issues from before 2026-12-29 have this section about the releases that a bug affects. New issues do not get it.
 _UPSTREAM_STATUS_RE = re.compile(r"<!-- biofuzz-readiness:start -->.*?<!-- biofuzz-readiness:end -->", re.DOTALL)
 _BISECT_RE = re.compile(r"<!-- biofuzz-bisect:start (\w*) -->.*?<!-- biofuzz-bisect:end -->", re.DOTALL)
-_ORDER = ["low", "mid", "high"]
 BEHAVIOR_CHANGE = "behavior change: "  # closed issues about a difference between two versions, which are no longer filed
 CLOSE_AFTER_PASSES = 3  # passing runs in a row before an issue is closed as fixed
 _PASSES_RE = re.compile(r"<!-- biofuzz-passes: (\d+) -->")
@@ -87,23 +85,6 @@ _FIRST_SEEN_RE = re.compile(r"^- First seen: (.*)$", re.MULTILINE)
 FUZZER_URL = "https://github.com/amirlivneh/bio-fuzz"
 
 Api = Callable[[str, str, Optional[dict]], object]
-
-def priority(finding: dict) -> str:
-    """Priority from the evidence available when the finding is filed.
-
-    A wrong result is high (the harness may say otherwise). A crash is mid; low when the project
-    raised the error on purpose (input validation); high when no setting had to leave its default,
-    because then ordinary use hits it. Hangs and memory are low, native crashes mid.
-    """
-    kind, base = finding.get("kind"), finding.get("priority", "mid")
-    if kind != "crash":
-        return base
-    if finding.get("validation"):
-        return "low"
-    if finding.get("settings") and not finding.get("non_default"):
-        return "high"
-    return base
-
 
 def evidence_labels(finding: dict) -> list[str]:
     out = []
@@ -223,7 +204,6 @@ def body(report: dict, finding: dict, run_url: str, first_seen: str = "", hits: 
          upstream_status: str = "", how_found: str = "",
          lookalikes: list[int] | None = None) -> str:
     project, target, kind = report["project"], finding["target"], finding["kind"]
-    prio = priority(finding)
     display = report.get("display_name") or project
     lines = [
         f"<!-- {MARKER}: {signature(project, finding)} -->",
@@ -231,7 +211,7 @@ def body(report: dict, finding: dict, run_url: str, first_seen: str = "", hits: 
         f"<!-- biofuzz-format: {FORMAT_VERSION} -->",
         f"<!-- biofuzz-input: {finding.get('input_b64', '')} -->",
         f"> Found by [bio-fuzz]({FUZZER_URL}) while fuzzing {display}'s `{target}` target. "
-        f"Kind: **{KIND_TEXT.get(kind, kind)}**, priority: **{prio}**. Not filed upstream.",
+        f"Kind: **{KIND_TEXT.get(kind, kind)}**. Not filed upstream.",
         "",
         "### What goes wrong",
         "",
@@ -489,7 +469,7 @@ def file_issues(report: dict, api: Api, run_url: str = "", dry_run: bool = False
     if not dry_run:
         ensure_labels(api, project)
     tracker, opened = Tracker(_list_issues(api)), {}
-    for f in sorted(findings, key=lambda f: (-_ORDER.index(priority(f)), -int(f.get("hits", 1)))):
+    for f in sorted(findings, key=lambda f: -int(f.get("hits", 1))):
         sig = signature(project, f)
         if f.get("suppressed"):
             done["suppressed"].append((sig, f["suppressed"].get("link", "")))
@@ -518,7 +498,7 @@ def file_issues(report: dict, api: Api, run_url: str = "", dry_run: bool = False
         if issue is None:
             for place in (func, file):
                 opened[place] = opened.get(place, 0) + 1
-            log(f"open [{f.get('priority')}]: {title(project, f)}")
+            log(f"open: {title(project, f)}")
             url, how, found_label = "", "", []
             if not tests:
                 tests.append(earlier())
@@ -527,7 +507,7 @@ def file_issues(report: dict, api: Api, run_url: str = "", dry_run: bool = False
             how, found_label = "\n".join(search.section(*about)), [search.LABELS[search.verdict(*about)[0]][0]]
             log(f"  {search.verdict(*about)[1]}")
             if not dry_run:
-                labels = [LABEL, f"project: {project}", f"priority: {priority(f)}", UNVERIFIED_LABEL,
+                labels = [LABEL, f"project: {project}", UNVERIFIED_LABEL,
                           *evidence_labels(f), *found_label]
                 text = body(report, f, run_url, how_found=how, lookalikes=tracker.lookalikes(project, f))
                 new = api("POST", "issues", {"title": title(project, f), "body": add_variants(text, f["target"], f.get("variants") or {}),

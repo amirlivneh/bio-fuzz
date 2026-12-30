@@ -57,7 +57,7 @@ def test_one_input(data: bytes) -> None:
             space["first"] != space["second"], "Creating a DataLoader starts the random numbers of PyTorch from the beginning again", check="loader seeds: new loader", expected="new random numbers",
             got=dict(before=space["first"], after=space["second"]),
             why="DataLoader restores the generator with its initial seed, not with its state. A program that creates a validation loader in every epoch gets the same dropout and the same noise in "
-            "every epoch.", priority=harness.MID,
+            "every epoch.",
         )
         return
     name = p.pick(sorted(DATASETS))
@@ -80,7 +80,7 @@ def test_one_input(data: bytes) -> None:
     harness.check(
         space["different"] == len(space["values"]), "Loader processes repeat the same random changes for their images", check="loader seeds: processes", expected=len(space["values"]),
         got=space["different"], why="worker_init_fn gives each process its own seed, but set_rnd stops at a dataset that is Randomizable itself and never reaches its transforms. So each process and "
-        "each epoch repeats the same rotations, crops and noise, and training sees far fewer variations.", priority=harness.HIGH,
+        "each epoch repeats the same rotations, crops and noise, and training sees far fewer variations.",
     )
 
 

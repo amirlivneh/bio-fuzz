@@ -42,7 +42,7 @@ from .project import Project
 DONE_RE = re.compile(r"#(\d+)\s+(?:DONE|INITED|NEW|REDUCE|pulse)\s+cov: (\d+) ft: (\d+) corp: (\d+)/")
 EXECS_RE = re.compile(r"stat::number_of_executed_units: (\d+)")
 FRAME_RE = re.compile(r'File "([^"]+)", line (\d+) in (\S+)')
-ARTIFACT_KINDS = {"crash-": ("native-crash", "mid"), "timeout-": ("hang", "low"), "oom-": ("out-of-memory", "low")}
+ARTIFACT_KINDS = {"crash-": "native-crash", "timeout-": "hang", "oom-": "out-of-memory"}
 RSS_RE = re.compile(r"#(\d+)\s+\S+\s+cov: .*? rss: (\d+)Mb")
 MAX_RESTARTS = 100
 # Stop a target early when no worker has found new coverage for this long (a saturated target
@@ -420,7 +420,7 @@ HEAP_DAMAGE = re.compile(r"^(?:(?:free|malloc|realloc|munmap_chunk|malloc_consol
 
 def classify_artifact(project: Project, target: str, path: Path) -> dict:
     """Replay a libFuzzer crash/timeout/oom input and turn it into a finding record."""
-    kind, priority = next((v for k, v in ARTIFACT_KINDS.items() if path.name.startswith(k)), ("native-crash", "mid"))
+    kind = next((v for k, v in ARTIFACT_KINDS.items() if path.name.startswith(k)), "native-crash")
     unit = int(project.option(target, "timeout", 25))
     env = _env(project, target, None)
     env["BIOFUZZ_HANG_SECONDS"] = str(unit)
@@ -459,7 +459,6 @@ def classify_artifact(project: Project, target: str, path: Path) -> dict:
         "target": target,
         "kind": kind,
         "signature": sig,
-        "priority": priority,
         "exception": "",
         "message": f"libFuzzer reported {path.name.split('-')[0]}",
         "traceback": err[-8000:],
@@ -870,7 +869,7 @@ def run_target(project: Project, target: str, seconds: int, corpus_root: Path, o
                         a.unlink()
                         continue
                     rec["found"] = record.failure(a.read_bytes(), new_inputs)
-                    print(f"*** FINDING [{rec['priority']}] {rec['signature']} (libFuzzer {a.name}); "
+                    print(f"*** FINDING {rec['signature']} (libFuzzer {a.name}); "
                           "restarting for the time left", flush=True)
                     with lock:
                         _merge_native(findings, rec)
@@ -952,7 +951,7 @@ def run_target(project: Project, target: str, seconds: int, corpus_root: Path, o
         "corpus_files": files,
         "corpus_bytes": size,
         **cov,
-        "findings": [{k: f.get(k) for k in ("signature", "kind", "priority", "hits", "suppressed")} for f in found],
+        "findings": [{k: f.get(k) for k in ("signature", "kind", "hits", "suppressed")} for f in found],
     }
     (out / "stats.json").write_text(json.dumps(stats, indent=2))
     return stats

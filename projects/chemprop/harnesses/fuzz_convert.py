@@ -81,8 +81,8 @@ METRICS = {"regression": ["rmse", "mae", "mse", "r2"], "classification": ["auc",
 LOSSES = {"regression": ["mse", "bounded_mse"], "classification": ["binary_cross_entropy", "mcc"]}
 
 
-def check(cond, summary, name, expected=None, got=None, priority=harness.HIGH):
-    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=WHY, priority=priority)
+def check(cond, summary, name, expected=None, got=None):
+    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=WHY)
 
 
 def weights(p, *shape):
@@ -263,11 +263,11 @@ def mode_v1(p):
     check(hparams["warmup_epochs"] == args.warmup_epochs and hparams["max_lr"] == args.max_lr,
           "The converted model does not keep the learning rate settings of the chemprop 1 model",
           "converted learning rate settings", (args.warmup_epochs, args.max_lr),
-          (hparams["warmup_epochs"], hparams["max_lr"]), priority=harness.LOW)
+          (hparams["warmup_epochs"], hparams["max_lr"]))
     want_weights = getattr(args, "target_weights", None) or [1.0] * n_tasks
     got_weights = model.predictor.criterion.task_weights.flatten().tolist()
     check(np.allclose(got_weights, want_weights), "The converted model does not keep the task weights of the chemprop 1 "
-          "model", "converted task weights", want_weights, got_weights, priority=harness.MID)
+          "model", "converted task weights", want_weights, got_weights)
 
 
 def run_convert(argv):
@@ -299,8 +299,7 @@ def mode_example(p):
             os.chdir(cwd)
         out = WORK / (source.stem + "_v2.pt")
         check(out.exists(), "chemprop convert without an output path does not write <input name>_v2.pt in the current "
-              "folder, the name its help text gives", "default output name", out.name, sorted(f.name for f in WORK.iterdir()),
-              priority=harness.MID)
+              "folder, the name its help text gives", "default output name", out.name, sorted(f.name for f in WORK.iterdir()))
     else:
         run_convert(["-c", "v1_to_v2", "-i", str(source), "-o", str(out)])
     model = MPNN.load_from_checkpoint(out, map_location="cpu")
@@ -406,7 +405,7 @@ def mode_v2_0(p):
     want_metrics = [type(m).__name__ for m in model.metrics]
     got_metrics = [type(m).__name__ for m in loaded.metrics]
     check(want_metrics == got_metrics, "A chemprop 2.0 model file converted to 2.1 loads with different metrics",
-          "2.0 to 2.1 metrics", want_metrics, got_metrics, priority=harness.MID)
+          "2.0 to 2.1 metrics", want_metrics, got_metrics)
     old.unlink(missing_ok=True)
     new.unlink(missing_ok=True)
 
@@ -439,7 +438,7 @@ def mode_export(p):
               f"tensors has a different {key}", "rebuilt graph tensors", key, keys)
     handles = add_export_checks(model)
     check(len(handles) == (1 if batch_norm else 0), "add_export_checks does not add one check per batch norm layer",
-          "export checks", 1 if batch_norm else 0, len(handles), priority=harness.LOW)
+          "export checks", 1 if batch_norm else 0, len(handles))
     with torch.no_grad():
         want, got = model(bmg).numpy(), model(rebuilt).numpy()
     for handle in handles:

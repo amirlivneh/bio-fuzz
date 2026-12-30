@@ -54,10 +54,9 @@ def test_one_input(data: bytes) -> None:
     got = space["found"]
     harness.feature("ingest", settings, own, isinstance(got, str))
     harness.check(not isinstance(got, str), "ingest fails if the neighbor graph of the reference was made with n_pcs=0", check="label transfer without PCA",
-                  expected="labels", got=got, priority=harness.MID,
+                  expected="labels", got=got,
                   why="n_pcs=0 is the documented way to find neighbors with the expression values. ingest reads it as a PCA with 0 components.")
     harness.check(got >= 0.9, "ingest gives wrong labels if the query has its own PCA", check="label transfer with own PCA", expected="at least 0.9 of the labels right", got=got,
-                  priority=harness.HIGH,
                   why="If the neighbor graph of the reference was made with use_rep='X_pca', ingest takes X_pca of the query instead of a projection on the PCA of the reference. "
                       "The axes of the two PCAs have another meaning, so many cells get the label of another type, without a warning.")
 

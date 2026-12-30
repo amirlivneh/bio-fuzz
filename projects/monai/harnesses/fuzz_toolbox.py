@@ -1004,7 +1004,7 @@ def profiling_ranges(p, rng):
                 pass
             pushes, pops = sum(event[0] == "push" for event in events), sum(event[0] == "pop" for event in events)
             harness.check(pushes == pops, "A profiling range stays open when the marked call raises an error", check="ranges: a failing call closes its range", expected=f"{pushes} closed ranges",
-                          got=f"{pops} closed ranges", why=why, priority=harness.LOW)
+                          got=f"{pops} closed ranges", why=why)
     finally:
         nvtx_module._nvtx = old
 
@@ -1217,7 +1217,7 @@ def mode_mixing(p):
             want = torch.as_tensor(t.mixer.apply(before[key]))
             harness.check(torch.equal(got, want), "CutMixd without label_keys returns the images as they were: no region comes from the partner sample" if not with_label
                           else "CutMixd does not cut the drawn region into the image", check="mixing: cutmix image", expected=want.flatten()[:8].tolist(),
-                          got=got.flatten()[:8].tolist(), why=why, priority=harness.MID)
+                          got=got.flatten()[:8].tolist(), why=why)
             own, partner = got == before[key], got == before[key][perm]
             check(bool((own | partner).all()), f"CutMixd gives a voxel of {key!r} that comes from neither the sample nor its partner", "mixing: cutmix voxels",
                   got=got.flatten()[:6].tolist(), why=why)
@@ -1231,7 +1231,7 @@ def mode_mixing(p):
             got = torch.as_tensor(out["label"])
             harness.check(torch.allclose(got, want, atol=1e-6) and torch.allclose(got.sum(1), torch.ones(batch), atol=1e-5),
                           "CutMix gives every sample the whole label of its partner sample instead of a blend of the two labels", check="mixing: cutmix labels",
-                          expected=f"weights {[round(float(v), 3) for v in weight]}, partners {perm.tolist()}: {want.tolist()}", got=got.tolist(), priority=harness.HIGH,
+                          expected=f"weights {[round(float(v), 3) for v in weight]}, partners {perm.tolist()}: {want.tolist()}", got=got.tolist(),
                           why="The label says how much of each class the mixed image holds. With the partner label alone, a sample that keeps most of its own image is "
                               "trained with the class of another image.")
         if with_label:

@@ -42,8 +42,8 @@ WHY = ("Calibrated uncertainties are what a chemist acts on. A calibrator that f
        "reports numbers its documentation does not describe, makes every confidence statement wrong.")
 
 
-def check(cond, summary, name, expected=None, got=None, priority=harness.HIGH):
-    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=WHY, priority=priority)
+def check(cond, summary, name, expected=None, got=None):
+    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=WHY)
 
 
 def _mask(p, n, t, keep=1):
@@ -148,7 +148,7 @@ def platt(p) -> None:
     check(a.shape == (t,) and b.shape == (t,), "PlattCalibrator does not fit one (a, b) pair per task",
           "platt parameter shape", (t,), (a.shape, b.shape))
     check(torch.equal(before, tt), "PlattCalibrator.fit changes the calibration targets the caller passed in",
-          "platt leaves targets unchanged", before.tolist(), tt.tolist(), priority=harness.MID)
+          "platt leaves targets unchanged", before.tolist(), tt.tolist())
 
     u64 = uncs.astype(np.float64)
     logit = np.log(u64 / (1 - u64))
@@ -219,7 +219,7 @@ def multilabel_conformal(p) -> None:
           "MultilabelConformalCalibrator's thresholds are not the documented quantiles (alpha / 2 and "
           "1 - alpha / 2) of the per-row scores" + (" when some targets are missing" if masked else ""),
           "multilabel conformal thresholds" + (" with missing targets" if masked else ""),
-          (want_in, want_out), (float(cal.tin), float(cal.tout)), priority=harness.MID)
+          (want_in, want_out), (float(cal.tin), float(cal.tout)))
     sets = cal.apply(tp)
     check(tuple(sets.shape) == (n, t, 2) and set(np.unique(sets.numpy())) <= {0, 1},
           "MultilabelConformalCalibrator.apply does not return an in-set and an out-set flag per task",

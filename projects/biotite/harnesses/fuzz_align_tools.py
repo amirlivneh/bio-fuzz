@@ -104,8 +104,7 @@ def multiple(p, pool, cls):
     got = rows(alignment)
     harness.check([g.replace("-", "") for g in got] == texts, "align_multiple loses or reorders symbols of a sequence", check="multiple: made of the inputs",
                   expected=texts, got=got, why=WHY)
-    harness.check(not any(set(c) == {"-"} for c in zip(*got)), "align_multiple returns a column of gaps only", check="multiple: no empty column", got=got, why=WHY,
-                  priority=harness.MID)
+    harness.check(not any(set(c) == {"-"} for c in zip(*got)), "align_multiple returns a column of gaps only", check="multiple: no empty column", got=got, why=WHY)
     harness.check(sorted(np.asarray(order).tolist()) == list(range(n)), "align_multiple returns an order that does not name every sequence once",
                   check="multiple: order", expected=list(range(n)), got=np.asarray(order).tolist(), why=WHY)
     harness.check(sorted(phylo.get_leaves(tree)) == list(range(n)), "align_multiple returns a guide tree without some of the sequences", check="multiple: tree leaves",

@@ -62,7 +62,6 @@ def test_one_input(data: bytes) -> None:
         why="The average cluster size starts at 0, but the average of the vectors starts at the random codes. The division then multiplies a code without vectors by about 100,000, and moves a code "
         "with few vectors far away. The Sonnet implementation that the docstring names corrects both averages for their start. With a fixed encoder the lost codes do not come back in 600 steps; "
         "an encoder that is trained at the same time can reach some of them again.",
-        priority=harness.MID,
     )
 
 

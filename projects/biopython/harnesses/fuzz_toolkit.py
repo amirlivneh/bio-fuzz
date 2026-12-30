@@ -67,11 +67,10 @@ except ImportError:  # needs SciPy
     pm_fitting = None
 
 WORK = tempfile.mkdtemp(prefix="fuzz_toolkit_")
-HIGH, MID, LOW = harness.HIGH, harness.MID, harness.LOW
 
 
-def check(cond, summary, name, expected=None, got=None, priority=HIGH, why=None):
-    harness.check(cond, summary, check=name, expected=expected, got=got, priority=priority,
+def check(cond, summary, name, expected=None, got=None, why=None):
+    harness.check(cond, summary, check=name, expected=expected, got=got,
                   why=why or "The harness built the input, so the expected value follows from the input alone.")
 
 
@@ -124,7 +123,7 @@ def mode_graph(p):
             known = a in nodes and b in nodes
             duplicate = not multi and any(e[0] == a and e[1] == b for e in edges)
             check(r.ok == (known and not duplicate), f"{name}.add_edge accepts or refuses an edge against its own rules", "graph: add_edge rules",
-                  "refused" if not (known and not duplicate) else "accepted", "accepted" if r.ok else f"refused: {r.error}", MID)
+                  "refused" if not (known and not duplicate) else "accepted", "accepted" if r.ok else f"refused: {r.error}")
             if r.ok:
                 edges.add((a, b, label))
         else:
@@ -132,7 +131,7 @@ def mode_graph(p):
             harness.code(f"g.remove_node({node!r})")
             with harness.rejects(strict=True) as r:
                 g.remove_node(node)
-            check(r.ok == (node in nodes), f"{name}.remove_node accepts an unknown node or refuses a known one", "graph: remove_node rules", node in nodes, r.ok, MID)
+            check(r.ok == (node in nodes), f"{name}.remove_node accepts an unknown node or refuses a known one", "graph: remove_node rules", node in nodes, r.ok)
             if r.ok:
                 nodes.remove(node)
                 edges = {e for e in edges if node not in e[:2]}
@@ -163,11 +162,11 @@ def mode_graph(p):
         p.int(0, 7)  # keeps later draws of saved inputs in place
     text = str(g) if nodes else "0 node(s), 0 edge(s)"  # nobody prints an empty graph
     check(f"{len(nodes)} node(s)" in text and f"{len(edges)} edge(s)" in text, f"str({name}) reports other counts than the graph holds", "graph: summary text",
-          f"{len(nodes)} node(s), {len(edges)} edge(s)", text, LOW)
+          f"{len(nodes)} node(s), {len(edges)} edge(s)", text)
     again = cls(nodes)
     for a, b, label in sorted(edges, key=lambda e: (e[0], e[1], str(e[2]))):
         again.add_edge(a, b, label)
-    check(g == again and repr(g) == repr(again), f"Two {name} objects with the same nodes and edges do not compare equal", "graph: equality", repr(again), repr(g), MID)
+    check(g == again and repr(g) == repr(again), f"Two {name} objects with the same nodes and edges do not compare equal", "graph: equality", repr(again), repr(g))
     if multi and nodes:
         root = p.pick(nodes)
         children = lambda n: sorted({b for a, b, _ in edges if a == n})  # noqa: E731
@@ -177,7 +176,7 @@ def mode_graph(p):
         check(module.bf_search(g, root) == search_order(children, root, False), "bf_search does not visit the nodes in breadth-first order", "graph: breadth-first search",
               search_order(children, root, False), module.bf_search(g, root))
         check(set(module.df_search(g)) == set(search_order(children, g.nodes()[0], True)), "df_search without a root does not start at the first node",
-              "graph: search default root", priority=LOW)
+              "graph: search default root")
     # the classes that wrap the graph
     net = Network(nodes)
     for a, b, label in sorted(edges, key=lambda e: (e[0], e[1], str(e[2]))):
@@ -192,9 +191,9 @@ def mode_graph(p):
               "Network.sink or Network.source gives other species than the interactions connect", "network: sink and source")
         check(len(net.sink_interactions(n)) == len({(b, lab) for a, b, lab in edges if a == n}) and
               len(net.source_interactions(n)) == len({(a, lab) for a, b, lab in edges if b == n}), "Network lists another number of interactions than were added",
-              "network: interaction lists", priority=MID)
+              "network: interaction lists")
     check(f"{len(nodes) + 1} species" in str(net) and repr(net).startswith("<Network"), "str(Network) reports another number of species", "network: text",
-          len(nodes) + 1, str(net), LOW)
+          len(nodes) + 1, str(net))
     reactions = []
     for _ in range(p.int(1, 3)):
         amounts = {s: p.int(-3, 3) for s in NODES if p.bool()}
@@ -210,7 +209,7 @@ def mode_graph(p):
         right = " + ".join((f"{v} " if v != 1 else "") + s for s, v in sorted(kept.items()) if v > 0)
         want = left + (" <=> " if reaction.reversible else " --> ") + right
         check(str(reaction) == want and repr(reaction).startswith("Reaction("), "str(Reaction) does not show the reaction as written", "reaction: text", want,
-              str(reaction), MID)
+              str(reaction))
         reactions.append(reaction)
     system = System(reactions[:-1])
     system.add_reaction(reactions[-1])
@@ -223,15 +222,15 @@ def mode_graph(p):
     check(system.species() == want_species and len(system.reactions()) == len(distinct), "System does not list the species of its reactions", "system: species",
           want_species, system.species())
     check(f"{len(distinct)} reactions involving {len(want_species)} species" in str(system) and repr(system).startswith("System("),
-          "str(System) reports other counts than the system holds", "system: text", (len(distinct), len(want_species)), str(system), LOW)
+          "str(System) reports other counts than the system holds", "system: text", (len(distinct), len(want_species)), str(system))
     system.remove_reaction(reactions[-1])
     check(len(system.reactions()) == len(distinct) - 1, "System.remove_reaction does not remove the reaction", "system: remove", len(distinct) - 1,
-          len(system.reactions()), MID)
+          len(system.reactions()))
     system.add_reaction(reactions[-1])
     if p.int(0, 9) != 9:  # stochiometry() fails for every system with a reaction today
         return
     species, listed, matrix = system.stochiometry()
-    check(species == want_species and len(listed) == len(distinct), "System.stochiometry() does not describe every reaction", "system: stochiometry", priority=MID)
+    check(species == want_species and len(listed) == len(distinct), "System.stochiometry() does not describe every reaction", "system: stochiometry")
 
 
 # --- nmr --------------------------------------------------------------------------------------------------------------
@@ -305,8 +304,7 @@ def mode_nmr(p):
           table[:4])
     out = os.path.join(folder, "header.xpk")
     peaks.write_header(out)
-    check(open(out).read().splitlines() == open(files[0]).read().splitlines()[:6], "write_header does not write the six header lines of the peak list", "nmr: write_header",
-          priority=MID)
+    check(open(out).read().splitlines() == open(files[0]).read().splitlines()[:6], "write_header does not write the six header lines of the peak list", "nmr: write_header")
     if extra != 8:
         return
     origin, to = p.pick(numbers), p.pick(numbers)
@@ -463,10 +461,10 @@ def scop_database(p, scop, nodes):
     check(sorted(d.sunid for d in lazy.getDomains()) == sorted(domains), "On the database, getDomains does not list the domains of the tree", "scop database: domains",
           sorted(domains), sorted(d.sunid for d in lazy.getDomains()), why=why)
     check(lazy.getNodeBySunid(99999) is None and lazy.getDomainBySid("d9zzzz_") is None, "On the database, Scop returns a node for an unknown id",
-          "scop database: unknown id", priority=LOW)
+          "scop database: unknown id")
     if classes is not None:
         check(classes[0] == classes[1], "On the database, getDescendents('cl') of the root does not list the classes", "scop database: classes of the root",
-              classes[0], classes[1], priority=MID, why=why)
+              classes[0], classes[1], why=why)
 
 
 def scop_astral(p, scop, nodes):
@@ -498,7 +496,7 @@ def scop_astral(p, scop, nodes):
     for kwargs in ({}, {"astral_file": fasta}):
         with harness.rejects(RuntimeError) as r:
             SCOP.Astral(**kwargs)
-        check(not r.ok, "Astral is built without a source or without a Scop object", "astral: refusals", "RuntimeError", "an object", priority=LOW, why=why)
+        check(not r.ok, "Astral is built without a source or without a Scop object", "astral: refusals", "RuntimeError", "an object", why=why)
     astral = SCOP.Astral(dir_path=folder, version="1", scop=scop)
     number, value = p.pick(SCOP.astralBibIds), p.pick(SCOP.astralEvs)
 
@@ -538,7 +536,7 @@ def scop_astral(p, scop, nodes):
     except AttributeError as exc:
         outcome = f"AttributeError: {exc}"
     check(outcome == "RuntimeError", "Astral built from one file fails on a cluster request with an internal error, not with its message that no folder was given",
-          "astral file: clusters need a folder", "RuntimeError: No scopseq directory specified", outcome, priority=LOW, why=why)
+          "astral file: clusters need a folder", "RuntimeError: No scopseq directory specified", outcome, why=why)
 
 
 def mode_scop(p):
@@ -576,11 +574,11 @@ def mode_scop(p):
             up = dom.getAscendent(p.pick([level, {"cl": "class", "cf": "fold", "sf": "superfamily", "fa": "family", "dm": "protein", "sp": "species"}[level]]))
             check(up is not None and up.sunid == node["path"][level], f"Domain.getAscendent gives another {level} node than the hierarchy holds", "scop: ascendent",
                   node["path"][level], up.sunid if up is not None else None)
-        check(dom.getAscendent("px") is None, "Domain.getAscendent('px') of a domain is not None", "scop: ascendent of own level", priority=LOW)
+        check(dom.getAscendent("px") is None, "Domain.getAscendent('px') of a domain is not None", "scop: ascendent of own level")
         text = str(dom)
         parent = nodes[node["parent"]]
         check(text.startswith(f"{node['sid']} {node['sccs']} (") and text.endswith("{" + parent["desc"] + "}"), "str(Domain) does not show the sid, sccs and species",
-              "scop: domain text", f"{node['sid']} {node['sccs']} (...) ... {{{parent['desc']}}}", text, LOW)
+              "scop: domain text", f"{node['sid']} {node['sccs']} (...) ... {{{parent['desc']}}}", text)
     for level in LEVELS:
         order, layer = [], [0]
         while layer and nodes[layer[0]]["type"] != level:
@@ -589,9 +587,8 @@ def mode_scop(p):
         got = [n.sunid for n in scop.getRoot().getDescendents(level)]
         check(got == order, f"getDescendents('{level}') of the root gives other nodes than the hierarchy holds at that level", "scop: descendents", order, got)
     some = scop.getNodeBySunid(p.pick(sorted(nodes)))
-    check(some.getDescendents(some.type) == [some] or some.type == "ro", "getDescendents of a node's own level is not the node itself", "scop: descendents of own level",
-          priority=LOW)
-    check(scop.getNodeBySunid(99999) is None and scop.getDomainBySid("d9zzzz_") is None, "Scop returns a node for an unknown id", "scop: unknown id", priority=LOW)
+    check(some.getDescendents(some.type) == [some] or some.type == "ro", "getDescendents of a node's own level is not the node itself", "scop: descendents of own level")
+    check(scop.getNodeBySunid(99999) is None and scop.getDomainBySid("d9zzzz_") is None, "Scop returns a node for an unknown id", "scop: unknown id")
     extra = p.int(0, 4)
     if extra == 0:
         scop_database(p, scop, nodes)
@@ -610,17 +607,17 @@ def mode_scop(p):
           sorted(scop_shape(scop).items())[:3], sorted(scop_shape(again).items())[:3])
     norm = lambda text: [line.split("\t")[:5] + [sorted(line.split("\t")[5].split(","))] for line in text.splitlines()]  # noqa: E731
     check(out[1].getvalue() == des and norm(out[0].getvalue()) == norm(cla), "write_des or write_cla writes other lines than the files that were read", "scop: same text",
-          des[:200], out[1].getvalue()[:200], MID)
+          des[:200], out[1].getvalue()[:200])
     # the record parsers on their own
     record = Cla.Record(cla.splitlines()[0])
     check(str(record).split() == cla.splitlines()[0].split(), "A CLA record does not print as the line it was read from", "scop: cla record", cla.splitlines()[0],
-          str(record), MID)
+          str(record))
     record = Des.Record(des.splitlines()[0])
     check(str(record).strip() == des.splitlines()[0].strip(), "A DES record does not print as the line it was read from", "scop: des record", des.splitlines()[0],
-          str(record), MID)
+          str(record))
     record = Hie.Record(hie.splitlines()[-1])
     check(str(record).strip() == hie.splitlines()[-1].strip(), "A HIE record does not print as the line it was read from", "scop: hie record", hie.splitlines()[-1],
-          str(record), MID)
+          str(record))
     codes = sorted({n["sccs"] for n in nodes.values() if n["sccs"]})
     a, b = p.pick(codes), p.pick(codes)
     key = lambda s: (s.split(".")[0], [int(x) for x in s.split(".")[1:]])  # noqa: E731
@@ -735,7 +732,7 @@ def mode_bgzf(p):
         raw = handle.read()
     check(gzip.decompress(raw) == data, "gzip cannot read back what BgzfWriter wrote", "bgzf: gzip reads the file", len(data), None)
     check(raw.endswith(bytes.fromhex("1f8b08040000000000ff0600424302001b0003000000000000000000")), "A BGZF file does not end with the empty end-of-file block",
-          "bgzf: end-of-file block", priority=MID)
+          "bgzf: end-of-file block")
     with open(path, "rb") as handle:
         blocks = list(bgzf.BgzfBlocks(handle))
     check(sum(b[3] for b in blocks) == len(data) and all(b[3] <= 65536 for b in blocks) and [b[2] for b in blocks] == [sum(x[3] for x in blocks[:i]) for i in range(len(blocks))],
@@ -774,12 +771,12 @@ def mode_bgzf(p):
               len(lines))
     with open(path, "rb") as handle:
         wrapped = bgzf.BgzfReader(fileobj=handle, mode="rb")
-        check(wrapped.read(20) == data[:20], "BgzfReader on an open handle reads other bytes", "bgzf: fileobj", priority=MID)
+        check(wrapped.read(20) == data[:20], "BgzfReader on an open handle reads other bytes", "bgzf: fileobj")
     appended = bgzf.BgzfWriter(path, "ab")
     appended.write(b"tail")
     appended.close()
     with bgzf.open(path, "rb") as handle:
-        check(handle.read(len(data) + 10) == data + b"tail", "Data appended to a BGZF file does not follow the old data", "bgzf: append", priority=MID)
+        check(handle.read(len(data) + 10) == data + b"tail", "Data appended to a BGZF file does not follow the old data", "bgzf: append")
 
 
 # --- index ------------------------------------------------------------------------------------------------------------
@@ -838,11 +835,11 @@ def mode_index(p):
             raw = index.get_raw(k)
             check(isinstance(raw, bytes) and any(raw.decode() in t for t in texts) and rec.id in raw.decode(), f"{what}.get_raw does not return the record's own text",
                   "index: get_raw", rec.id, raw[:80])
-            check(k in index and index.get(k).id == rec.id, f"{what} does not find a key that it lists", "index: contains", priority=MID)
+            check(k in index and index.get(k).id == rec.id, f"{what} does not find a key that it lists", "index: contains")
         check("no such record" not in index and index.get("no such record") is None and index.get("no such record", 5) == 5, f"{what} finds a key that no file holds",
-              "index: missing key", priority=MID)
+              "index: missing key")
         check(sorted(r.id for r in index.values()) == sorted(records) and sorted(k for k, _ in index.items()) == want_keys, f"{what} iterates over other records",
-              "index: values and items", priority=MID)
+              "index: values and items")
 
     verify(index, "SeqIO.index_db")
     index.close()
@@ -859,11 +856,11 @@ def mode_index(p):
         again.close()
         with harness.rejects(strict=True) as r:
             SeqIO.index_db(index_path, paths[::-1] + [paths[0]], fmt).close()
-        check(not r.ok, "SeqIO.index_db accepts another list of files for an index that exists", "index: other files refused", priority=LOW)
+        check(not r.ok, "SeqIO.index_db accepts another list of files for an index that exists", "index: other files refused")
         wrong = "fastq" if fmt != "fastq" else "fasta"
         with harness.rejects(strict=True) as r:
             SeqIO.index_db(index_path, format=wrong).close()
-        check(not r.ok, "SeqIO.index_db accepts another format for an index that exists", "index: other format refused", priority=LOW)
+        check(not r.ok, "SeqIO.index_db accepts another format for an index that exists", "index: other format refused")
     single = SeqIO.index(paths[0], fmt, key_function=key)
     first = SeqIO.parse(io.StringIO(texts[0]), fmt)
     ids = [r.id for r in first]
@@ -878,7 +875,7 @@ def mode_index(p):
             out.write(texts[0])
         with harness.rejects(strict=True) as r:
             SeqIO.index_db(":memory:", [paths[0] if not paths[0].endswith(".bgz") else duplicate, duplicate], fmt).close()
-        check(not r.ok, "SeqIO.index_db accepts two files that hold the same record id", "index: duplicate id refused", priority=MID)
+        check(not r.ok, "SeqIO.index_db accepts two files that hold the same record id", "index: duplicate id refused")
 
 
 # --- digest -----------------------------------------------------------------------------------------------------------
@@ -907,23 +904,22 @@ def mode_digest(p):
     shown = lambda d: {str(k): v for k, v in sorted(d.items(), key=lambda kv: str(kv[0]))}  # noqa: E731
     cutters = {e: v for e, v in want.items() if v}
     check(analysis.with_sites() == cutters, "with_sites() does not list the enzymes that cut", "digest: with_sites", shown(cutters), shown(analysis.with_sites()))
-    check(analysis.without_site() == {e: v for e, v in want.items() if not v}, "without_site() does not list the enzymes that do not cut", "digest: without_site",
-          priority=MID)
+    check(analysis.without_site() == {e: v for e, v in want.items() if not v}, "without_site() does not list the enzymes that do not cut", "digest: without_site")
     count = p.int(0, 3)
     check(analysis.with_N_sites(count) == {e: v for e, v in want.items() if len(v) == count}, "with_N_sites(n) does not list the enzymes with n cuts",
           "digest: with_N_sites", shown({e: v for e, v in want.items() if len(v) == count}), shown(analysis.with_N_sites(count)))
     check(analysis.with_number_list([1, 2]) == {e: v for e, v in want.items() if len(v) in (1, 2)}, "with_number_list does not list the enzymes with these cut counts",
-          "digest: with_number_list", priority=MID)
+          "digest: with_number_list")
     check(analysis.blunt() == {e: v for e, v in want.items() if e.is_blunt()}, "blunt() does not list the blunt cutters", "digest: blunt",
           shown({e: v for e, v in want.items() if e.is_blunt()}), shown(analysis.blunt()))
     check(analysis.overhang5() == {e: v for e, v in want.items() if e.is_5overhang()} and analysis.overhang3() == {e: v for e, v in want.items() if e.is_3overhang()},
-          "overhang5() or overhang3() lists enzymes with another kind of end", "digest: overhang", priority=MID)
-    check(analysis.defined() == {e: v for e, v in want.items() if e.is_defined()}, "defined() does not list the enzymes with a defined cut", "digest: defined", priority=MID)
+          "overhang5() or overhang3() lists enzymes with another kind of end", "digest: overhang")
+    check(analysis.defined() == {e: v for e, v in want.items() if e.is_defined()}, "defined() does not list the enzymes with a defined cut", "digest: defined")
     size = p.pick([4, 6, 8])
     check(analysis.with_site_size(size) == {e: v for e, v in want.items() if e.size == size}, "with_site_size does not list the enzymes with this site size",
           "digest: with_site_size", shown({e: v for e, v in want.items() if e.size == size}), shown(analysis.with_site_size(size)))
     one = p.pick(names)
-    check(list(analysis.with_name([one]).values()) == [want[batch.get(one)]], "with_name gives other cut positions for the enzyme", "digest: with_name", priority=MID)
+    check(list(analysis.with_name([one]).values()) == [want[batch.get(one)]], "with_name gives other cut positions for the enzyme", "digest: with_name")
     start, end = sorted((p.int(1, len(text) + 1), p.int(1, len(text) + 1)))
     harness.code(f"print(analysis.between({start}, {end}), analysis.only_between({start}, {end}), analysis.outside({start}, {end}), analysis.only_outside({start}, {end}),"
                  f" analysis.do_not_cut({start}, {end}))")
@@ -982,18 +978,17 @@ def mode_digest(p):
                     break
             if style != "number":
                 check(numbers[:len(positions)] == positions, f"The '{style}' report lists other cut positions for an enzyme than search gives", "digest: report positions",
-                      positions, numbers[:len(positions) + 2], MID)
+                      positions, numbers[:len(positions) + 2])
     if style == "map" and listed:
         body = "".join(l.strip() for l in report.splitlines() if l.strip() and set(l.strip()) <= set("ACGTacgtnN"))
         check(text.upper() in body.upper() or len(text) > 0 and text[:20].upper() in report.upper(), "The map report does not show the sequence", "digest: map sequence",
-              text[:40], report[:300], MID)
+              text[:40], report[:300])
     if chosen in ("all", "none") or (chosen is None and len(cutters) < len(want)):
         missing = [e for e in want if not want[e]] if chosen != "none" else list(batch)
         if tail:
-            check(all(str(e) in report for e in missing), "The report does not name the enzymes that do not cut", "digest: report non-cutters", priority=MID)
+            check(all(str(e) in report for e in missing), "The report does not name the enzymes that do not cut", "digest: report non-cutters")
     made = analysis.format_output(table, title, tail)
-    check(made == report or made.strip() == report.strip(), "format_output returns another text than print_that prints", "digest: format_output", report[:200], made[:200],
-          MID)
+    check(made == report or made.strip() == report.strip(), "format_output returns another text than print_that prints", "digest: format_output", report[:200], made[:200])
     # CAPS: enzymes that cut some rows of an alignment and not others
     rows = [text]
     for _ in range(p.int(1, 3)):
@@ -1039,19 +1034,19 @@ def mode_growth(p):
     y = function(x, *args)
     check(bool(np.all(np.isfinite(y))), f"pm_fitting.{name} gives values that are not finite for ordinary parameters", "growth: finite curve", got=str(y[:5]))
     check(bool(np.all(np.diff(y) >= -1e-9 * max(1.0, A))), f"pm_fitting.{name} is not a rising curve for a positive growth rate", "growth: rising curve",
-          got=str(y[:8]), priority=MID)
+          got=str(y[:8]))
     check(abs(float(y[-1]) - y0) <= A * 1.0001 + 1e-9 and float(y[0]) >= y0 - 1e-9, f"pm_fitting.{name} leaves the range between the start value and the plateau",
-          "growth: range", (y0, y0 + A), (float(y[0]), float(y[-1])), MID)
+          "growth: range", (y0, y0 + A), (float(y[0]), float(y[-1])))
     area = pm_fitting.get_area(y, x)
     want = float(np.sum((y[1:] + y[:-1]) / 2 * np.diff(x)))
     check(math.isclose(area, want, rel_tol=1e-9, abs_tol=1e-9), "get_area is not the trapezoid area under the curve", "growth: area", want, area)
     lag, plateau = pm_fitting.guess_lag(x, y), pm_fitting.guess_plateau(x, y)
     check(x[0] <= lag <= x[-1] and y.min() - 1e-9 <= plateau <= y.max() + 1e-9, "guess_lag or guess_plateau leaves the range of the data", "growth: first guesses",
-          ((float(x[0]), float(x[-1])), (float(y.min()), float(y.max()))), (float(lag), float(plateau)), MID)
+          ((float(x[0]), float(x[-1])), (float(y.min()), float(y.max()))), (float(lag), float(plateau)))
     with harness.rejects(strict=True) as r:
         params, cov = pm_fitting.fit(function, x, y)
     if r.ok:
-        check(len(params) == 5 and np.shape(cov) == (5, 5), "pm_fitting.fit does not return five parameters and their covariance", "growth: fit shape", priority=MID)
+        check(len(params) == 5 and np.shape(cov) == (5, 5), "pm_fitting.fit does not return five parameters and their covariance", "growth: fit shape")
 
 
 # --- coding -----------------------------------------------------------------------------------------------------------
@@ -1084,14 +1079,13 @@ def mode_coding(p):
           model, data.raw(), why=why)
     check(str(data) == text, "str(StandardData) is not the text it was built from", "coding: text", text, str(data), why=why)
     check(list(data) == model and list(data) == model, "StandardData does not give the same characters on a second pass", "coding: iteration",
-          model, list(data), priority=MID, why=why)
+          model, list(data), why=why)
     k = p.int(0, len(model) - 1)
     check(data[k] == model[k] and data[-1] == model[-1], "StandardData[i] is not character i", "coding: index", model[k], data[k], why=why)
     bad = p.pick([text + ")", text + "}", "}" + text, 5, None, text.encode()])
     with harness.rejects(CodingError) as r:
         StandardData(bad)
-    check(not r.ok, "StandardData accepts a closing bracket without a group, or data that is not text", "coding: refusals", "NexusError", "an object",
-          priority=LOW, why=why)
+    check(not r.ok, "StandardData accepts a closing bracket without a group, or data that is not text", "coding: refusals", "NexusError", "an object", why=why)
     taxa = [f"t{i}" for i in range(p.int(2, 4))]
     rows = {}
     first_model, _ = coding_text(p, len(model))
@@ -1126,10 +1120,10 @@ def mode_coding(p):
             back = f"NexusError: {exc}"
         if tail == "written":
             check(back == expected, "write_nexus_data writes a matrix of standard data that Biopython cannot read back as the same matrix",
-                  "coding: matrix written and read", expected, back, priority=MID, why=why)
+                  "coding: matrix written and read", expected, back, why=why)
         else:
             check(back == expected, "write_nexus_data cuts the rows of a matrix of standard data that holds groups of states",
-                  "coding: matrix rows written", expected, back, priority=MID, why=why)
+                  "coding: matrix rows written", expected, back, why=why)
     elif tail == "gap columns":
         harness.code("print(nex.gaponly())")
         want = [k for k in range(len(model)) if all(rows[name][0][k] == {"t": "std", "d": ["-"]} for name in taxa)]
@@ -1137,14 +1131,14 @@ def mode_coding(p):
             got = nex.gaponly()
         except (AttributeError, TypeError) as exc:
             got = f"{type(exc).__name__}: {exc}"
-        check(got == want, "gaponly of a matrix of standard data does not list the columns that hold only gaps", "coding: gap columns", want, got, priority=MID, why=why)
+        check(got == want, "gaponly of a matrix of standard data does not list the columns that hold only gaps", "coding: gap columns", want, got, why=why)
     elif tail == "constant columns":
         harness.code("print(nex.constant())")
         try:
             got = "a list" if isinstance(nex.constant(), list) else "another object"
         except (AttributeError, TypeError) as exc:
             got = f"{type(exc).__name__}: {exc}"
-        check(got == "a list", "constant fails on a matrix of standard data with an internal error", "coding: constant columns", "a list", got, priority=LOW, why=why)
+        check(got == "a list", "constant fails on a matrix of standard data with an internal error", "coding: constant columns", "a list", got, why=why)
     else:
         open_group = text + p.pick(["(", "{"]) + "01"
         harness.code(f"print(StandardData({open_group!r}).raw())")
@@ -1152,7 +1146,7 @@ def mode_coding(p):
             got = f"{len(StandardData(open_group))} characters, no error"
         except CodingError:
             got = "NexusError"
-        check(got == "NexusError", "StandardData accepts a group that is never closed and drops it", "coding: open group", "NexusError", got, priority=LOW, why=why)
+        check(got == "NexusError", "StandardData accepts a group that is never closed and drops it", "coding: open group", "NexusError", got, why=why)
 
 def extract_part(p):
     """``Bio.PDB.Dice.extract``: one chain, a residue range, no hydrogens, waters or ligands."""

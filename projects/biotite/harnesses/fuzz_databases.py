@@ -64,8 +64,8 @@ RequestError = database.RequestError
 WORK: list = []  # the folder of the current input
 
 
-def check(cond, summary, name, expected=None, got=None, priority=harness.HIGH):
-    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=WHY, priority=priority)
+def check(cond, summary, name, expected=None, got=None):
+    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=WHY)
 
 
 def test_one_input(data: bytes) -> None:
@@ -143,16 +143,16 @@ def downloads(p, name, ids, known, fetch, file_name, binary, requests_of, code, 
     got_calls = [(c.method, c.url, c.params or c.form) for c in WEB.calls]
     check(failure is None, f"{name} returns although the server does not hold an entry", f"{name}: unknown entry accepted", f"RequestError for {failure!r}", repr(result))
     check(got_calls == want_calls, f"{name} does not send one request per entry that it has to download, at the address of the format", f"{name}: requests", want_calls, got_calls)
-    check(isinstance(result, list) != single, f"{name} returns a list for a single identifier, or a single object for a list", f"{name}: single or list", priority=harness.MID)
+    check(isinstance(result, list) != single, f"{name} returns a list for a single identifier, or a single object for a list", f"{name}: single or list")
     results = [result] if single else result
     got = []
     for i, r in zip(ids, results):
         if folder is None:
             check(isinstance(r, io.BytesIO if binary else io.StringIO), f"{name} returns the wrong kind of file object for the format", f"{name}: kind of file object",
-                  "BytesIO" if binary else "StringIO", type(r).__name__, harness.MID)
+                  "BytesIO" if binary else "StringIO", type(r).__name__)
             got.append(r.getvalue())
         else:
-            check(Path(r) == folder / file_name(i), f"{name} does not name the file after the identifier and the format", f"{name}: file name", str(folder / file_name(i)), str(r), harness.MID)
+            check(Path(r) == folder / file_name(i), f"{name} does not name the file after the identifier and the format", f"{name}: file name", str(folder / file_name(i)), str(r))
             got.append(Path(r).read_bytes() if binary else Path(r).read_text())
     want = [w.encode() if binary and isinstance(w, str) else w for w in expected]
     check(got == want, f"{name} does not give the content that the server holds for each identifier (a file that exists stays unless overwrite is set)", f"{name}: content", want, got)
@@ -242,7 +242,7 @@ def mode_afdb_fetch(p):
                   f"afdb.fetch({{ids}}, {fmt!r}, {{path}}, overwrite={{overwrite}})", error_ok=lambda i: bad and i == ids[-1], errors=(RequestError, requests.HTTPError))
     except KeyError as e:
         check(fmt != "fasta", "afdb.fetch offers the format 'fasta', but the AlphaFold database names no sequence file for an entry, so the call ends in a KeyError", "afdb.fetch: fasta",
-              "a sequence file, or a clear refusal", repr(e), harness.MID)
+              "a sequence file, or a clear refusal", repr(e))
         raise
 
 
@@ -271,7 +271,7 @@ def entrez_key(p):
     entrez.set_api_key(key)
     if key is not None:
         harness.code(f"entrez.set_api_key({key!r})", imports=IMPORTS)
-        check(entrez.get_api_key() == key, "get_api_key does not return the key that was set", "entrez: api key", key, entrez.get_api_key(), harness.MID)
+        check(entrez.get_api_key() == key, "get_api_key does not return the key that was set", "entrez: api key", key, entrez.get_api_key())
     return {} if key is None else {"api_key": key}
 
 
@@ -354,9 +354,9 @@ def throttle_header(p) -> tuple[dict, tuple]:
 def check_throttle(name, status, load, threshold, requests_made):
     if status is not None:
         got = (status.count, status.time, status.service)
-        check(got == load, f"{name} does not report the load that the server sent", f"{name}: throttle status", load, got, harness.MID)
+        check(got == load, f"{name} does not report the load that the server sent", f"{name}: throttle status", load, got)
     want = [1.0] * requests_made if threshold is not None and (load[0] > threshold or load[1] > threshold) else []
-    check(WEB.sleeps == want, f"{name} does not pause for one second after each request when, and only when, the load is above the threshold", f"{name}: pause", want, WEB.sleeps, harness.MID)
+    check(WEB.sleeps == want, f"{name} does not pause for one second after each request when, and only when, the load is above the threshold", f"{name}: pause", want, WEB.sleeps)
 
 
 PUG = "https://pubchem.ncbi.nlm.nih.gov/rest/pug/"
@@ -397,7 +397,7 @@ def mode_pubchem_fetch(p):
             return
         want = [values[c] for c in cids]
         check(not unknown and name.isalnum(), "pubchem.fetch_property accepts an unknown compound or a property name with other characters than letters and digits",
-              "pubchem.fetch_property: accepted", priority=harness.MID)
+              "pubchem.fetch_property: accepted")
         check(result == (want[0] if single else want), "pubchem.fetch_property does not give the value of each compound, in the given order", "pubchem.fetch_property: values",
               want[0] if single else want, result)
         check_throttle("pubchem.fetch_property", status, load, threshold, 1)
@@ -421,8 +421,7 @@ def mode_pubchem_fetch(p):
     downloads(p, "pubchem.fetch", cids, known, fetch, lambda c: f"{c}.{fmt}", binary, lambda c: [("GET", address(c), {"record_type": "2d" if flat else "3d"})],
               f"pubchem.fetch({{ids}}, {fmt!r}, {{path}}, as_structural_formula={flat}, overwrite={{overwrite}}, throttle_threshold={threshold})")
     if seen:
-        check((seen[0] is None) == (not WEB.calls), "pubchem.fetch reports a throttle status without a request, or none after a request", "pubchem.fetch: throttle status present",
-              priority=harness.LOW)
+        check((seen[0] is None) == (not WEB.calls), "pubchem.fetch reports a throttle status without a request, or none after a request", "pubchem.fetch: throttle status present")
         check_throttle("pubchem.fetch", seen[0], load, threshold, len(WEB.calls))
 
 
@@ -639,11 +638,11 @@ def mode_rcsb_search(p):
     try:
         counted = rcsb.count(query, return_type, group_by, kinds)
     except ValueError as e:
-        check(not compatible and harness.is_refusal(e), "rcsb.count refuses a grouping that fits the return type", "rcsb.count: grouping refused", "a count", repr(e), harness.MID)
+        check(not compatible and harness.is_refusal(e), "rcsb.count refuses a grouping that fits the return type", "rcsb.count: grouping refused", "a count", repr(e))
         return
     except RequestError as e:
         check(False, "The search service rejects the request that rcsb.count sends for a valid query", "rcsb.count: request rejected", "a count", repr(e))
-    check(compatible, "rcsb.count accepts a grouping that does not fit the return type", "rcsb.count: grouping accepted", priority=harness.LOW)
+    check(compatible, "rcsb.count accepts a grouping that does not fit the return type", "rcsb.count: grouping accepted")
     want = len(groups) if group_by is not None else len(hits)
     check(counted == want, "rcsb.count is not the number of entries (or groups) of the server that match the query", "rcsb.count: number", want, counted)
 
@@ -657,18 +656,18 @@ def mode_rcsb_search(p):
     try:
         found = rcsb.search(query, return_type, window, sort_by, group_by, return_groups, kinds)
     except ValueError as e:
-        check(window is not None and window[1] <= window[0] and harness.is_refusal(e), "rcsb.search refuses a valid range", "rcsb.search: range refused", "results", repr(e), harness.MID)
+        check(window is not None and window[1] <= window[0] and harness.is_refusal(e), "rcsb.search refuses a valid range", "rcsb.search: range refused", "results", repr(e))
         return
     except RequestError as e:
         check(False, "The search service rejects the request that rcsb.search sends for a valid query", "rcsb.search: request rejected", "results", repr(e))
     check(seen[0]["query"] == seen[-1]["query"], "A CompositeQuery sends another query the second time it is used: queries that are given as a generator are used up by the first search",
-          "rcsb query: second use", seen[0]["query"], seen[-1]["query"], harness.LOW)
-    check(window is None or window[1] > window[0], "rcsb.search accepts a range that ends before it starts", "rcsb.search: range accepted", priority=harness.LOW)
+          "rcsb query: second use", seen[0]["query"], seen[-1]["query"])
+    check(window is None or window[1] > window[0], "rcsb.search accepts a range that ends before it starts", "rcsb.search: range accepted")
     cut = slice(None) if window is None else slice(window[0], window[1])
     if return_groups:
         want = dict(list({g: [name(e) for e in es] for g, es in groups.items()}.items())[cut]) if hits else []
         check(found == want or (not hits and found in ([], {})), "rcsb.search does not return the groups of matching entries that the range selects", "rcsb.search: groups", want, found)
-        check(hits or found == {}, "rcsb.search with return_groups returns a list, not a dictionary, when nothing matches", "rcsb.search: no groups", {}, found, harness.LOW)
+        check(hits or found == {}, "rcsb.search with return_groups returns a list, not a dictionary, when nothing matches", "rcsb.search: no groups", {}, found)
     elif group_by is not None:
         want = [name(es[0]) for es in groups.values()][cut]
         check(found == want, "rcsb.search does not return the representative of each group of matching entries", "rcsb.search: representatives", want, found)
@@ -695,9 +694,9 @@ def other_services(p, entries, seen):
         try:
             query = rcsb.SequenceQuery(seq.NucleotideSequence(letters) if as_object else letters, scope, identity, expect)
         except ValueError as e:
-            check(scope == "peptide" and harness.is_refusal(e), "SequenceQuery refuses a valid scope", "rcsb query: scope refused", "a query", repr(e), harness.MID)
+            check(scope == "peptide" and harness.is_refusal(e), "SequenceQuery refuses a valid scope", "rcsb query: scope refused", "a query", repr(e))
             return
-        check(scope != "peptide", "SequenceQuery accepts an unknown scope", "rcsb query: scope accepted", priority=harness.LOW)
+        check(scope != "peptide", "SequenceQuery accepts an unknown scope", "rcsb query: scope accepted")
         value = letters.replace("T", "U") if as_object and scope.lower() == "rna" else letters
         want = {"type": "terminal", "service": "sequence", "parameters": {"value": value, "target": f"pdb_{scope.lower()}_sequence", "identity_cutoff": identity, "evalue_cutoff": expect}}
     elif kind == "motif":
@@ -711,10 +710,9 @@ def other_services(p, entries, seen):
         try:
             query = rcsb.StructureQuery("1ABC", chain, assembly, strict)
         except TypeError as e:
-            check((chain is None) == (assembly is None) and harness.is_refusal(e), "StructureQuery refuses a chain or an assembly alone", "rcsb query: structure refused", "a query", repr(e),
-                  harness.MID)
+            check((chain is None) == (assembly is None) and harness.is_refusal(e), "StructureQuery refuses a chain or an assembly alone", "rcsb query: structure refused", "a query", repr(e))
             return
-        check((chain is None) != (assembly is None), "StructureQuery accepts a chain together with an assembly, or neither", "rcsb query: structure accepted", priority=harness.LOW)
+        check((chain is None) != (assembly is None), "StructureQuery accepts a chain together with an assembly, or neither", "rcsb query: structure accepted")
         want = {"type": "terminal", "service": "structure",
                 "parameters": {"value": {"entry_id": "1ABC", **({"asym_id": chain} if chain else {"assembly_id": assembly})}, "operator": "strict_shape_match" if strict else "relaxed_shape_match"}}
     harness.code(f"query = {text}", "rcsb.search(query)", imports=IMPORTS)
@@ -803,12 +801,11 @@ def mode_uniprot_search(p):
         try:
             text = str(uniprot.SimpleQuery(field, term))
         except ValueError as e:
-            check(field in ("Accession", "nope") or not balanced or banned, "uniprot.SimpleQuery refuses a valid field and term", "uniprot query: refused", "a query", repr(e), harness.MID)
+            check(field in ("Accession", "nope") or not balanced or banned, "uniprot.SimpleQuery refuses a valid field and term", "uniprot query: refused", "a query", repr(e))
             return
-        check(field not in ("Accession", "nope") and balanced and not banned, "uniprot.SimpleQuery accepts an unknown field or a term that it documents as illegal", "uniprot query: accepted",
-              priority=harness.LOW)
+        check(field not in ("Accession", "nope") and balanced and not banned, "uniprot.SimpleQuery accepts an unknown field or a term that it documents as illegal", "uniprot query: accepted")
         want = f'{field}:"{term}"' if " " in term else f"{field}:{term}"
-        check(text == want, "The text of a uniprot.SimpleQuery is not field:term, with quotes around a term with spaces", "uniprot query: text", want, text, harness.MID)
+        check(text == want, "The text of a uniprot.SimpleQuery is not field:term, with quotes around a term with spaces", "uniprot query: text", want, text)
         return
     leaves: list = []
     tree = logic_tree(p, leaves)
@@ -832,9 +829,9 @@ def mode_uniprot_search(p):
     except RequestError as e:
         check(status != 200 or not accessions, "uniprot.search reports a request error for a valid answer", "uniprot.search: error", accessions, repr(e))
         check(status != 200, "uniprot.search raises a request error when the search has no hit: the server answers with an empty list, which is a valid answer", "uniprot.search: no hit",
-              [], repr(e), harness.MID)
+              [], repr(e))
         return
-    check(status == 200, "uniprot.search returns the lines of an error page as accessions when the server reports an error", "uniprot.search: error ignored", f"RequestError for status {status}", found, harness.MID)
+    check(status == 200, "uniprot.search returns the lines of an error page as accessions when the server reports an error", "uniprot.search: error ignored", f"RequestError for status {status}", found)
     got_calls = [(c.method, c.url, c.params) for c in WEB.calls]
     want_calls = [("GET", "https://rest.uniprot.org/uniprotkb/search/", {"query": text, "format": "list", "size": str(number)})]
     check(got_calls == want_calls, "uniprot.search does not send the query text, the list format and the number", "uniprot.search: request", want_calls, got_calls)
@@ -857,11 +854,11 @@ def mode_entrez_search(p):
         try:
             text = str(entrez.SimpleQuery(term, field))
         except ValueError as e:
-            check(field in ("organism", "nope") or banned, "entrez.SimpleQuery refuses a valid field and term", "entrez query: refused", "a query", repr(e), harness.MID)
+            check(field in ("organism", "nope") or banned, "entrez.SimpleQuery refuses a valid field and term", "entrez query: refused", "a query", repr(e))
             return
-        check(field not in ("organism", "nope") and not banned, "entrez.SimpleQuery accepts an unknown field or a term that it documents as illegal", "entrez query: accepted", priority=harness.LOW)
+        check(field not in ("organism", "nope") and not banned, "entrez.SimpleQuery accepts an unknown field or a term that it documents as illegal", "entrez query: accepted")
         want = (f'"{term}"' if " " in term else term) + (f"[{field}]" if field else "")
-        check(text == want, "The text of an entrez.SimpleQuery is not term[field], with quotes around a term with spaces", "entrez query: text", want, text, harness.MID)
+        check(text == want, "The text of an entrez.SimpleQuery is not term[field], with quotes around a term with spaces", "entrez query: text", want, text)
         return
     leaves: list = []
     tree = logic_tree(p, leaves)
@@ -910,13 +907,13 @@ def mode_entrez_search(p):
     try:
         found = entrez.search(query, db_name, number)
     except ValueError as e:
-        check(db_name in ("Proteins", "NUCCORE") and harness.is_refusal(e), "entrez.search refuses a database that Entrez has", "entrez.search: database refused", "results", repr(e), harness.MID)
+        check(db_name in ("Proteins", "NUCCORE") and harness.is_refusal(e), "entrez.search refuses a database that Entrez has", "entrez.search: database refused", "results", repr(e))
         return
     except (RequestError, requests.HTTPError) as e:
         check(answer != "ids", "entrez.search reports a request error for a valid answer", "entrez.search: error", uids, repr(e))
         return
-    check(answer == "ids", "entrez.search returns a result although the server reported an error or sent half an answer", "entrez.search: error ignored", "RequestError", found, harness.MID)
-    check(db_name not in ("Proteins", "NUCCORE"), "entrez.search accepts a database that Entrez does not have", "entrez.search: database accepted", priority=harness.LOW)
+    check(answer == "ids", "entrez.search returns a result although the server reported an error or sent half an answer", "entrez.search: error ignored", "RequestError", found)
+    check(db_name not in ("Proteins", "NUCCORE"), "entrez.search accepts a database that Entrez does not have", "entrez.search: database accepted")
     got_calls = [(c.method, c.url, c.params) for c in WEB.calls]
     want_calls = [("GET", ESEARCH, {"db": ENTREZ_DBS[db_name], "term": text, "retmax": str(number), **key})]
     check(got_calls == want_calls, "entrez.search does not send the database, the query text, the number and the API key", "entrez.search: request", want_calls, got_calls)
@@ -1011,9 +1008,9 @@ def mode_pubchem_search(p):
         found, status = pubchem.search(query, threshold, True)
     except RequestError as e:
         check(unknown and "No CID found" in str(e), "pubchem.search reports a request error for a valid answer, or without the detail that the server gave", "pubchem.search: error",
-              "the compounds, or the detail of the server", repr(e), harness.MID)
+              "the compounds, or the detail of the server", repr(e))
         return
-    check(not unknown, "pubchem.search returns a result although the server reported an error", "pubchem.search: error ignored", priority=harness.MID)
+    check(not unknown, "pubchem.search returns a result although the server reported an error", "pubchem.search: error ignored")
     call = WEB.calls[-1]
     check(len(WEB.calls) == 1 and call.method == "POST" and call.url == PUG + path + "/cids/TXT", "pubchem.search does not send one request to the address of the kind of search",
           "pubchem.search: address", "POST " + PUG + path + "/cids/TXT", repr(WEB.calls))
@@ -1077,7 +1074,7 @@ def mode_ccd_build(p):
     if not r.ok:
         return
     check(len(WEB.calls) == 1 and WEB.calls[0].url == setup_ccd.CCD_URL, "The builder does not ask for the component dictionary once at its address", "ccd build: request",
-          setup_ccd.CCD_URL, [repr(c) for c in WEB.calls], harness.LOW)
+          setup_ccd.CCD_URL, [repr(c) for c in WEB.calls])
     why_names = sorted({c for b in blocks for c in b}) if chosen is None else chosen
     block = built["components"]
     check(list(built.keys()) == ["components"] and sorted(block.keys()) == sorted(why_names), "The built dictionary holds other categories than the components have", "ccd build: categories",

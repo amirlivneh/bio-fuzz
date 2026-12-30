@@ -163,7 +163,7 @@ def as_set(p, annotated, text, start, end, feats):
         again = eval(repr(a), names)  # noqa: S307 - the text is Biotite's own repr
     except (NameError, SyntaxError) as exc:
         again = exc
-    harness.check(again == a, "The repr of an annotation is not the code that builds it", check="annotation: repr", expected=table(a), got=repr(a), why=WHY, priority=harness.LOW)
+    harness.check(again == a, "The repr of an annotation is not the code that builds it", check="annotation: repr", expected=table(a), got=repr(a), why=WHY)
 
 
 if __name__ == "__main__":

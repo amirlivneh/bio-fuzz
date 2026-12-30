@@ -89,9 +89,9 @@ def test_one_input(data: bytes) -> None:
     layout = p.pick(LAYOUTS)
     lines, want = palette(p) if layout == "palette" else segments(p, layout)
     if layout == "palette":
-        summary, why, priority = "PydicomReader returns the numbers of a palette image instead of its colors", "The numbers have no order, so a network sees a random gray image. ITKReader returns the colors.", harness.MID
+        summary, why = "PydicomReader returns the numbers of a palette image instead of its colors", "The numbers have no order, so a network sees a random gray image. ITKReader returns the colors."
     else:
-        summary, why, priority = "PydicomReader puts the slices of a segment at wrong positions when another segment covers other slices", "Most programs leave out the empty frames of a segment, so this is the usual case. The organs move without a warning. With other numbers of slices, the reader fails.", harness.HIGH
+        summary, why = "PydicomReader puts the slices of a segment at wrong positions when another segment covers other slices", "Most programs leave out the empty frames of a segment, so this is the usual case. The organs move without a warning. With other numbers of slices, the reader fails."
     harness.feature("dicom segments", layout)
     harness.code(*lines, imports=IMPORTS)
     space = {"np": np, "pydicom": pydicom, "Dataset": pydicom.dataset.Dataset, "PydicomReader": PydicomReader, "LoadImage": LoadImage}
@@ -103,12 +103,12 @@ def test_one_input(data: bytes) -> None:
     try:
         exec("\n".join(lines), space)  # noqa: S102 -- source from the lines above
     except Exception as e:  # noqa: BLE001 -- the file is valid, so any error is a finding
-        harness.check(False, summary, check=f"dicom segments: {layout}", expected=want, got=repr(e)[:200], why=why, priority=priority)
+        harness.check(False, summary, check=f"dicom segments: {layout}", expected=want, got=repr(e)[:200], why=why)
     finally:
         os.chdir(here)
     found = space["found"]
     same = found == want if layout == "palette" else [len(f) for f in found] == [len(w) for w in want] and all(np.allclose(f, w, atol=2e-3) for f, w in zip(found, want))
-    harness.check(same, summary, check=f"dicom segments: {layout}", expected=want, got=found, why=why, priority=priority)
+    harness.check(same, summary, check=f"dicom segments: {layout}", expected=want, got=found, why=why)
 
 
 if __name__ == "__main__":

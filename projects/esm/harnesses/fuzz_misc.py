@@ -977,8 +977,7 @@ def codebook(p):
         table.train()
         with harness.rejects(AssertionError) as r:
             table(z)
-        harness.check(not r.ok, "EMACodebook runs a training step that it marks as not implemented", check="codebook training refused",
-                      priority=harness.LOW)
+        harness.check(not r.ok, "EMACodebook runs a training step that it marks as not implemented", check="codebook training refused")
         rows = z.reshape(-1, width)
         harness.check(table._need_init is False and torch.equal(table.N, torch.ones(codes)) and torch.equal(table.z_avg, table.embeddings),
                       "the first training call does not fill the code table and its counts", check="codebook first fill", why=why)
@@ -1218,7 +1217,7 @@ def function_tokens(p):
     text = tokenizer.format_annotation(named)
     expected = f"Name of {named.label} ({named.label})" if named.label != "IPR000005" else named.label
     harness.check(text == expected, "format_annotation does not show the entry name with the id, or the id alone for an entry without a name",
-                  check="function tokens: annotation name", expected=expected, got=text, why=why, priority=harness.LOW)
+                  check="function tokens: annotation name", expected=expected, got=text, why=why)
     flaw = p.pick(["label", "token", "range", "decode"])
     with harness.rejects(ValueError, AssertionError, NotImplementedError) as r:
         if flaw == "label":
@@ -1230,7 +1229,7 @@ def function_tokens(p):
         else:
             tokenizer.decode(encoded)
     harness.check(not r.ok, "The function tokenizer accepts an unknown label, a token of another depth, a range outside the sequence, or decode",
-                  check="function tokens: refusals", expected="an error", got="a result", why=why, priority=harness.LOW)
+                  check="function tokens: refusals", expected="an error", got="a result", why=why)
 
     # The same annotations through the entry point that ESM3 uses, together with residue annotations.
     sites = ResidueAnnotationsTokenizer()
@@ -1255,7 +1254,7 @@ def function_tokens(p):
     with harness.rejects(ValueError, AssertionError) as r:
         encode_function_annotations(sequence, [FunctionAnnotation(label=p.pick(["not a label", "IPR999999"]), start=1, end=1)], tokenizer, sites)
     harness.check(not r.ok, "encode_function_annotations accepts a label that no tokenizer knows", check="function tokens: unknown label",
-                  expected="ValueError", got="token ids", why=why, priority=harness.LOW)
+                  expected="ValueError", got="token ids", why=why)
     # The residue annotation tokenizer alone, with the description and the residues of each site given, and its decoder.
     described = {label: next((d for d, name in sites._description2label.items() if name == label), label) for label in site_labels}
     direct = sites.encode(sites.tokenize({

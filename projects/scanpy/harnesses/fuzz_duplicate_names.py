@@ -81,7 +81,7 @@ def test_one_input(data: bytes) -> None:
             return
         problem = f"ValueError: {error}"
     harness.check(not problem, f"{name}: another result if two genes have the same name", check=f"duplicate names: {check}", expected="the values with unique names", got=problem,
-                  why=WHY.get(check, "Repeated gene symbols are normal in files of 10x Genomics."), priority=harness.MID)
+                  why=WHY.get(check, "Repeated gene symbols are normal in files of 10x Genomics."))
 
 
 if __name__ == "__main__":

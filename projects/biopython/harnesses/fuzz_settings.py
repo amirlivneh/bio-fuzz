@@ -58,7 +58,7 @@ def mode_motif(p, gen):
         found = [int(place) for place, _ in scores.search(text, threshold=limit, both=False, chunksize=chunk)]
     except ValueError as error:  # one bug with two messages: the last piece is as short as the motif, or shorter
         harness.check(False, "A motif search fails when the last piece of the sequence is no longer than the motif", check="motif search: short piece", expected=want, got=repr(error), why="Scoring one site that is as long as the motif is a common use, and it fails with the default settings.")
-    harness.check(found == want, "A motif search finds other sites than a plain scan", check="motif search: pieces", expected=want, got=found, why=WHY, priority=harness.HIGH)
+    harness.check(found == want, "A motif search finds other sites than a plain scan", check="motif search: pieces", expected=want, got=found, why=WHY)
 
 
 def mode_rates(p, gen):

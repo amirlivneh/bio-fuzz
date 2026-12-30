@@ -80,11 +80,11 @@ def test_one_input(data: bytes) -> None:
             try:
                 exec("\n".join(lines), space)  # noqa: S102 -- source from the lines above
             except Exception as e:  # noqa: BLE001 -- the same call worked with ordinary columns
-                harness.check(False, f"{name} fails when the cell annotations have pandas' nullable types", check=check, expected="the result for ordinary columns", got=repr(e)[:200], why=WHY, priority=harness.MID)
+                harness.check(False, f"{name} fails when the cell annotations have pandas' nullable types", check=check, expected="the result for ordinary columns", got=repr(e)[:200], why=WHY)
         out[table] = np.asarray(space["expected" if table == "obs" else "result"], dtype=float)
     plt.close("all")
     same = out["obs"].shape == out["nullable"].shape and np.allclose(out["obs"], out["nullable"], rtol=1e-4, atol=1e-4, equal_nan=True)
-    harness.check(same, f"{name} gives another result when the cell annotations have pandas' nullable types", check=f"{check} result", expected=out["obs"].ravel()[:8].tolist(), got=out["nullable"].ravel()[:8].tolist(), why=WHY, priority=harness.HIGH)
+    harness.check(same, f"{name} gives another result when the cell annotations have pandas' nullable types", check=f"{check} result", expected=out["obs"].ravel()[:8].tolist(), got=out["nullable"].ravel()[:8].tolist(), why=WHY)
 
 
 if __name__ == "__main__":

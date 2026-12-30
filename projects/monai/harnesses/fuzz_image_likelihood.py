@@ -53,7 +53,7 @@ def test_one_input(data: bytes) -> None:
     exec("\n".join(lines), space)  # noqa: S102 -- source from the lines above
     found, exact = space["found"], space["exact"]
     harness.check(found < exact + 3, "DiffusionInferer.get_likelihood rates ordinary images as nearly impossible with the default variance_type", check="image likelihood",
-                  expected=f"at most {exact + 3:.2f}, the exact value is {exact:.2f}", got=round(found, 2), priority=harness.HIGH,
+                  expected=f"at most {exact + 3:.2f}, the exact value is {exact:.2f}", got=round(found, 2),
                   why="With variance_type=\"fixed_small\", the default, the variance of the last step (t = 0) is 1e-20. The last step then gives nearly every pixel the smallest probability, 1e-12, "
                       "because the model is not exact to one gray level. The code of OpenAI that MONAI adapted uses the variance of t = 1 at t = 0. With that value, the result is close to the exact one.")
 

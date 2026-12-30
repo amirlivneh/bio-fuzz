@@ -254,8 +254,7 @@ def ingest(p, adata):
         joint = ing.to_adata_joint()
     except AttributeError as e:
         harness.check(False, "Ingest.to_adata_joint fails: it calls AnnData.concatenate, which the installed anndata no longer has", check="ingest object: joint export",
-                      expected="one object with the reference and the new cells", got=repr(e), why="The method is the documented way to get both sets of cells in one object.",
-                      priority=harness.MID)
+                      expected="one object with the reference and the new cells", got=repr(e), why="The method is the documented way to get both sets of cells in one object.")
         raise
     labels = list(reference.obs["group"].astype(str)) + list(mapped.obs["group"].astype(str))
     harness.check(joint.n_obs == n and list(joint.obs["group"].astype(str)) == labels and list(joint.obs["batch"].astype(str)) == ["0"] * n_ref + ["1"] * (n - n_ref),

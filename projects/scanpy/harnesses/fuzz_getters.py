@@ -634,7 +634,7 @@ def selections(p, adata):
         before = snapshot(adata)
         with harness.rejects(error) as r:
             target(adata, **kw)
-        harness.check(not r.ok, f"sc.pp.{target.__name__} accepts {name}", check="mask and use refusals", expected=error.__name__, got="accepted", priority=harness.LOW)
+        harness.check(not r.ok, f"sc.pp.{target.__name__} accepts {name}", check="mask and use refusals", expected=error.__name__, got="accepted")
         after = snapshot(adata)
         changed = [k for k in before if not close(before[k], after.get(k, np.zeros(0)), rtol=0, atol=0)]
         harness.check(not changed, f"sc.pp.{target.__name__} changes the object before it refuses {name}", check="refused call leaves the object", got=changed)

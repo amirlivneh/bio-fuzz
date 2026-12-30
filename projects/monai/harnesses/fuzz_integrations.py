@@ -756,7 +756,7 @@ def mode_system(p, seed, work):
         check(close(after, want), "A network gives another result after add_casts_around_norms", "casts: same result", want.flatten()[:6].tolist(), after.flatten()[:6].tolist())
         check({k.replace(".mod.", ".") for k in net.state_dict()} == keys, "add_casts_around_norms loses or adds weights", "casts: same weights", sorted(keys), sorted(net.state_dict()))
         harness.check(wrapped == expected, "add_casts_around_norms leaves a batch or instance norm layer without a cast", check="casts: every norm layer wrapped",
-                      expected=f"{expected} wrapped layers for {picks} in {dims}D", got=wrapped, priority=harness.LOW,
+                      expected=f"{expected} wrapped layers for {picks} in {dims}D", got=wrapped,
                       why="A norm layer without the cast runs in half precision in the exported network, which the helper exists to prevent.")
         half = torch.rand([3, 2], generator=g).half()
         seen = []
@@ -790,8 +790,7 @@ def mode_system(p, seed, work):
         value = {"a number": 3, "a list": [half], "text": "name"}[extra]
         harness.code(f"out = cast_all((torch.rand(3, 2).half(), {'[torch.rand(3, 2).half()]' if extra == 'a list' else repr(value)}))", "print(out[1])")
         got = cast_all((half, value))
-        harness.check(got[1] is not None, f"cast_all replaces {extra} in a tuple by None", check="casts: cast_all keeps other values", expected=repr(value)[:80], got=repr(got[1]),
-                      priority=harness.LOW, why="CastToFloatAll passes every result of the wrapped module through cast_all, so such a result is lost.")
+        harness.check(got[1] is not None, f"cast_all replaces {extra} in a tuple by None", check="casts: cast_all keeps other values", expected=repr(value)[:80], got=repr(got[1]), why="CastToFloatAll passes every result of the wrapped module through cast_all, so such a result is lost.")
     elif kind == "profile":
         shape = [p.int(1, 4) for _ in range(p.int(1, 4))]
         ranges = []

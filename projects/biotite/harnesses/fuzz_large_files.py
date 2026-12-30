@@ -64,7 +64,7 @@ def test_one_input(data: bytes) -> None:
     space = {"io": io, "np": np, "struc": struc, "gro": gro, "mol": mol, "pdb": pdb, "pdbx": pdbx}
     exec("\n".join(lines), space)  # noqa: S102 -- source from the lines above
     if form == "pdb plain numbers":
-        harness.check(not space["unknown"], "a PDB file with more than 99,999 atoms has bonds of atoms that are not in the file", check="large file: pdb bond numbers", expected=[], got=space["unknown"][:5], why=WHY, priority=harness.MID)
+        harness.check(not space["unknown"], "a PDB file with more than 99,999 atoms has bonds of atoms that are not in the file", check="large file: pdb bond numbers", expected=[], got=space["unknown"][:5], why=WHY)
         return
     atoms, found = space["atoms"], space["found"]
     harness.check(len(found) == count and np.allclose(atoms.coord, found.coord, atol=0.011), f"{form}: atoms change in a large file", check=f"large file: {form} atoms", expected=count, got=len(found), why=WHY)
@@ -73,7 +73,7 @@ def test_one_input(data: bytes) -> None:
     if bonds:
         want, got = ({tuple(sorted(b)) for b in x.bonds.as_array()[:, :2].tolist()} for x in (atoms, found))
         harness.code("before, after = ({tuple(sorted(b)) for b in x.bonds.as_array()[:, :2].tolist()} for x in (atoms, found))", "print('lost bonds:', sorted(before - after)[:5], 'new bonds:', sorted(after - before)[:5])")
-        harness.check(want == got, f"{form}: a large file loses bonds and connects other atoms", check=f"large file: {form} bonds", expected=sorted(want - got)[:5], got=sorted(got - want)[:5], why=WHY, priority=harness.MID)
+        harness.check(want == got, f"{form}: a large file loses bonds and connects other atoms", check=f"large file: {form} bonds", expected=sorted(want - got)[:5], got=sorted(got - want)[:5], why=WHY)
 
 
 if __name__ == "__main__":

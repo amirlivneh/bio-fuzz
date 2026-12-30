@@ -250,7 +250,7 @@ def check_round_trips(r: Ref, a, env):
     with harness.rejects(SyntaxError):  # names with characters that repr cannot show as code
         built = eval(shown, dict(env))  # noqa: S307
         harness.check(built == ref, "repr() of a reference is not code for the same reference", check="repr round trip",
-                      expected=r.src, got=shown, priority=harness.LOW)
+                      expected=r.src, got=shown)
     harness.check(hash(ref) == hash(type(ref)(ref.acc, ref.idx)), "Equal references have different hashes", check="hash")
     data = a.to_json(ref)
     back = a.from_json(json.loads(json.dumps(data)))
@@ -259,7 +259,7 @@ def check_round_trips(r: Ref, a, env):
     harness.check(a.from_json(data, vec=True) == ref, "from_json(vec=True) refuses the JSON form of a reference", check="json vec")
     with harness.rejects(ValueError) as rj:
         a.from_json(data, vec=False)
-    harness.check(not rj.ok, "from_json(vec=False) accepts a reference to a vector", check="json vec=False", got=data, priority=harness.LOW)
+    harness.check(not rj.ok, "from_json(vec=False) accepts a reference to a vector", check="json vec=False", got=data)
     harness.check(set(ref.dims) == set(r.dims) and (not isinstance(r.dims, tuple) or tuple(ref.dims) == r.dims),
                   "A reference reports the wrong dims", check="dims", expected=r.dims, got=ref.dims, why=WHY)
     if r.text is not None:
@@ -268,7 +268,7 @@ def check_round_trips(r: Ref, a, env):
         harness.check(got == ref, "A.resolve of the short text form gives a different reference", check="resolve",
                       expected=shown, got=repr(got), why=WHY)
         harness.check(ref == r.text, "A reference does not compare equal to its short text form", check="equals text",
-                      expected=r.text, got=shown, priority=harness.LOW)
+                      expected=r.text, got=shown)
         harness.check(A.resolve(r.text, strict=False, vec=True) == ref, "resolve(vec=True) refuses a vector", check="resolve vec")
         harness.check(A.resolve(r.text, strict=False, vec=False) is None, "resolve(vec=False) accepts a vector", check="resolve vec=False")
 
@@ -483,7 +483,7 @@ def lists(p, adata):
     else:
         with harness.rejects(TypeError) as rj:
             A.X[sel or ["a"], sel or ["a"]]
-        harness.check(not rj.ok, "A.X[[...], [...]] with two lists is accepted", check="two lists", priority=harness.LOW)
+        harness.check(not rj.ok, "A.X[[...], [...]] with two lists is accepted", check="two lists")
         return
     harness.note("list index", sel)
     if isinstance(got, list):
@@ -491,7 +491,7 @@ def lists(p, adata):
                       expected=repr(want), got=repr(got), why=WHY)
     else:  # an empty list is not a list of names; anndata treats it as one index
         harness.check(not sel or which == "obsm", "A list index returns one reference instead of a list", check="list index kind",
-                      expected=repr(want), got=repr(got), priority=harness.LOW)
+                      expected=repr(want), got=repr(got))
 
 
 def files(p, adata):
@@ -568,7 +568,7 @@ def parse(p, adata):
         harness.check(vec is None or vec == is_vec, "resolve ignores vec", check="resolve honours vec", expected=f"vec={vec}", got=repr(got))
         if is_vec:
             harness.check(got == text, "A reference resolved from text does not compare equal to that text", check="resolved equals text",
-                          expected=text, got=repr(got), priority=harness.LOW)
+                          expected=text, got=repr(got))
         _serializes_back(got, A, "resolve", repr(text))
         return
     data = [_json_value(p) for _ in range(p.int(0, 5))]
@@ -583,11 +583,11 @@ def parse(p, adata):
     harness.check(vec is None or vec == is_vec, "from_json ignores vec", check="from_json honours vec", expected=f"vec={vec}", got=repr(got))
     back = A.to_json(got)
     harness.check(json.dumps(back) == json.dumps(data), "to_json of a parsed accessor differs from the JSON it was parsed from",
-                  check="json is canonical", expected=json.dumps(data), got=json.dumps(back), priority=harness.LOW)
+                  check="json is canonical", expected=json.dumps(data), got=json.dumps(back))
     _serializes_back(got, A, "from_json", json.dumps(data))
     env = {"A": A, "np": np}
     harness.check(eval(repr(got), env) == got, "repr() of an accessor is not code for the same accessor", check="accessor repr round trip",  # noqa: S307
-                  got=repr(got), priority=harness.LOW)
+                  got=repr(got))
 
 
 def test_one_input(data: bytes) -> None:

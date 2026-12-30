@@ -12,7 +12,7 @@ LINE = "chain_ids = chain_to_ids[chain]"
 
 def _crash(target="spatial", message="'AB'", line=LINE, func="clean", data="AAEC", **kw):
     where = f"KeyError in monai/x.py:{func}"
-    report = _report(kind="crash", priority="mid", exception="KeyError", message=message, signature=f"{where}: {message}",
+    report = _report(kind="crash", exception="KeyError", message=message, signature=f"{where}: {message}",
                      bug=bugs.crash_key(where, line, "", message), input_b64=data, **kw)
     report["targets"][0]["target"] = report["targets"][0]["findings"][0]["target"] = target
     return report

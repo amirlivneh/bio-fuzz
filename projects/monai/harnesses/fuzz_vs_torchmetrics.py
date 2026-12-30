@@ -226,7 +226,7 @@ def calibration(p):
         gaps = [(abs(x[cell == k].mean() - t[cell == k].mean()), (cell == k).mean()) for k in np.unique(cell)]
         want = np.array([sum(g * w for g, w in gaps) if kind == "expected" else max(g for g, _ in gaps)])
         harness.check(equal(got, want), "CalibrationErrorMetric puts a probability on a bin edge into the bin below, although the documentation says that bins include their left edge",
-                      check="calibration bin edges", expected=want, got=got, priority=harness.LOW,
+                      check="calibration bin edges", expected=want, got=got,
                       why="Probabilities such as 0.5 or 0.1 lie on an edge, so the reported calibration error changes.")
         return
     harness.check(equal(got, want), f"CalibrationErrorMetric ({kind}) differs from TorchMetrics", check=f"calibration {kind} vs TorchMetrics", expected=want, got=got, why=WHY)

@@ -396,7 +396,7 @@ def report(p, parts, pc, lines):
         shutil.rmtree(folder, ignore_errors=True)
     if form == "no mapping":
         harness.check(not r.ok, "dockq accepts a total line without the chain mapping", check="dockq report: other version", expected="RuntimeError",
-                      got="a result", why=why, priority=harness.LOW)
+                      got="a result", why=why)
         return
     if not r.ok:
         return

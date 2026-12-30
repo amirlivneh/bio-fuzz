@@ -222,7 +222,7 @@ def test_one_input(data: bytes) -> None:
                   why="NaNs propagate silently through training and inference and ruin every prediction they touch.")
     if kind in ("ThresholdIntensity", "ShiftIntensity", "ClipIntensityPercentiles"):
         harness.check(got.dtype == x.dtype, f"{kind} changes the image dtype from {x.dtype} to {got.dtype}",
-                      check="output dtype", expected=str(x.dtype), got=str(got.dtype), priority=harness.MID,
+                      check="output dtype", expected=str(x.dtype), got=str(got.dtype),
                       why="This transform has no dtype argument, so it should keep the input's precision; "
                           "float64 images silently lose about 9 significant digits.")
     # A percentile between two voxels is rounded at the size of those voxels, so two percentiles closer than that can become
@@ -242,7 +242,7 @@ def test_one_input(data: bytes) -> None:
     if exact and const.sum() > 1:
         harness.check(np.abs(got[const]).max() <= 1e-3,
                       "NormalizeIntensity turns a constant image into -1/+1 instead of 0",
-                      check="constant image normalizes to 0", expected=np.zeros_like(xd), got=got, priority=harness.MID,
+                      check="constant image normalizes to 0", expected=np.zeros_like(xd), got=got,
                       why="Blank slices and uniform padding regions are common in medical images. Rounding in the "
                           "mean gives a tiny non-zero std, so x - mean is divided by ~1e-10 and every voxel becomes "
                           "-1 or +1, a fake full-contrast image.")

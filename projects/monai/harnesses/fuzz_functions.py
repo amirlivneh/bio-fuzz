@@ -90,7 +90,7 @@ def mode_extent(p, gen):
         return (x.affine.numpy() @ [*((n - 1) / 2 for n in x.shape[1:]), 1])[:-1].tolist()
 
     harness.check(close(center(out), center(image), 1e-3), "Spacing(scale_extent=True) moves the region that the image covers", check="extent: center", expected=center(image), got=center(out),
-                  why="With scale_extent the voxels before and after must fill the same region. A moved region loses tissue at one side and invents some at the other.", priority=harness.MID)
+                  why="With scale_extent the voxels before and after must fill the same region. A moved region loses tissue at one side and invents some at the other.")
 
 
 def mode_weighted(p, gen):
@@ -116,7 +116,7 @@ def mode_weighted(p, gen):
     found = [float(x.flatten()[0]) for x in RandWeightedCrop(size, num_samples=3).set_random_state(seed)(image, weight)]
     want = [float(image[(0, *at)])] * 3
     harness.check(found == want, "RandWeightedCrop never returns the last window of the image", check="weighted crop: every window", expected=want, got=found,
-                  why="The voxels at the far edge of an image are never in a training sample, whatever weight they have.", priority=harness.MID)
+                  why="The voxels at the far edge of an image are never in a training sample, whatever weight they have.")
 
 
 def mode_patches(p, gen):

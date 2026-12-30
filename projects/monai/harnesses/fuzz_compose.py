@@ -129,7 +129,7 @@ def test_one_input(data: bytes) -> None:
                                  "with a multi-sample crop" if any("Samples" in s for s in stages)
                           else "Compose.inverse() fails on a pipeline that ran",
                           check="per-sample inverse" + (" (with multi-sample crop)" if any("Samples" in s for s in stages) else ""),
-                          got=f"{type(root).__name__}: {str(root)[:300]}", priority=harness.MID,
+                          got=f"{type(root).__name__}: {str(root)[:300]}",
                           why="Invertd and test-time augmentation invert each sample. A pipeline that runs but cannot "
                               "be inverted stops inference.")
         check_restored(inv, f"sample {i}")

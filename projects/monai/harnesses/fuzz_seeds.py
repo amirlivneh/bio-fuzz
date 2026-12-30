@@ -78,7 +78,7 @@ def test_one_input(data: bytes) -> None:
 
     first, second = (arrays(r) for r in space["results"])
     same = len(first) == len(second) and all(a.shape == b.shape and np.allclose(a, b, atol=1e-5, equal_nan=True) for a, b in zip(first, second, strict=True))
-    harness.check(same, f"{name} ignores the seed from set_random_state", check=f"seed: {name}", expected="the same result for the same seed", got="another result", why=WHY, priority=harness.MID)
+    harness.check(same, f"{name} ignores the seed from set_random_state", check=f"seed: {name}", expected="the same result for the same seed", got="another result", why=WHY)
 
 
 if __name__ == "__main__":

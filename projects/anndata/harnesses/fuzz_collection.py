@@ -299,7 +299,7 @@ def test_one_input(data: bytes) -> None:
     harness.check(dc.shape == (n, m) and len(dc) == n and list(dc.obs_names) == want["obs_names"], "AnnCollection has the wrong shape or cell names",
                   check="shape and names", expected=f"{(n, m)} {want['obs_names']!r}", got=f"{dc.shape} {list(dc.obs_names)!r}", why=WHY)
     repr(dc)
-    harness.check(dc.has_backed == backed, "has_backed is wrong", check="has_backed", expected=backed, got=dc.has_backed, priority=harness.LOW)
+    harness.check(dc.has_backed == backed, "has_backed is wrong", check="has_backed", expected=backed, got=dc.has_backed)
     if kw.get("label"):
         got = [str(x) for x in dc.obs[kw["label"]]]
         harness.check(got == want["label"], "The label column does not hold each object's key", check="label", expected=want["label"], got=got)

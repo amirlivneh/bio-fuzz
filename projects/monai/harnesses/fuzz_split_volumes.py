@@ -48,11 +48,11 @@ def test_one_input(data: bytes) -> None:
     exec("\n".join(lines), space)  # noqa: S102 -- source from the lines above
     want, got = [space[n] for n in ("latent", "expected")], [space[n] for n in ("found_latent", "found")]
     harness.check([w.shape for w in want] == [g.shape for g in got], "The MAISI autoencoder drops slices of a volume that num_splits does not divide evenly", check="split volume size",
-                  expected=[tuple(w.shape) for w in want], got=[tuple(g.shape) for g in got], priority=harness.HIGH,
+                  expected=[tuple(w.shape) for w in want], got=[tuple(g.shape) for g in got],
                   why="MaisiConvolution gives each part size // num_splits slices and adds the remainder to the last part, but it cuts every part to size // num_splits again when it joins them. "
                       "The last slices are lost at each level of the network, without an error.")
     harness.check(all(float((w - g).abs().max()) < 1e-3 * float(w.abs().max()) for w, g in zip(want, got)), "The MAISI autoencoder gives other values if it splits the volume",
-                  check="split volume values", expected="the values without splits", got="other values", priority=harness.HIGH)
+                  check="split volume values", expected="the values without splits", got="other values")
 
 
 if __name__ == "__main__":

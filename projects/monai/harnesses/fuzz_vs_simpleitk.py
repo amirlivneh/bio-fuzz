@@ -159,7 +159,7 @@ def resampling(p):
     if corner and 1 in got.shape:
         corner += " and an output one voxel thick"
     harness.check(np.abs(want - got)[inside].max() <= 0.05, f"{kind}{corner} gives other voxel values than SimpleITK on the grid that the output affine describes",
-                  check="one-voxel output with align_corners=True vs SimpleITK" if "thick" in corner else f"{kind} vs SimpleITK{corner}", expected=shown[0], got=shown[1], priority=harness.MID if corner else harness.HIGH,
+                  check="one-voxel output with align_corners=True vs SimpleITK" if "thick" in corner else f"{kind} vs SimpleITK{corner}", expected=shown[0], got=shown[1],
                   why="The affine places the image in the scanner's space. If data and affine disagree, a segmentation saved with this affine lies on the wrong anatomy.")
 
 

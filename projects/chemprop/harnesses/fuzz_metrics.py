@@ -161,9 +161,9 @@ def check_values(fdp, preds, targets, mask, weights, task_weights, lt_mask, gt_m
     w = weights.double().numpy()
     args = (preds, targets, mask, weights, lt_mask, gt_mask)
 
-    def compare(name, got, want, setting="", case="", priority=_common.HIGH):
+    def compare(name, got, want, setting="", case=""):
         _common.check(_close(got, want, 1e-3), f"{name} disagrees with its definition{setting}",
-                      check=f"{name} value" + (f" ({case})" if case else ""), priority=priority, expected=want, got=got,
+                      check=f"{name} value" + (f" ({case})" if case else ""), expected=want, got=got,
                       why="This number is what training minimizes or what model selection compares; a wrong value "
                           "trains or picks the wrong model.")
 
@@ -201,7 +201,7 @@ def check_values(fdp, preds, targets, mask, weights, task_weights, lt_mask, gt_m
         want = skm.matthews_corrcoef(labels[sel, 0].long().numpy(), hard[sel, 0].long().numpy(), sample_weight=w[sel])
         compare("BinaryMCCMetric", mcc.compute().item(), want,
                 f" with sample weights of shape {'b' if flat_weights else 'b x 1'}",
-                case="weights of shape b" if flat_weights else "", priority=_common.MID)
+                case="weights of shape b" if flat_weights else "")
 
     # multiclass MCC, one task
     c = fdp.ConsumeIntInRange(2, 4)

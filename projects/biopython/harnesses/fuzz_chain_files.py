@@ -49,8 +49,8 @@ def test_one_input(data: bytes) -> None:
     def without_score(rows):
         return [row[:1] + row[2:] if row[0] == "chain" else row for row in rows]
 
-    harness.check(without_score(found) == without_score(want), "Bio.Align changes the positions of a chain file when it writes it again", check="chain files: blocks", expected=want, got=found, why=WHY, priority=harness.HIGH)
-    harness.check(found == want, "Bio.Align rounds the score of a chain to six digits when it writes the file", check="chain files: score", expected=want, got=found, why=WHY, priority=harness.MID)
+    harness.check(without_score(found) == without_score(want), "Bio.Align changes the positions of a chain file when it writes it again", check="chain files: blocks", expected=want, got=found, why=WHY)
+    harness.check(found == want, "Bio.Align rounds the score of a chain to six digits when it writes the file", check="chain files: score", expected=want, got=found, why=WHY)
 
 
 if __name__ == "__main__":

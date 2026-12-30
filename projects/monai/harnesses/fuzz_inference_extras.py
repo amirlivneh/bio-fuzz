@@ -48,7 +48,7 @@ def mode_repeats(p):
         f"got = round(float(VarianceMetric(scalar_reduction={p.pick(['sum', 'mean'])!r})(repeats)), 4)",
     ])
     harness.check(abs(got) < 1e-3, "VarianceMetric reports uncertainty although all repeated predictions are the same", check="variance over classes",
-                  expected=want, got=got, priority=harness.HIGH,
+                  expected=want, got=got,
                   why="The metric mixes repeats and classes and takes the variance over both, so it measures how different the classes are. "
                       "A model that is sure of its answer gets a high value, and one that says 50% for each class gets 0. Active learning then picks the wrong images.")
 
@@ -75,7 +75,7 @@ def mode_channel_attention(p):
         "assert plain.temperature.grad is not None",
     ])
     harness.check(got == want, "CABlock with flash_attention=True uses one average temperature for all heads and never trains it", check="flash attention temperature",
-                  expected=want, got=got, priority=harness.HIGH,
+                  expected=want, got=got,
                   why="The fast path turns the temperatures of all heads into one plain number. A trained Restormer then gives other images when flash attention is on, "
                       "and training with it never changes the temperatures.")
 
@@ -92,7 +92,7 @@ def mode_thin_volume(p):
         "got = list(min(sizes)) if sizes else 'no patches'",
     ])
     harness.check(got == want, "SlidingWindowSplitter gives patches smaller than patch_size if the volume is much thinner than a patch", check="thin volume patches",
-                  expected=want, got=got, priority=harness.MID,
+                  expected=want, got=got,
                   why="The padding at the end is reduced to less than one step between patches, so a thin volume is not padded to the size of a patch. "
                       "Networks with a fixed input size, such as UNETR, then fail on it, and others see less context than they were trained on.")
 
@@ -117,7 +117,7 @@ def mode_many_overlaps(p):
         "got = expected if torch.allclose(merged, image, atol=1e-4) else 'other values'",
     ])
     harness.check(got == want, "AvgMerger gives infinite or too large values where more than 255 patches overlap", check="overlap count overflow",
-                  expected=want, got=got, priority=harness.MID,
+                  expected=want, got=got,
                   why="AvgMerger counts the patches per voxel in 8 bits by default, so the count starts again at 0 after 255. "
                       "In 3-D an overlap of 0.875 already gives 512 patches per voxel. There is no warning.")
 
@@ -134,7 +134,7 @@ def mode_risk_estimate(p):
         "got = round(float(loss / ((expected * image - target) ** 2).mean()), 3)",
     ])
     harness.check(abs(got - want) < 0.01, "SURELoss measures the wrong divergence: it multiplies the noise of each pixel by the changes of the whole row",
-                  check="divergence of SURELoss", expected=want, got=got, priority=harness.MID,
+                  check="divergence of SURELoss", expected=want, got=got,
                   why="The divergence is the sum of noise times change, pixel by pixel. The code multiplies the two images as matrices and adds up all entries, "
                       "so products of different pixels are added too. The loss, which guides a reconstruction, becomes much noisier.")
 
@@ -152,7 +152,7 @@ def mode_hinge_reduction(p):
     ])
     same = abs(got - want) <= 0.02 + 1e-4 * abs(want) if reduction == "sum" else got == want
     harness.check(same, "PatchAdversarialLoss with criterion='hinge' ignores the reduction and always returns the mean", check="reduction of the hinge loss",
-                  expected=want, got=got, priority=harness.MID,
+                  expected=want, got=got,
                   why="The other two criteria return the sum or one value per patch when asked. The hinge criterion returns the mean without a warning, "
                       "so weights per patch or per image cannot be applied and a sum has the wrong size.")
 

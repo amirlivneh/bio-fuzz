@@ -40,7 +40,7 @@ def missing_labels(p):
         len(positive) == possible and 2 * sum(positive) == len(positive), "class_balance=True counts a missing label as a positive label", check="loader: balance with missing labels",
         expected=dict(molecules=possible, positive=possible // 2), got=dict(molecules=len(positive), positive=sum(positive)),
         why="ClassBalanceSampler uses Y.any(1), and NaN counts as true. Data sets with several tasks, such as Tox21, have many missing labels. Then training uses only a few molecules, "
-        "and most of its 'positive' molecules have no positive label.", priority=harness.HIGH,
+        "and most of its 'positive' molecules have no positive label.",
     )
 
 
@@ -69,7 +69,7 @@ def test_one_input(data: bytes) -> None:
     # the last batch of one molecule may stay or go: both follow the documentation
     allowed = {total - lost, total} if drop is None and left == 1 else {total - lost}
     harness.code(f"allowed = {sorted(allowed)}  # molecules in one epoch")
-    harness.check(len(rows) in allowed, "build_dataloader leaves out molecules" + (" with class_balance=True" if balance else ""), check=f"loader: {name}", expected=sorted(allowed), got=len(rows), why=WHY, priority=harness.HIGH)
+    harness.check(len(rows) in allowed, "build_dataloader leaves out molecules" + (" with class_balance=True" if balance else ""), check=f"loader: {name}", expected=sorted(allowed), got=len(rows), why=WHY)
     harness.check(len(set(rows)) == len(rows), "a molecule comes twice in one epoch", check="loader: no molecule twice", expected=len(rows), got=len(set(rows)), why=WHY)
     if balance and len(rows) == total:
         ones = sum(i < positive for i in rows)

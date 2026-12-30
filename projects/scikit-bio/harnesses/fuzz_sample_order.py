@@ -62,7 +62,7 @@ def test_one_input(data: bytes) -> None:
     if not r.ok:
         return
     harness.check(want.shape == found.shape and np.allclose(want, found, rtol=1e-3, atol=1e-4, equal_nan=True), f"{name} pairs the samples of its two tables by position, although both tables name them",
-                  check=f"sample order: {name}", expected=want.tolist(), got=found.tolist(), priority=harness.HIGH,
+                  check=f"sample order: {name}", expected=want.tolist(), got=found.tolist(),
                   why="Counts and metadata often come from different files. Each sample gets the metadata of another one here, without an error. The other functions of scikit-bio match the names.")
 
 

@@ -364,7 +364,7 @@ def fast(p, msa, rows, headers, how):
                 stacked = FastMSA.stack(parts, remove_query_from_later_msas=not keep_query)
             except AssertionError as e:
                 harness.check(named, "FastMSA.stack cannot stack alignments that have no headers: it passes an empty header list, which the result refuses",
-                              check="fast stack without headers", expected="a stacked alignment without headers", got=repr(e), why=WHY, priority=harness.LOW)
+                              check="fast stack without headers", expected="a stacked alignment without headers", got=repr(e), why=WHY)
                 raise
             got = stacked.to_msa()
             later = msa.sequences if keep_query else msa.sequences[1:]

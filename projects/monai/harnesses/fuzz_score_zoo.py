@@ -403,7 +403,7 @@ def reloaded_case(p):
         wrapper.BinaryPairwiseMeasures, wrapper.MultiClassPairwiseMeasures = kept
     harness.check(r.ok != refused, f"{cls} {'accepts input that it documents as refused' if refused else 'refuses valid input'}",
                   check=f"reloaded refusal ({cls})", expected="refused" if refused else "accepted",
-                  got=r.error if not r.ok else "accepted", priority=harness.LOW if refused else harness.HIGH)
+                  got=r.error if not r.ok else "accepted")
     if not r.ok or refused:
         return
     call = stand_in.calls[0]
@@ -451,7 +451,7 @@ def reloaded_case(p):
     if count is not None:
         harness.check(np.allclose(np.asarray(count.numpy(), dtype=float), model_count),
                       f"{cls} counts other values as not NaN than the package returned", check=f"reloaded not_nans ({reduction})",
-                      expected=model_count, got=count.numpy(), priority=harness.MID)
+                      expected=model_count, got=count.numpy())
 
 
 CM_ALIASES = {

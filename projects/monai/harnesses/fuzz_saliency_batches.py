@@ -56,7 +56,7 @@ def test_one_input(data: bytes) -> None:
         problem = f"RuntimeError: {error}"
     harness.check(not problem, f"{method} gives other maps for a batch of images than for each image", check=f"batch maps: {method}", expected="the maps of the single images", got=problem,
                   why="GradCAMpp multiplies the scores, one for each image, with the last axis of the gradients instead of the first one. This fails for most batches. If the batch has as many images as the "
-                      "feature map has columns, there is no error, and the maps are wrong. GradCAM takes the same batches." if method == "GradCAMpp" else "", priority=harness.MID)
+                      "feature map has columns, there is no error, and the maps are wrong. GradCAM takes the same batches." if method == "GradCAMpp" else "")
 
 
 if __name__ == "__main__":

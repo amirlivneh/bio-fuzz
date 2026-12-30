@@ -84,8 +84,8 @@ def test_one_input(data: bytes) -> None:
         finally:
             os.chdir(before)
     found, want = space["found"], space["expected"]
-    harness.check(np.allclose(space["file"].get_coord(), frames, atol=1e-3), "DCDFile gives other coordinates than the file", check="dcd boxes: coordinates", expected=frames, got=space["file"].get_coord(), priority=harness.HIGH)
-    harness.check(np.allclose(found, want, atol=0.11), f"DCDFile gives a wrong box, or NaN values, for a trajectory of {program}", check=f"dcd boxes: {program}", expected=want, got=found, why=WHY[program], priority=harness.HIGH)
+    harness.check(np.allclose(space["file"].get_coord(), frames, atol=1e-3), "DCDFile gives other coordinates than the file", check="dcd boxes: coordinates", expected=frames, got=space["file"].get_coord())
+    harness.check(np.allclose(found, want, atol=0.11), f"DCDFile gives a wrong box, or NaN values, for a trajectory of {program}", check=f"dcd boxes: {program}", expected=want, got=found, why=WHY[program])
 
 
 if __name__ == "__main__":

@@ -34,8 +34,8 @@ WHY = ("The loss is what training minimizes and what chemprop reports as model q
        "the formula trains and ranks spectrum models on the wrong number.")
 
 
-def check(cond, summary, name, expected=None, got=None, priority=harness.HIGH):
-    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=WHY, priority=priority)
+def check(cond, summary, name, expected=None, got=None):
+    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=WHY)
 
 
 def value(metric, *args):
@@ -80,7 +80,7 @@ def spectral_loss(p) -> None:
         imports=IMPORTS)
     cls = LossFunctionRegistry[name]
     check(cls is (SID if name == "sid" else Wasserstein), f"The loss registered as {name!r} is another class",
-          "spectral loss registry", name, cls.__name__, priority=harness.LOW)
+          "spectral loss registry", name, cls.__name__)
     tp, tt = torch.tensor(preds, dtype=torch.float32), torch.tensor(targets, dtype=torch.float32)
     tm, tw = torch.from_numpy(mask), torch.tensor(weights, dtype=torch.float32)
     metric = cls(task_weights=task_weights.tolist(), threshold=threshold)
@@ -123,7 +123,7 @@ def spectral_predictor(p) -> None:
         with harness.rejects(ValueError):
             SpectralFFN(n_tasks=t, input_dim=d, hidden_dim=4, n_layers=n_layers, spectral_activation=activation)
             check(False, "SpectralFFN accepts a spectral activation it does not document", "unknown activation refused",
-                  "ValueError", activation, priority=harness.MID)
+                  "ValueError", activation)
         return
     torch.manual_seed(p.int(0, 3))
     ffn = SpectralFFN(n_tasks=t, input_dim=d, hidden_dim=4, n_layers=n_layers, spectral_activation=activation)
@@ -138,7 +138,7 @@ def spectral_predictor(p) -> None:
           "A spectrum predicted by SpectralFFN is not positive or does not add up to one",
           "predicted spectrum is a distribution", "positive values that add up to 1", out)
     check(np.array_equal(out, trained), "SpectralFFN.train_step differs from forward", "spectral train step",
-          out, trained, priority=harness.MID)
+          out, trained)
     if n_layers == 0:
         linear = [m for m in ffn.ffn.modules() if isinstance(m, torch.nn.Linear)][0]
         y = Z.numpy().astype(np.float64) @ linear.weight.detach().numpy().astype(np.float64).T
@@ -149,7 +149,7 @@ def spectral_predictor(p) -> None:
               "A one-layer SpectralFFN does not return its activation scaled to add up to one",
               "spectral predictor formula", want, out)
     check(isinstance(ffn.criterion, SID), "SpectralFFN's default loss is not SID", "spectral default loss", "SID",
-          type(ffn.criterion).__name__, priority=harness.LOW)
+          type(ffn.criterion).__name__)
 
 
 def zstat(R, k1, k2, n1, n2, method):
@@ -194,7 +194,7 @@ def enrichment(p) -> None:
         with harness.rejects(ValueError):
             value(metric, tp, tt)
             check(False, "NLogProbEnrichment returns a loss for a row with no counts although the statistic is 0 / 0",
-                  "enrichment refuses empty rows", "ValueError", (k1, k2), priority=harness.MID)
+                  "enrichment refuses empty rows", "ValueError", (k1, k2))
         return
     got = value(metric, tp, tt)
     zs = [zstat(r, a, c, n1, n2, method) for r, a, c in zip(R, k1, k2)]
@@ -222,8 +222,7 @@ def enrichment(p) -> None:
                           torch.tensor([[r] for r in further], dtype=torch.float32), tt)
             check(moved >= got - 1e-4 * (1 + abs(got)),
                   "NLogProbEnrichment gets smaller when every predicted ratio moves further from the ratio of the "
-                  "observed counts", "enrichment loss grows with the error", f"at least {got:.6g}", moved,
-                  priority=harness.MID)
+                  "observed counts", "enrichment loss grows with the error", f"at least {got:.6g}", moved)
 
 
 KINDS = {"spectral loss": spectral_loss, "spectral predictor": spectral_predictor, "enrichment": enrichment}

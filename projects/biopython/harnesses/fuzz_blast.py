@@ -74,8 +74,7 @@ def test_one_input(data: bytes) -> None:
         with harness.rejects() as r:
             keys = list(record.keys())
         if r.ok and len(set(names)) == len(names):
-            harness.check(keys == names, "keys() of a BLAST record does not list its hits in order", check="keys list the hits", expected=names, got=keys,
-                          priority=harness.MID, why=WHY)
+            harness.check(keys == names, "keys() of a BLAST record does not list its hits in order", check="keys list the hits", expected=names, got=keys, why=WHY)
             for name in names[:3]:
                 harness.check(record[name].target.id == name, "A BLAST hit is not found under its own name", check="hit found by name", got=name, why=WHY)
         a, b = opt % (len(names) + 1), (opt >> 3) % (len(names) + 1)

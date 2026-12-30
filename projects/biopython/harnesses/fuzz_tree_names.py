@@ -53,16 +53,16 @@ def test_one_input(data: bytes) -> None:
         harness.code("line = next(x for x in text.splitlines() if 'TaxLabels' in x)", "print(line)")
         line = next(x for x in space["text"].splitlines() if "TaxLabels" in x)
         labels = LABEL.findall(line.split("TaxLabels")[1])
-        harness.check(len(labels) == len(names), "A Nexus file from Phylo.write lists names with spaces or punctuation without quotes, so they read as several labels", check="tree names: taxon labels", expected=len(names), got=line.strip(), why="Other programs refuse the file or see the wrong taxa.", priority=harness.MID)
+        harness.check(len(labels) == len(names), "A Nexus file from Phylo.write lists names with spaces or punctuation without quotes, so they read as several labels", check="tree names: taxon labels", expected=len(names), got=line.strip(), why="Other programs refuse the file or see the wrong taxa.")
         return
     harness.code(*read)
     name = f"tree names: {fmt} with {family}"
     try:
         exec("\n".join(read), space)  # noqa: S102 -- source from the lines above
     except Exception as e:  # noqa: BLE001 -- any error here means that the file cannot be read
-        harness.check(False, f"Phylo.read cannot read a {fmt} file from Phylo.write when names have {family}", check=name, expected=sorted(names), got=repr(e)[:200], why=WHY, priority=harness.MID)
-    harness.check(space["names"] == sorted(names), f"A tree written as {fmt} comes back with other names", check=name, expected=sorted(names), got=space["names"], why=WHY, priority=harness.HIGH)
-    harness.check(tips(space["back"]) == tips(space["tree"]), f"A tree written as {fmt} comes back with other branches", check=f"tree names: branches of {fmt}", expected=tips(space["tree"]), got=tips(space["back"]), why=WHY, priority=harness.HIGH)
+        harness.check(False, f"Phylo.read cannot read a {fmt} file from Phylo.write when names have {family}", check=name, expected=sorted(names), got=repr(e)[:200], why=WHY)
+    harness.check(space["names"] == sorted(names), f"A tree written as {fmt} comes back with other names", check=name, expected=sorted(names), got=space["names"], why=WHY)
+    harness.check(tips(space["back"]) == tips(space["tree"]), f"A tree written as {fmt} comes back with other branches", check=f"tree names: branches of {fmt}", expected=tips(space["tree"]), got=tips(space["back"]), why=WHY)
 
 
 if __name__ == "__main__":

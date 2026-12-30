@@ -98,12 +98,12 @@ def test_one_input(data: bytes) -> None:
     found, expected = space["found"], space["expected"]
     if layout == "dose":
         harness.check(np.allclose(found, expected, atol=1e-3), "PydicomReader puts the values of a radiotherapy dose file at wrong positions in the patient", check="dicom layouts: dose position", expected=[float(v) for v in expected],
-                      got=found.tolist(), why="A dose that does not line up with the CT gives a wrong dose for the tumor and the organs. There is no warning.", priority=harness.HIGH)
+                      got=found.tolist(), why="A dose that does not line up with the CT gives a wrong dose for the tumor and the organs. There is no warning.")
         return
     name = "gray slice" if layout == "gray slice" else "color channels"
     harness.check(found.shape == expected.shape, "PydicomReader loads the colors of a DICOM image as a spatial axis" if name != "gray slice" else "PydicomReader returns a slice with the wrong shape", check=f"dicom layouts: {name}",
-                  expected=expected.shape, got=found.shape, why="Ultrasound and skin images are in color. A network gets one channel and an extra axis, while ITKReader gives three channels.", priority=harness.MID)
-    harness.check(np.array_equal(found, expected), f"PydicomReader returns other pixels than the file holds ({layout})", check=f"dicom layouts: {name} pixels", expected=expected.tolist(), got=found.tolist(), why="The pixels are the image.", priority=harness.HIGH)
+                  expected=expected.shape, got=found.shape, why="Ultrasound and skin images are in color. A network gets one channel and an extra axis, while ITKReader gives three channels.")
+    harness.check(np.array_equal(found, expected), f"PydicomReader returns other pixels than the file holds ({layout})", check=f"dicom layouts: {name} pixels", expected=expected.tolist(), got=found.tolist(), why="The pixels are the image.")
 
 
 if __name__ == "__main__":

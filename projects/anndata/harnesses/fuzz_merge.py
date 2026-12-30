@@ -374,7 +374,7 @@ def mode_lazy(p, objects):
                   adgen.differences(want[rows].copy(), part, check_uns=False, check_raw=False, strict_dtypes=False))
     harness.check(not extra, f"concat of lazily read objects keeps {alt} columns that concat in memory drops",
                   check="lazy concat without merge drops the other axis' columns", expected=f"no {alt} columns (merge=None)",
-                  got=extra, priority="mid", why="The same call returns different annotation columns for lazy and loaded objects.")
+                  got=extra, why="The same call returns different annotation columns for lazy and loaded objects.")
 
 
 def mode_awkward(p, objects):

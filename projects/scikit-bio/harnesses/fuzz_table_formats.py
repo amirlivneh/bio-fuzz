@@ -108,7 +108,7 @@ def inputs(p, gen):
         try:
             run(table, more)
         except TypeError as error:
-            harness.check(False, "An AnnData object with a sparse matrix, the usual kind, is refused", check="input: sparse AnnData", expected="the result of the dense matrix", got=f"TypeError: {error}", why="Most AnnData files hold a sparse matrix, and the documentation lists AnnData as a table.", priority=harness.LOW)
+            harness.check(False, "An AnnData object with a sparse matrix, the usual kind, is refused", check="input: sparse AnnData", expected="the result of the dense matrix", got=f"TypeError: {error}", why="Most AnnData files hold a sparse matrix, and the documentation lists AnnData as a table.")
     same(run(table, more), want, f"{name} gives another result for a table of another kind", f"input: {name}")
 
 
@@ -142,7 +142,7 @@ def outputs(p, gen):
         skbio.set_config("table_output", "pandas")
     a, b = (getattr(got, part), getattr(want, part)) if part else (got, want)
     square = kind == "polars" and numbers(b).ndim == 2 and len(set(numbers(b).shape)) == 1
-    same(a, b, "A square table is turned around: rows and columns are exchanged" if square else f"The option table_output changes the numbers of {name}", "table_output: square polars table" if square else f"table_output: {name}", priority=harness.HIGH if square else harness.MID)
+    same(a, b, "A square table is turned around: rows and columns are exchanged" if square else f"The option table_output changes the numbers of {name}", "table_output: square polars table" if square else f"table_output: {name}")
 
 
 def again(result):
@@ -171,7 +171,7 @@ def chained(p, gen):
         found = run(pcoa(matrix, dimensions=size))
     except AttributeError as error:
         # One name for both kinds of table, whose messages differ.
-        harness.check(False, f"{name} fails with the ordination that pcoa gives under the option table_output", check=f"table_output: {name}", expected=numbers(want).tolist(), got=f"AttributeError: {error}", why=WHY, priority=harness.MID)
+        harness.check(False, f"{name} fails with the ordination that pcoa gives under the option table_output", check=f"table_output: {name}", expected=numbers(want).tolist(), got=f"AttributeError: {error}", why=WHY)
     else:
         same(found, want, f"The option table_output changes the result of {name}", f"table_output: {name}")
     finally:

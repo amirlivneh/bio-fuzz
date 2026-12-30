@@ -51,8 +51,8 @@ OPEN, CLOSE = "([{<", ")]}>"
 CANONICAL = {"AT", "TA", "GC", "CG", "GT", "TG"}
 
 
-def check(cond, summary, name, expected=None, got=None, priority=harness.HIGH):
-    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=WHY, priority=priority)
+def check(cond, summary, name, expected=None, got=None):
+    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=WHY)
 
 
 def parse(text: str) -> list[tuple[int, int]]:
@@ -221,7 +221,7 @@ def single(p):
         future = cls().run(sequence, temperature=temperature, **kwargs)
     if has_constraints:
         check(r.ok == (line is not None), "A constraint on a base that already has one is accepted, or constraints on separate bases are refused", "constraints: conflict",
-              "accepted" if line is not None else "refused", "accepted" if r.ok else repr(r.error), harness.MID)
+              "accepted" if line is not None else "refused", "accepted" if r.ok else repr(r.error))
     if not r.ok:
         return
     result = future.result()
@@ -229,9 +229,9 @@ def single(p):
     want_stdin = f"{text}\n" + (f"{line}\n" if has_constraints else "")
     check(seen["stdin"].decode() == want_stdin, f"{name} does not get the sequence and the constraint line", "single: standard input", want_stdin, seen["stdin"].decode())
     run = seen["run"]
-    check(float(run.after("-T")) == temperature, f"{name} does not get the given temperature", "single: temperature", temperature, repr(run), harness.MID)
+    check(float(run.after("-T")) == temperature, f"{name} does not get the given temperature", "single: temperature", temperature, repr(run))
     check(run.has("-C") == has_constraints and run.has("--enforceConstraint") == bool(kwargs.get("enforce")), f"{name} gets the wrong constraint flags", "single: constraint flags",
-          (has_constraints, bool(kwargs.get("enforce"))), repr(run), harness.MID)
+          (has_constraints, bool(kwargs.get("enforce"))), repr(run))
     results = result if isinstance(result, list) else [result]
     got = [(x.dot_bracket, x.free_energy, x.span) for x in results]
     check(got == want, f"The result is not the structure, energy and position that {name} printed", "single: result", want, got)
@@ -239,7 +239,7 @@ def single(p):
         pairs = [(i + (span[0] if span else 0), j + (span[0] if span else 0)) for i, j in parse(s)]
         got_pairs = sorted(map(tuple, x.base_pairs().tolist()))
         check(got_pairs == pairs, "base_pairs() does not give the pairs of the structure at their positions in the sequence", "single: base pairs", pairs, got_pairs)
-        check(x.sequence is sequence or x.sequence == sequence, "The result refers to another sequence", "single: sequence", priority=harness.MID)
+        check(x.sequence is sequence or x.sequence == sequence, "The result refers to another sequence", "single: sequence")
 
 
 # --------------------------------------------------------------------------- several strands
@@ -358,7 +358,7 @@ def evaluate_result(p, folded, texts):
     check(sorted(map(tuple, result.base_pairs().tolist())) == sorted(map(tuple, type(folded)(*([folded.sequences] if many else [folded.sequence]),
                                                                                               "&".join("".join(c if c in ".()" else "." for c in part) for part in parts), None,
                                                                                               folded.spans if many else folded.span).base_pairs().tolist())),
-          "The evaluated structure has other base pairs than the nested part of the given structure", "eval: base pairs", priority=harness.MID)
+          "The evaluated structure has other base pairs than the nested part of the given structure", "eval: base pairs")
 
 
 # --------------------------------------------------------------------------- alignments
@@ -465,7 +465,7 @@ def alignments(p):
         future = cls().run(ali, temperature=temperature, **kwargs)
     if has_constraints:
         check(r.ok == (line is not None), "A constraint on a column that already has one is accepted, or constraints on separate columns are refused", "constraints: conflict",
-              "accepted" if line is not None else "refused", "accepted" if r.ok else repr(r.error), harness.MID)
+              "accepted" if line is not None else "refused", "accepted" if r.ok else repr(r.error))
     if not r.ok:
         return
     result = future.result()
@@ -489,7 +489,7 @@ def alignments(p):
         many = vrna.CofoldedAlignment.from_single(x)
         want_many = [(0, i, 0, j) for i, j in columns]
         check([tuple(r) for r in many.base_pairs().tolist()] == sorted(want_many), "CofoldedAlignment.from_single changes the base pairs", "alignments: from_single", sorted(want_many),
-              many.base_pairs().tolist(), harness.MID)
+              many.base_pairs().tolist())
 
 
 # --------------------------------------------------------------------------- RNAplot
@@ -521,10 +521,10 @@ def plot(p):
         future = vrna.PlotApp().run(dot_bracket=text, layout_type=layout)
     result = future.result()
     check(seen["input"].split() == ["N" * n, text], "RNAplot does not get the given structure", "plot: input file", ["N" * n, text], seen["input"].split())
-    check(seen["run"].after("-t") == str(int(layout)), "RNAplot does not get the given layout", "plot: layout", int(layout), repr(seen["run"]), harness.MID)
+    check(seen["run"].after("-t") == str(int(layout)), "RNAplot does not get the given layout", "plot: layout", int(layout), repr(seen["run"]))
     check(np.asarray(result).reshape(-1, 2).shape == (n, 2) and np.allclose(np.asarray(result).reshape(-1, 2), xy), "The coordinates are not those that RNAplot wrote", "plot: coordinates",
           xy.tolist(), np.asarray(result).tolist())
-    check(not os.path.exists(seen["run"].cwd), "The working folder of RNAplot is left behind", "plot: folder removed", priority=harness.LOW)
+    check(not os.path.exists(seen["run"].cwd), "The working folder of RNAplot is left behind", "plot: folder removed")
 
 
 def draw(p):
@@ -583,7 +583,7 @@ def draw(p):
     same = len(drawn) == len(want_pairs) and all(np.allclose(d[:2], w[:2], atol=1e-6) and d[2] == w[2] for d, w in zip(drawn, want_pairs))
     check(same, "The drawing does not connect the two bases of each pair (solid for nested pairs, dashed or hidden for pseudoknots)", "draw: pairs", want_pairs, drawn)
     numbers = [t.get_text() for t in ax.texts[n:]]
-    check(numbers == [str(i + 1) for i in range(0, n, 2)], "The drawing does not number every second base", "draw: numbers", [str(i + 1) for i in range(0, n, 2)], numbers, harness.MID)
+    check(numbers == [str(i + 1) for i in range(0, n, 2)], "The drawing does not number every second base", "draw: numbers", [str(i + 1) for i in range(0, n, 2)], numbers)
 
 
 # --------------------------------------------------------------------------- results built from base pairs
@@ -603,14 +603,14 @@ def from_pairs(p):
         got = parse(folded.dot_bracket)
         if order == 0 and crossing:
             check(set(got) < set(want) and len(got) == len(want) - 1, "from_base_pairs with max_pseudoknot_order=0 does not drop exactly the crossing pair", "from_pairs: nested only",
-                  want, got, harness.MID)
+                  want, got)
         else:
             check(got == want and len(folded.dot_bracket) == n, "from_base_pairs does not keep exactly the pairs of bases that can pair", "from_pairs: sequence", want, (folded.dot_bracket, got))
         check(sorted(map(tuple, folded.base_pairs().tolist())) == got, "base_pairs() and the dot-bracket text of one result disagree", "from_pairs: base_pairs", got,
               folded.base_pairs().tolist())
         many = vrna.CofoldedRNA.from_single(folded)
         check([tuple(r) for r in many.base_pairs().tolist()] == [(0, i, 0, j) for i, j in got], "CofoldedRNA.from_single changes the base pairs", "from_pairs: from_single",
-              [(0, i, 0, j) for i, j in got], many.base_pairs().tolist(), harness.MID)
+              [(0, i, 0, j) for i, j in got], many.base_pairs().tolist())
     else:
         ali, rows, source = alignment(p)
         width = len(rows[0])

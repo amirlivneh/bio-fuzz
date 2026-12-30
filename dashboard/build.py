@@ -73,7 +73,7 @@ def collect(artifacts: Path, site: Path) -> dict:
         proj, target = s["project"], s["target"]
         p = projects.setdefault(proj, {"targets": {}, "commit": s.get("upstream_commit", "")})
         p["targets"][target] = {k: s.get(k) for k in STAT_KEYS} | {
-            "findings": [{k: f.get(k) for k in ("signature", "kind", "priority", "hits", "suppressed")}
+            "findings": [{k: f.get(k) for k in ("signature", "kind", "hits", "suppressed")}
                          for f in s.get("findings", [])]}
         cov = d / "coverage.json"
         if cov.exists():

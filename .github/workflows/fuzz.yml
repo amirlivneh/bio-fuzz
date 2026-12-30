@@ -5,7 +5,7 @@
 #   4. fuzz with one libFuzzer process per CPU, keeping going past every failure, and stop early
 #      when no process has found new coverage for a while (the idle limit, below); then minimize the corpus and shrink
 #      each finding's input;
-#   5. open, update or reopen one GitHub issue per finding signature (with a priority label);
+#   5. open, update or reopen one GitHub issue per finding signature (without a priority: the review sets it);
 #   6. save the grown corpus under a new cache key and prune older ones;
 # then close duplicate issues, find the upstream commit that introduced each new issue's bug and the one
 # that fixed each closed issue's (bisect), and finally append the run to the dashboard and publish it with

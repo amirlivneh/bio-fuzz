@@ -69,7 +69,7 @@ def mode_raw_genes(p):
         "got = adata.raw[:, genes].X[0].tolist()",
     ])
     harness.check(got == want, "adata.raw[:, genes].X of a file-backed object ignores the genes and returns all of them", check="genes of backed raw",
-                  expected=want, got=got, priority=harness.HIGH,
+                  expected=want, got=got,
                   why="Its var_names list only the chosen genes, so the columns do not belong to the names. The first column of raw[:, 'CD3E'].X is the first gene of the file. "
                       "The same line is right for an object in memory, and there is no warning.")
 
@@ -86,7 +86,7 @@ def mode_loose_order(p):
         "got = (batch.X[:, 0] / 100).astype(int).tolist()",
     ])
     harness.check(got == want, "AnnCollection(indices_strict=False) returns the data in another order than the labels", check="labels of a loose batch",
-                  expected=want, got=got, priority=harness.HIGH,
+                  expected=want, got=got,
                   why="The documentation recommends this option for stochastic gradient descent. X is grouped by object, but obs and obs_names keep the order of the request. "
                       "A model is then trained with the labels of other cells, without a warning.")
 
@@ -104,7 +104,7 @@ def mode_one_object(p):
         "got = part.var_names.tolist()",
     ])
     harness.check(got == want, "A selection of a selection of an AnnCollection with one object has the wrong genes", check="genes of a view of one object",
-                  expected=want, got=got, priority=harness.MID,
+                  expected=want, got=got,
                   why="With one object the code returns before it combines the two selections of genes, so the second one counts from the first gene of the object. "
                       "Two or more objects give the right genes.")
 
@@ -126,7 +126,7 @@ def mode_outer_join(p):
         "    got = f'{type(error).__name__}: {error}'",
     ])
     harness.check(got == want, "concat(join='outer') of objects from read_lazy fails if var has a text column", check="outer join of lazy text",
-                  expected=want, got=got, priority=harness.MID,
+                  expected=want, got=got,
                   why="Nearly every file has gene symbols or Ensembl numbers in var. The missing genes are filled with a number, which does not fit a text column. "
                       "The same objects can be joined in memory.")
 
@@ -145,7 +145,7 @@ def mode_value_types(p):
         "    got = f'{type(error).__name__}: {error}'",
     ])
     harness.check(got == want, "AnnCollection.lazy_attr('X').dtype raises a KeyError", check="type of lazy X",
-                  expected=want, got=got, priority=harness.MID,
+                  expected=want, got=got,
                   why="The property looks up a key in the type of X, which is not a dictionary as the types of layers are. It fails for every collection of two or more objects.")
 
 

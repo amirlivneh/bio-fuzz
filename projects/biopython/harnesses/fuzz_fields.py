@@ -37,8 +37,8 @@ WHY = "A field that is read wrongly gives a wrong sequence, position or value, a
 COMPLEMENT = str.maketrans("ACGTacgtNn", "TGCAtgcaNn")
 
 
-def check(cond, summary, name, expected=None, got=None, priority=harness.HIGH, why=WHY):
-    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=why, priority=priority)
+def check(cond, summary, name, expected=None, got=None, why=WHY):
+    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=why)
 
 
 def dna(p, low, high):
@@ -115,7 +115,7 @@ def snapgene(p):
               why="Plasmid features are cut out and translated by their location. With the parts in the wrong order, a gene across the origin gives a wrong sequence.")
         if rest:
             seen = (feature.qualifiers.get("codon_start"), feature.qualifiers.get("parts"))
-            check(seen == tuple(rest), "A qualifier of a SnapGene feature changes when it is read", "snapgene: qualifiers", tuple(rest), seen, harness.MID)
+            check(seen == tuple(rest), "A qualifier of a SnapGene feature changes when it is read", "snapgene: qualifiers", tuple(rest), seen)
 
 
 # --- sam --------------------------------------------------------------------------------------------------------------
@@ -191,10 +191,10 @@ def sam(p):
     check(str(alignment.query.seq) == (reverse(letters) if backward else letters), "A read of a SAM file has other letters than the file gives", "sam: letters",
           reverse(letters) if backward else letters, str(alignment.query.seq))
     clips = tuple(alignment.query.annotations.get(k, 0) for k in ("hard_clip_left", "hard_clip_right"))
-    check(clips == (tuple(hard[::-1]) if backward else tuple(hard)), "The hard clips of a SAM read are lost or on the wrong side", "sam: hard clips", tuple(hard), clips, harness.MID)
+    check(clips == (tuple(hard[::-1]) if backward else tuple(hard)), "The hard clips of a SAM read are lost or on the wrong side", "sam: hard clips", tuple(hard), clips)
     if exact or "N" in operations:
         kept = bytes(getattr(alignment, "operations", b"")).decode()
-        check(kept == "".join(operations), "The operations of a SAM read differ from its CIGAR text", "sam: operations", "".join(operations), kept, harness.MID)
+        check(kept == "".join(operations), "The operations of a SAM read differ from its CIGAR text", "sam: operations", "".join(operations), kept)
     for name, (_field, value) in tags.items():
         got = getattr(alignment, "annotations", {}).get(name)
         got = got.tolist() if hasattr(got, "tolist") else got
@@ -295,7 +295,7 @@ def matrix(p):
     check(rowwise == want, "A row of a distance matrix differs from its single values", "matrix: rows", want, rowwise)
     shown = str(dm).split("\n")
     check(len(shown) >= len(names) and all(line.split()[0] == name and [float(x) for x in line.split()[1:]] == [round(v, 6) for v in want[i][:i + 1]] for i, (line, name) in enumerate(zip(shown, names))),
-          "The text of a distance matrix shows other values than the matrix has", "matrix: text", want, shown, harness.MID)
+          "The text of a distance matrix shows other values than the matrix has", "matrix: text", want, shown)
     if len(names) == 2:
         harness.code("tree = DistanceTreeConstructor().nj(dm)", "print(tree.distance(*dm.names))")
         tree = DistanceTreeConstructor().nj(dm)

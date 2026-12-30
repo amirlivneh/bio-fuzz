@@ -143,7 +143,7 @@ def call(p, name, expression, source, form=None):
 def report(name, before, after, expression):
     changed = int((before != after).sum())
     harness.check(changed == 0, f"{expression.split('(')[0].split('.')[-1]} overwrites the data that it is given", check=f"input unchanged: {name}",
-                  expected=before.tolist(), got=after.tolist(), why=f"{WHY} {changed} of {before.size} values changed.", priority=harness.MID)
+                  expected=before.tolist(), got=after.tolist(), why=f"{WHY} {changed} of {before.size} values changed.")
 
 
 def mode_image(p, gen):
@@ -215,7 +215,7 @@ def mode_spike(p, gen):
     want = plain(T.KSpaceSpikeNoise(loc=loc, k_intensity=level if len(places) == 1 else [level] * len(places))(image.copy()))
     found = plain(T.KSpaceSpikeNoise(loc=loc)(image.copy()))
     harness.check(np.allclose(want, found, rtol=1e-3, atol=2e-3 * max(1.0, float(np.abs(want).max()))), "KSpaceSpikeNoise with its default intensity leaves out all spikes but the first", check="KSpaceSpikeNoise: default intensity",
-                  expected=want.tolist(), got=found.tolist(), priority=harness.MID, why="A model trained with this augmentation sees fewer artifacts than the user asked for.")
+                  expected=want.tolist(), got=found.tolist(), why="A model trained with this augmentation sees fewer artifacts than the user asked for.")
 
 
 MODES = ["image", "image", "image", "labels", "signal", "scores", "scores", "field", "spike"]

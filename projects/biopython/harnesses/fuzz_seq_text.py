@@ -40,8 +40,8 @@ COMPLEMENT = str.maketrans("ACGTNacgtUu", "TGCANtgcaAa")
 COMPLEMENT_RNA = str.maketrans("ACGTNacgtUu", "UGCANugcaAa")
 
 
-def check(cond, summary, name, expected=None, got=None, priority=harness.HIGH):
-    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=WHY, priority=priority)
+def check(cond, summary, name, expected=None, got=None):
+    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=WHY)
 
 
 def word(p, max_len, letters=LETTERS):
@@ -197,7 +197,7 @@ def mode_text(p):
                 except (IndexError, ValueError) as exc:
                     outcomes.append(type(exc).__name__)
             check(outcomes[0] == outcomes[1], f"MutableSeq.{step} fails where the same edit of a list works, or the other way round", "text: edit refused",
-                  outcomes[0], outcomes[1], priority=harness.MID)
+                  outcomes[0], outcomes[1])
             check(str(seq) == "".join(model), f"A MutableSeq differs from a list of letters after the same edit ({step})", "text: edit", "".join(model), str(seq))
         return
     harness.code(f"print({code_})", imports=IMPORTS)
@@ -260,7 +260,7 @@ def compare(seq, model, step):
     got = tuple(got)
     check(got == want, f"The known regions of a partly known sequence are wrong after {step}", "partial: known regions", want, got)
     if model:
-        check(seq.defined == (want == ((0, len(model)),)), f"`defined` is wrong after {step}", "partial: defined flag", priority=harness.MID)
+        check(seq.defined == (want == ((0, len(model)),)), f"`defined` is wrong after {step}", "partial: defined flag")
     for a, b in want:
         letters = bytes(seq[a:b]).decode()
         check(letters == "".join(model[a:b]), f"The known letters of a partly known sequence are wrong after {step}", "partial: known letters",
@@ -274,7 +274,7 @@ def compare(seq, model, step):
             check(False, f"Reading an unknown position returns a letter after {step}", "partial: unknown position is refused", "UndefinedSequenceError", value)
             break
     check(raw == want, f"defined_ranges lists an empty region, or two regions that touch, after {step}", "partial: known regions are joined and not empty",
-          want, raw, priority=harness.LOW)
+          want, raw)
 
 
 def mode_partial(p):
@@ -526,7 +526,7 @@ def uniprot_entry(p):
                  "    print(record.id, record.seq, record.dbxrefs, record.annotations, [(f.type, f.location) for f in record.features])", imports=["import io", "from Bio.SeqIO.UniprotIO import UniprotIterator"])
 
     def same(cond, summary, name, expected, got):
-        harness.check(bool(cond), summary, check=f"uniprot: {name}", expected=expected, got=got, why=UNIPROT_WHY, priority=harness.MID)
+        harness.check(bool(cond), summary, check=f"uniprot: {name}", expected=expected, got=got, why=UNIPROT_WHY)
 
     with harness.rejects(strict=True) as r:
         records = list(UniprotIterator(io.BytesIO(text.encode()), return_raw_comments=raw))

@@ -71,7 +71,7 @@ def test_one_input(data: bytes) -> None:
     np, want, got = space["np"], space["expected"], space["got"]
     function = "highly_variable_genes" if name.startswith("highly_variable_genes") else name
     harness.check(np.allclose(got, want, rtol=5e-3, atol=5e-3, equal_nan=True), f"{function} gives another result when the same counts have a smaller number type",
-                  check=f"count types: {function}", expected=want.ravel()[:20].round(3).tolist(), got=got.ravel()[:20].round(3).tolist(), priority=harness.HIGH,
+                  check=f"count types: {function}", expected=want.ravel()[:20].round(3).tolist(), got=got.ravel()[:20].round(3).tolist(),
                   why="Files often store raw counts as uint8 or uint16 to save space. The variance comes from `mean_var` of fast-array-utils, which squares a dense matrix in its own type, and the squares are too large for it. "
                       "The function then selects other genes, without a warning." if function == "highly_variable_genes" else
                       "Files often store raw counts in a small number type to save space. The counts are the same, so the result must be the same.")

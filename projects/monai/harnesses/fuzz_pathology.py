@@ -589,7 +589,7 @@ def mode_froc(p, seed):
                           expected=float(want), got=float(score), why=why)
             if not misses and len(hits) == len(lesions):
                 harness.check(abs(float(score) - 1.0) < 1e-6, "Every lesion is found and nothing else is detected, but the FROC score is not 1", check="froc: perfect",
-                              expected=1.0, got=float(score), priority=harness.LOW,
+                              expected=1.0, got=float(score),
                               why="The curve skips the lowest probability among all detections, as the CAMELYON16 reference script does. With few detections "
                                   "the detection with the lowest probability is then never counted.")
     finally:

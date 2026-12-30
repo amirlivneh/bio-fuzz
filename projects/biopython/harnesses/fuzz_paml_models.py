@@ -92,11 +92,11 @@ def test_one_input(data: bytes) -> None:
         ("p", parameters.get("p"), shape_p), ("q", parameters.get("q"), shape_q),
     ]
     wrong = [(name, got, want) for name, got, want in near if got is None or abs(got - want) > 1e-5]
-    harness.check(not wrong, "codeml.read gives other numbers than the file has", check="paml models: numbers", expected=[(name, want) for name, _, want in wrong], got=[(name, got) for name, got, _ in wrong], priority=harness.HIGH)
+    harness.check(not wrong, "codeml.read gives other numbers than the file has", check="paml models: numbers", expected=[(name, want) for name, _, want in wrong], got=[(name, got) for name, got, _ in wrong])
     found, expected = space["found"], space["expected"]
     clash = len(fitted) in (8, 10)  # the lines of the branch table have 8 numbers, the classes and the grid have 10
     harness.check(found == expected, "codeml.read gives a wrong list of parameters for the site models M7 and M8" if clash else "codeml.read gives other parameters or site classes than the file has",
-                  check="paml models: parameter list" if clash else "paml models: site classes", expected=expected, got=found, why=WHY if clash else None, priority=harness.MID if clash else harness.HIGH)
+                  check="paml models: parameter list" if clash else "paml models: site classes", expected=expected, got=found, why=WHY if clash else None)
 
 
 if __name__ == "__main__":

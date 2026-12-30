@@ -61,7 +61,7 @@ def test_one_input(data: bytes) -> None:
         got = space["found"]
     except IndexError as e:
         got = f"IndexError: {e}"
-    harness.check(got == want, "SplitPredsLabeld gives each organ the channel of the next organ after RemapLabelsToSequentiald", check="organ channels", expected=want, got=got, priority=harness.HIGH,
+    harness.check(got == want, "SplitPredsLabeld gives each organ the channel of the next organ after RemapLabelsToSequentiald", check="organ channels", expected=want, got=got,
                   why="SplitPredsLabeld takes the channel after the position of each organ in label_names, which is right only if the background is not before the organs. RemapLabelsToSequentiald "
                       "always puts the background first. The last organ then has no channel, so the evaluation of DeepEdit fails.")
 

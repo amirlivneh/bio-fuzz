@@ -95,7 +95,7 @@ def mode_likelihood(p, gen):
     shift = before.sqrt() * beta / (1 - total) * (x - start)  # the noisy image has the same share in both means
     want = float((0.5 * shift**2 / (beta * (1 - before) / (1 - total))).mean())
     found = float(parts[0].mean())
-    harness.check(close(found, want, 1e-3 * max(1.0, abs(want))), "get_likelihood does not use the clip range of the scheduler", check="likelihood: clip range", expected=want, got=found, why="Sampling clips to the range of the scheduler. The likelihood clips to -1 and 1 for every scheduler, so it describes another model.", priority=harness.HIGH)
+    harness.check(close(found, want, 1e-3 * max(1.0, abs(want))), "get_likelihood does not use the clip range of the scheduler", check="likelihood: clip range", expected=want, got=found, why="Sampling clips to the range of the scheduler. The likelihood clips to -1 and 1 for every scheduler, so it describes another model.")
 
 
 class Latents(torch.nn.Module):

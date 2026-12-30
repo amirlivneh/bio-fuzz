@@ -39,13 +39,12 @@ def test_one_input(data: bytes) -> None:
     want, got = space["expected"], space["found"]
     harness.feature("names", subclass, len(prompt), any(n in NEW for n in prompt))
     numbers = all(isinstance(g, int) for g in got)
-    harness.check(numbers, "VistaPreTransformd does not convert organ names to numbers without subclasses", check="organ names kept", expected=want, got=got,
-                  priority=harness.MID, why="The transform converts the names, but it stores the result only if the subclass argument is set. The model needs numbers.")
+    harness.check(numbers, "VistaPreTransformd does not convert organ names to numbers without subclasses", check="organ names kept", expected=want, got=got, why="The transform converts the names, but it stores the result only if the subclass argument is set. The model needs numbers.")
     if not numbers:
         return
     used = set(space["numbers"].values())
     harness.check(all(g == w if isinstance(w, int) else g not in used for g, w in zip(got, want)), "VistaPreTransformd gives an unknown organ name the number of a known organ",
-                  check="organ names new", expected=want, got=got, priority=harness.HIGH,
+                  check="organ names new", expected=want, got=got,
                   why="The number of a new class is the number of names in the list. The numbers of the known organs start at 1, so this number belongs to a known organ. "
                       "The model then segments another organ than the one that was asked for, without a warning.")
 

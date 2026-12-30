@@ -122,7 +122,7 @@ def leiden(p, adata):
             with harness.rejects(ValueError) as r0:
                 sc.tl.leiden(adata, flavor="networkit", copy=True, **refused)
             harness.check(not r0.ok, f"leiden with the networkit flavor accepts {next(iter(refused))}, which it documents as refused",
-                          check="leiden networkit refusal", expected="ValueError", got="clusters", priority=harness.LOW)
+                          check="leiden networkit refusal", expected="ValueError", got="clusters")
     kw["use_weights"] = harness.setting("use_weights", p.bool(), True)
     restrict = p.bool() and len(adata.obs["group"].cat.categories) > 1
     if restrict:
@@ -153,7 +153,7 @@ def leiden(p, adata):
         names = sorted(map(int, lab.cat.categories))
         harness.check(names == list(range(len(names))) and lab.nunique() == len(names),
                       "leiden with the networkit flavor names its clusters with gaps, or keeps a cluster without cells", check="leiden networkit names",
-                      expected=list(range(lab.nunique())), got=names, priority=harness.LOW)
+                      expected=list(range(lab.nunique())), got=names)
     out2 = sc.tl.leiden(adata, rng=seed, copy=True, **kw)
     harness.check(list(out2.obs[col]) == list(lab), "leiden gives different clusters for the same seed", check="leiden reproducible",
                   expected=list(lab), got=list(out2.obs[col]))
@@ -875,7 +875,7 @@ def documented_refusals(p):
         sc.settings.verbosity = verbosity
         shutil.rmtree(work, ignore_errors=True)
     harness.check(not accepted, f"Scanpy accepts a call that it documents as refused: {name}", check=f"refusal: {name}", expected=f"an error that names {phrase!r}", got="accepted",
-                  why="A documented refusal protects the user from a wrong analysis. A call that passes hides the mistake.", priority=harness.LOW)
+                  why="A documented refusal protects the user from a wrong analysis. A call that passes hides the mistake.")
 
 
 FUNCTIONS = [aggregate, leiden, paga, dendrogram, score_genes, metrics, overlap, outputs, several_outputs]

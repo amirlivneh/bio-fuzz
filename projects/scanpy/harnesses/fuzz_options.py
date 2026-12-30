@@ -63,7 +63,7 @@ def unexpressed(p):
     with harness.rejects(ValueError, strict=True):  # many genes with one mean leave no distinct bins
         found = sc.pp.highly_variable_genes(a, flavor=flavor, filter_unexpressed_genes=True, inplace=False)
         want = sc.pp.highly_variable_genes(a[:, seen].copy(), flavor=flavor, inplace=False)
-        harness.check(list(found.index) == list(a.var_names), "The table of variable genes is in another order than the genes", check="unexpressed genes: order", expected=list(a.var_names), got=list(found.index), why=WHY, priority=harness.HIGH)
+        harness.check(list(found.index) == list(a.var_names), "The table of variable genes is in another order than the genes", check="unexpressed genes: order", expected=list(a.var_names), got=list(found.index), why=WHY)
         if flavor == "cell_ranger" and rounded(want["means"], want["dispersions"]):
             return
         harness.check(close(found["dispersions_norm"][seen], want["dispersions_norm"]) and list(found["highly_variable"][seen]) == list(want["highly_variable"]), "Leaving out unexpressed genes differs from a table without them", check="unexpressed genes: values", expected=want["dispersions_norm"].tolist(), got=found["dispersions_norm"][seen].tolist(), why=WHY)
@@ -115,7 +115,7 @@ def limits(p):
         sure = np.abs(size - least) > 1e-3  # rounding decides the genes at the limit
         want = (size > least) & ((x > 0).mean(0) > inside) & ((rest > 0).mean(0) < outside)
         kept = a.var_names.isin(names[g].dropna())
-        harness.check(np.array_equal(kept[sure], want[sure]), "filter_rank_genes_groups keeps other genes than its limits allow", check="filter_rank_genes_groups", expected={g: sorted(a.var_names[want])}, got={g: sorted(a.var_names[kept])}, why=WHY, priority=harness.HIGH)
+        harness.check(np.array_equal(kept[sure], want[sure]), "filter_rank_genes_groups keeps other genes than its limits allow", check="filter_rank_genes_groups", expected={g: sorted(a.var_names[want])}, got={g: sorted(a.var_names[kept])}, why=WHY)
 
 
 def scores(p):

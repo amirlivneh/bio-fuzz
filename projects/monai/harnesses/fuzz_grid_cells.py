@@ -39,7 +39,7 @@ def test_one_input(data: bytes) -> None:
     harness.code(*lines, 'print("positions:", positions.tolist())', imports=["import torch", "from monai.transforms import GridDistortion"])
     space = {"torch": torch, "GridDistortion": GridDistortion}
     exec("\n".join(lines), space)  # noqa: S102 -- source from the lines above
-    harness.check(space["smallest_step"] > -0.01, "GridDistortion fills the end of the image with copies of its first row", check="grid distortion rows", priority=harness.HIGH,
+    harness.check(space["smallest_step"] > -0.01, "GridDistortion fills the end of the image with copies of its first row", check="grid distortion rows",
                   expected="positions that never go backwards", got=[round(v, 1) for v in space["positions"].tolist()],
                   why="The cells have size // num_cells pixels, and the loop fills num_cells + 1 cells. If the remainder is larger than one cell, the last pixels keep the coordinate 0. "
                       "The image and its label then show the first row at the far end, without a warning.")

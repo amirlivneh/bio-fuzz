@@ -8,14 +8,14 @@ that the same kind is not filed again. This page is its playbook.
 ## Which issues to review
 
 Review every open issue with the label `triage: unverified`, in every project. An issue without that label has been
-reviewed. When a day brings more issues than one session can check with care, take the highest priority first and
-leave the label on the others.
+reviewed. When a day brings more issues than one session can check with care, take wrong results
+first, then crashes, and leave the label on the others.
 
 ## Verdicts
 
 | Verdict | Meaning | What to do |
 | --- | --- | --- |
-| Valid | Ordinary input gives a wrong result, a crash, a hang or a misleading failure | Replace `triage: unverified` with `triage: llm-verified` and leave the issue open |
+| Valid | Ordinary input gives a wrong result, a crash, a hang or a misleading failure | Replace `triage: unverified` with `triage: llm-verified`, [set the priority](#set-the-priority) and leave the issue open |
 | Valid but minor | The code is wrong, but only rare, tiny, empty or contrived input shows it | Fix the harness, then close the issue as *not planned* |
 | Not valid | The project is right, or bio-fuzz made a mistake | Fix the harness, then close the issue as *not planned* |
 | Duplicate | One upstream fix would solve this issue and another open issue | Fix the cause of the second issue, then close the newer one as *not planned* with the comment "Duplicate of #N" |
@@ -48,6 +48,25 @@ Never set or remove `triage: human-verified`: it says that a person confirmed th
 Do not call an issue invalid because the error is easy to avoid, or because upstream has not answered. A hang or a
 silent wrong result on a file that was cut short, or that promises more data than it holds, is valid. An unclear error message for a file that no program writes
 is not.
+
+## Set the priority
+
+The fuzzer files each issue without a priority. Every issue that you verify gets exactly one of these labels, in the
+same step as `triage: llm-verified`. Judge the bug from the evidence of the review, not from the kind of failure alone:
+
+| Label | When |
+| --- | --- |
+| `priority: high` | A user gets a wrong result or loses data without any warning, with ordinary input and default or common settings. Also a crash or a hang that stops a main use of the project |
+| `priority: mid` | The wrong result needs a less common option, format or combination, or is small or easy to notice. Also a crash or a hang in ordinary but less central use |
+| `priority: low` | The effect is small: a misleading error message, a wrong helper value that nothing else uses, slow code, or a rarely used function with an easy workaround |
+
+Between two levels, choose the lower one, unless the wrong result is silent. An issue that is too rare for `priority: low`
+is *valid but minor*: close it.
+
+An issue from an older fuzzing run can already have a priority that the fuzzer set. Judge it again and replace it.
+Change the priority of a verified issue only when new evidence changes the verdict on its effect. Never change the
+priority of an issue with `triage: human-verified`: a person may have set it. If that issue has no priority, set one.
+An issue that you close, or that stays undecided, gets no priority.
 
 ## Fix the harness
 

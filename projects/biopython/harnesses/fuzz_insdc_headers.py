@@ -86,9 +86,9 @@ def test_one_input(data: bytes) -> None:
     exec("\n".join(lines), space)  # noqa: S102 -- source from the lines above
     found, read = space["found"], space["expected"]
     truth = {"accessions": accessions, "taxonomy": lineage, "references": [(a - 1, b) for a, b in ranges]}[part]
-    harness.check(read == truth, f"Bio.SeqIO reads other {part} than the entry has", check=f"insdc headers: read {part}", expected=truth, got=read, priority=harness.HIGH)
-    harness.check(str(space["again"].seq).lower() == dna, "Bio.SeqIO changes the sequence when it writes an entry", check="insdc headers: sequence", expected=dna, got=str(space["again"].seq), priority=harness.HIGH)
-    harness.check(found == read, SUMMARY[part], check=f"insdc headers: {part}", expected=read, got=found, why=WHY[part], priority=harness.MID)
+    harness.check(read == truth, f"Bio.SeqIO reads other {part} than the entry has", check=f"insdc headers: read {part}", expected=truth, got=read)
+    harness.check(str(space["again"].seq).lower() == dna, "Bio.SeqIO changes the sequence when it writes an entry", check="insdc headers: sequence", expected=dna, got=str(space["again"].seq))
+    harness.check(found == read, SUMMARY[part], check=f"insdc headers: {part}", expected=read, got=found, why=WHY[part])
 
 
 if __name__ == "__main__":

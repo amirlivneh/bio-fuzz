@@ -67,7 +67,7 @@ def mode_video_frames(p):
         f"expected = list(range({count}))",
     ])
     harness.check(got == want, "VideoFileDataset with multiprocessing=True returns the first frame for every index", check="video frames for several processes",
-                  expected=want, got=got, priority=harness.HIGH,
+                  expected=want, got=got,
                   why="The dataset moves one reader of the video to the requested frame. It then opens the video again and reads from the start. "
                       "The documentation tells users to set this option when a DataLoader uses several processes.")
 
@@ -95,7 +95,7 @@ def mode_failed_item(p):
         "got = outcome(data.ThreadDataLoader(items))",
     ])
     harness.check(got == want, "ThreadDataLoader ends an epoch early without an error when an item cannot be loaded", check="error in a threaded loader",
-                  expected=want, got=got, priority=harness.HIGH,
+                  expected=want, got=got,
                   why="The error stops the thread that loads the data, and the loop over the batches ends as if the data were complete. "
                       "Training and validation go on with a part of the data. DataLoader raises the error.")
 
@@ -116,7 +116,7 @@ def mode_half_field(p):
         "got = round(float(field[at]), 2)",
     ])
     harness.check(abs(got - want) <= 0.1 * abs(want), "VoxelMorph with half_res=True gives a wrong deformation", check="deformation at half resolution",
-                  expected=want, got=got, priority=harness.HIGH,
+                  expected=want, got=got,
                   why="Displacements are counted in voxels, so they must be halved for the smaller grid and doubled after the integration. "
                       "VoxelMorph doubles them first and halves them afterwards. The integration then uses steps that are four times too large.")
 
@@ -136,7 +136,7 @@ def mode_half_flat(p):
         "expected = tuple(image.shape)",
     ])
     harness.check(got == want, "VoxelMorph with half_res=True cannot register 2D images", check="2D images at half resolution",
-                  expected=want, got=got, priority=harness.MID,
+                  expected=want, got=got,
                   why="The field is always resized with trilinear interpolation, which needs three axes in space. The network accepts spatial_dims=2 together with half_res=True.")
 
 
@@ -152,7 +152,7 @@ def mode_whole_numbers(p):
         "got = round(summary.data_std, 1)",
     ])
     harness.check(abs(got - want) <= 0.01 * want, "DatasetSummary gives a wrong standard deviation for images of whole numbers", check="spread of whole-number images",
-                  expected=want, got=got, priority=harness.HIGH,
+                  expected=want, got=got,
                   why="The intensities are squared in the number type of the image. Squares above 32,767 (int16) or 255 (uint8) wrap around. "
                       "CT images are often stored as int16, and the result is used to normalize the images.")
 
@@ -183,7 +183,7 @@ def mode_label_colors(p):
         f"got = color('{kind}')",
     ])
     harness.check(all(abs(a - b) < 0.01 for a, b in zip(got, want)), "blend_images does not draw a label map of whole numbers", check="colors of a whole-number label",
-                  expected=want, got=got, priority=harness.MID,
+                  expected=want, got=got,
                   why="The opacity gets the number type of the label, so 0.5 becomes 0 and the label is invisible. This happens with rescale_arrays=False, and label maps normally hold whole numbers.")
 
 
@@ -200,7 +200,7 @@ def mode_opacity_map(p):
         f"got = np.round(np.asarray(blend_images(image, {make}(other), alpha=opacity))[:, 0, 0], 3).tolist()",
     ])
     harness.check(got == want, "blend_images clears the opacity map of the caller, so a second label is not drawn", check="opacity map after blending",
-                  expected=want, got=got, priority=harness.MID,
+                  expected=want, got=got,
                   why="With a transparent background, the opacity outside the label is set to 0 in the array of the caller. The next label that is drawn with this array is invisible there.")
 
 
@@ -221,7 +221,7 @@ def mode_cascade_axes(p):
         "    expected = model(kspace * mask, mask).flatten()[:4].tolist()",
     ])
     harness.check(all(abs(a - b) <= 1e-3 * (1 + abs(b)) for a, b in zip(got, want)), "VariationalNetworkModel treats volumes as separate 2D slices in its steps",
-                  check="axes of the reconstruction steps", expected=want, got=got, priority=harness.HIGH,
+                  check="axes of the reconstruction steps", expected=want, got=got,
                   why="The model does not pass spatial_dims to its steps, so they keep the default of 2. For a volume, each step transforms only two of the three k-space axes. "
                       "The refinement network then sees data that is no image.")
 
@@ -237,7 +237,7 @@ def mode_nonzero_reference(p):
         "got = float(ReferenceBasedNormalizeIntensityd(['image'], ref_key='image', **settings)({'image': image})['image'][0, 4:12, 4:12].std())",
     ])
     harness.check(abs(got - want) <= 0.01 * want, "ReferenceBasedNormalizeIntensityd with nonzero=True measures the background too", check="reference without background",
-                  expected=want, got=got, priority=harness.MID,
+                  expected=want, got=got,
                   why="The mean and the standard deviation come from the whole reference image, also when nonzero=True. NormalizeIntensity takes them from the voxels that are not zero. "
                       "The body then does not get a mean of 0 and a standard deviation of 1.")
 
@@ -262,7 +262,7 @@ def mode_control_corrections(p):
         "expected, got = predict(model), predict(maisi)",
     ])
     harness.check(all(abs(a - b) <= 1e-3 * (1 + abs(b)) for a, b in zip(got, want)), "DiffusionModelUNetMaisi also feeds the ControlNet corrections into the middle block",
-                  check="ControlNet corrections in MAISI", expected=want, got=got, priority=harness.HIGH,
+                  check="ControlNet corrections in MAISI", expected=want, got=got,
                   why="The corrections belong only to the skip connections. MONAI adds them in place, and the last skip connection is the same tensor as the input of the middle block. "
                       "The middle block then gets the last correction too. DiffusionModelUNet with the same weights makes a new tensor.")
 

@@ -122,8 +122,8 @@ def agree(m, op):
     if want != got:
         harness.code(f"found = {SHOW.format(m.name)}")
     harness.check([w[:3] for w in want] == [g[:3] for g in got], f"The structure holds the wrong residues or atoms after {op}", check=f"{op}: atoms",
-                  expected=want, got=got, why=WHY, priority=harness.HIGH)
-    harness.check(want == got, f"Atoms have wrong coordinates after {op}{kind}", check=f"{cause}: coordinates{kind}", expected=want, got=got, why=WHY, priority=harness.HIGH)
+                  expected=want, got=got, why=WHY)
+    harness.check(want == got, f"Atoms have wrong coordinates after {op}{kind}", check=f"{cause}: coordinates{kind}", expected=want, got=got, why=WHY)
     for c, residues in m.chains:
         chain = m.s[0][c]
         numbers = [r.number for r in residues]
@@ -132,7 +132,7 @@ def agree(m, op):
         if found != sorted(numbers):
             harness.code(f"found = [n for n in range(1, 300) if n in {m.name}[0][{c!r}]]")
         harness.check(found == sorted(numbers), f"A chain finds residues under other numbers than they have after {op}{mixed}", check=f"{op}: residue numbers{mixed}",
-                      expected=sorted(numbers), got=found, why="chain[number] then fails or returns another residue.", priority=harness.HIGH)
+                      expected=sorted(numbers), got=found, why="chain[number] then fails or returns another residue.")
 
 
 def foreign_atoms(s):
@@ -156,9 +156,8 @@ def saved(m):
                      "for ln in out.getvalue().splitlines() if ln.startswith('ATOM'))")
         # A change to such an atom goes to the other structure. `agree` reports this bug, and here it gets the same name.
         harness.check(not foreign_atoms(m.s) or m.moved and has(m, "a mixed residue"), "Atoms have wrong coordinates after a change to a copy (alternate positions)",
-                      check="copy: coordinates (alternate positions)", expected=want, got=got, why=WHY, priority=harness.HIGH)
-    harness.check(got == want, f"The saved PDB file holds other atoms than the edited structure{kind}", check=f"saved file{kind}", expected=want, got=got, why=WHY,
-                  priority=harness.HIGH)
+                      check="copy: coordinates (alternate positions)", expected=want, got=got, why=WHY)
+    harness.check(got == want, f"The saved PDB file holds other atoms than the edited structure{kind}", check=f"saved file{kind}", expected=want, got=got, why=WHY)
 
 
 def edit(p, m, models):
@@ -193,7 +192,7 @@ def edit(p, m, models):
         if atom.full_id[2] != new:
             harness.code(f"found = next({m.name}.get_atoms()).full_id[2]" if i == 0 else f"found = next({m.name}[0][{new!r}].get_atoms()).full_id[2]")
         harness.check(atom.full_id[2] == new, "An atom still names the old chain after the chain is renamed", check="rename a chain: chain of an atom", expected=new,
-                      got=atom.full_id[2], priority=harness.MID,
+                      got=atom.full_id[2],
                       why="Two atoms count as equal when these names are equal, so atoms of different chains can be equal.")
     elif op == "renumber" and residues:
         shift = p.pick([20, 1, -residues[0].number + 1])
@@ -252,7 +251,7 @@ def same(p, text):
     harness.code(f"next(other.get_atoms()).{what} = {'np.array([1.0, 2.0, 999.0])' if what == 'coord' else repr(value)}", "found = structure.strictly_equals(other, True)")
     setattr(atom.disordered_get() if atom.is_disordered() == 2 else atom, what, value)
     harness.check(not one.strictly_equals(two, True), f"strictly_equals does not see that an atom has another {what}", check=f"strictly_equals: other {what}", expected=False,
-                  got=True, why="The documentation lists this property among the ones that the method compares.", priority=harness.MID)
+                  got=True, why="The documentation lists this property among the ones that the method compares.")
 
 
 def test_one_input(data: bytes) -> None:

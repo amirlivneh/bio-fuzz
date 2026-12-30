@@ -62,7 +62,7 @@ def test_one_input(data: bytes) -> None:
     if largest < 1e-12:  # no positive path from the score to the image
         return
     harness.check(difference < 0.01, "GuidedBackpropGrad does not guide the gradient in networks that do not name their ReLU layers \"relu\"", check="guided gradient",
-                  expected="the map with guided ReLU layers", got=f"a relative difference of {difference:.3f}", priority=harness.HIGH,
+                  expected="the map with guided ReLU layers", got=f"a relative difference of {difference:.3f}",
                   why="GuidedBackpropGrad replaces the layers that have \"relu\" in their name. MONAI's ResNet, Classifier and HighResNet use other names for ReLU layers. "
                       "Nothing is replaced then, and the result is the plain gradient of VanillaGrad, without a warning. DenseNet names its layers relu1 and relu2, and its map is right.")
 

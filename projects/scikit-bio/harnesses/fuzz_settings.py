@@ -72,7 +72,7 @@ def mode_missing(p, gen):
     strict = sorted(str(x) for g in paired_subsamples(meta, "treatment", ["patient"], strict_match=True) for x in g)
     exact(strict, sorted(n for n, v in zip(names, values) if v), "paired_subsamples matches a sample with a missing value", "paired_subsamples: strict", WHY)
     loose = sorted(str(x) for g in paired_subsamples(meta, "treatment", ["patient"], strict_match=False) for x in g)
-    exact(loose, sorted(names), "paired_subsamples(strict_match=False) still leaves out samples with a missing value", "paired_subsamples: missing values match", WHY, priority=harness.LOW)
+    exact(loose, sorted(names), "paired_subsamples(strict_match=False) still leaves out samples with a missing value", "paired_subsamples: missing values match", WHY)
 
 
 def mode_formats(p, gen):

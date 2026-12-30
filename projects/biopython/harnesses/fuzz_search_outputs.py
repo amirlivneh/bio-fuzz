@@ -152,7 +152,7 @@ def test_one_input(data: bytes) -> None:
         exec("\n".join(lines), space)  # noqa: S102 -- source from the lines above
     except (AssertionError, ValueError) as error:
         space["found"], space["expected"] = f"{type(error).__name__}: {error}", "the content of the file"
-    harness.check(space["found"] == space["expected"], SUMMARY[part], check=f"search outputs: {part}", expected=space["expected"], got=space["found"], why=WHY[part], priority=harness.MID if part == "needle" else harness.HIGH)
+    harness.check(space["found"] == space["expected"], SUMMARY[part], check=f"search outputs: {part}", expected=space["expected"], got=space["found"], why=WHY[part])
 
 
 if __name__ == "__main__":

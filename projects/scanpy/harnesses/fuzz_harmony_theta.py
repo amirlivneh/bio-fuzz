@@ -55,7 +55,7 @@ def test_one_input(data: bytes) -> None:
     worst = float(np.abs(space["found"] - space["expected"]).max())
     name = "tau" if tau else "one value for all batches"
     harness.check(worst < 0.01, "harmony_integrate lowers theta for small batches by another formula" if tau else "harmony_integrate treats one theta and the same theta for each batch differently",
-                  check=f"harmony theta: {name}", expected="the same coordinates", got=f"coordinates that differ by up to {worst:.3g}", why=WHY if tau else "Both forms mean the same.", priority=harness.MID)
+                  check=f"harmony theta: {name}", expected="the same coordinates", got=f"coordinates that differ by up to {worst:.3g}", why=WHY if tau else "Both forms mean the same.")
 
 
 if __name__ == "__main__":

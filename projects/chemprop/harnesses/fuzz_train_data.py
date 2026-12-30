@@ -70,8 +70,8 @@ INVALID = ["four data files", "data file that is not CSV", "test file with a tes
            "number of folds"]
 
 
-def check(cond, summary, name, expected=None, got=None, priority=harness.HIGH):
-    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=WHY, priority=priority)
+def check(cond, summary, name, expected=None, got=None):
+    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=WHY)
 
 
 def run_cli(argv):
@@ -220,7 +220,7 @@ def _run(p, run_dir):
         with harness.rejects(ArgumentError):
             run_cli(argv)
             check(False, f"chemprop train accepts a command that breaks a documented rule: {invalid}",
-                  "invalid training command refused", "ArgumentError", "the command ran", priority=harness.MID)
+                  "invalid training command refused", "ArgumentError", "the command ran")
         return
     try:
         run_cli(argv)
@@ -287,8 +287,7 @@ def check_outputs(out, df, extra, layout, how, want_splits, sizes, replicates, s
     n = len(df)
     if layout == 3:
         check(not (out / "splits.json").exists(), "chemprop train writes splits.json although the three splits came "
-              "from three files", "no splits file for three data files", "no file", "splits.json",
-              priority=harness.LOW)
+              "from three files", "no splits file for three data files", "no file", "splits.json")
         splits = [{"train": list(range(n)), "val": None, "test": None}]
     else:
         check((out / "splits.json").exists(), "chemprop train finished without writing splits.json",
@@ -327,8 +326,7 @@ def check_outputs(out, df, extra, layout, how, want_splits, sizes, replicates, s
               "model file per replicate", 1, [str(m.relative_to(out)) for m in models])
         if remove_checkpoints:
             left = sorted(str(f.relative_to(out)) for f in rep.rglob("*.ckpt"))
-            check(not left, "--remove-checkpoints leaves checkpoint files behind", "checkpoints removed", [], left,
-                  priority=harness.MID)
+            check(not left, "--remove-checkpoints leaves checkpoint files behind", "checkpoints removed", [], left)
         if foundation:
             hparams = torch.load(models[0], map_location="cpu", weights_only=False)["hyper_parameters"]
             check(hparams["message_passing"]["d_h"] == 300, "A model started with --from-foundation does not have "
@@ -385,7 +383,7 @@ def check_replay(first, second, layout):
         y = pd.read_csv(other).select_dtypes("number").to_numpy(float)
         check(x.shape == y.shape and np.allclose(x, y, rtol=1e-3, atol=1e-4), "A second run from the saved "
               "config.toml, with the same seeds, gives different test predictions",
-              "saved configuration reproduces the predictions", x, y, priority=harness.MID)
+              "saved configuration reproduces the predictions", x, y)
 
 
 def seeds():

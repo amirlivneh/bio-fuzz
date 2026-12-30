@@ -287,7 +287,7 @@ def mode_exact(p):
         scale = float((x0 - eps).abs().max()) + 1e-6
         off = float((x - x0).abs().max()) / scale
         harness.check(off < 2e-3, "RFlowScheduler steps with the exact velocity do not end on the image: with continuous timesteps every step is too long",
-                      check="exact: rflow path end", expected="the image (relative error under 0.002)", got=f"relative error {off:.4f} after {steps} steps", priority=harness.LOW,
+                      check="exact: rflow path end", expected="the image (relative error under 0.002)", got=f"relative error {off:.4f} after {steps} steps",
                       why=why + " `step` cuts `next_timestep` to a whole number, so a step from 966.5 to 933.5 has the length of a step to 933.")
         return
     total = p.pick([50, 20, 1000])
@@ -428,7 +428,7 @@ def arguments(p):
     second = "condition" in kwargs and len(kwargs) == 1
     harness.check(out.shape == want.shape and torch.allclose(torch.as_tensor(out), want, atol=1e-3),
                   f"{kind} does not give the network the {'second image' if second else 'arguments'} that the caller passes",
-                  check=f"arguments: {kind}" + (" (second image)" if second else ""), expected=want, got=out, priority=harness.HIGH if second else harness.MID,
+                  check=f"arguments: {kind}" + (" (second image)" if second else ""), expected=want, got=out,
                   why="The model then runs with its default settings, and the prediction looks normal.")
 
 

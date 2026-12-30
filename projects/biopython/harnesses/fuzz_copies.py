@@ -122,7 +122,7 @@ def test_one_input(data: bytes) -> None:
         found = content(WAYS[way](item))
     except (AttributeError, KeyError, TypeError, IndexError, RecursionError) as e:
         found = f"{type(e).__name__}: {str(e)[:80]}" if not isinstance(e, KeyError) else "KeyError"
-    harness.check(want == found, f"{way} fails or changes the object ({name})", check=f"copies: {way} of {name}", expected=want, got=found, why=WHY, priority=harness.MID)
+    harness.check(want == found, f"{way} fails or changes the object ({name})", check=f"copies: {way} of {name}", expected=want, got=found, why=WHY)
 
 
 def pdb(item) -> str:

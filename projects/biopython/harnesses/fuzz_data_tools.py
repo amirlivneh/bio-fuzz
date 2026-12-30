@@ -77,13 +77,12 @@ with harness.instrumented_imports("Bio"):
 
 warnings.filterwarnings("ignore")
 
-HIGH, MID, LOW = harness.HIGH, harness.MID, harness.LOW
 WHY = "The harness built the data, so the expected value follows from the data alone."
 WORK = tempfile.mkdtemp(prefix="fuzz_data_tools_")
 
 
-def check(cond, summary, name, expected=None, got=None, priority=HIGH, why=WHY):
-    harness.check(bool(cond), summary, check=name, expected=expected, got=got, priority=priority, why=why)
+def check(cond, summary, name, expected=None, got=None, why=WHY):
+    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=why)
 
 
 def fresh():
@@ -158,7 +157,7 @@ def mode_jaspar(p):
     harness.code("# jaspar.sql holds the tables; the calls below ran on it through a stand-in for the MySQL driver", "db = JASPAR5(host='localhost', name='JASPAR', user='user', password='')",
                  imports=["from Bio.motifs.jaspar.db import JASPAR5"])
     client = jaspar_db.JASPAR5(host="localhost", name="JASPAR", user="user", password="")
-    check("user" in str(client) and "JASPAR" in str(client), "str() of the database client does not name the user and the database", "jaspar: str", priority=LOW)
+    check("user" in str(client) and "JASPAR" in str(client), "str() of the database client does not name the user and the database", "jaspar: str")
 
     def full_id(m):
         return f"{m['base']}.{m['version']}"
@@ -188,7 +187,7 @@ def mode_jaspar(p):
                 with harness.rejects(strict=True) as r:
                     missing = client.fetch_motif_by_id(unknown)
                 if r.ok:
-                    check(missing is None, "fetch_motif_by_id returns a motif for an id that the database does not hold", "jaspar: unknown id", None, str(missing)[:200], MID)
+                    check(missing is None, "fetch_motif_by_id returns a motif for an id that the database does not hold", "jaspar: unknown id", None, str(missing)[:200])
         name = p.pick(TF_NAMES)
         harness.code(f"print(db.fetch_motifs_by_name({name!r}))")
         got = sorted(m.matrix_id for m in client.fetch_motifs_by_name(name))
@@ -274,11 +273,11 @@ def mode_jaspar(p):
             got = sorted(set(got))  # an id that is asked for twice comes back twice
         want_ids = sorted(full_id(m) for m in stored if selected(m) and passes(m))
         if criteria.get("all"):
-            check(got == want_ids, "fetch_motifs(all=True) does not return the latest version of every motif, or every version with all_versions", "jaspar: all motifs", want_ids, got, MID,
+            check(got == want_ids, "fetch_motifs(all=True) does not return the latest version of every motif, or every version with all_versions", "jaspar: all motifs", want_ids, got,
                   why="The documentation of fetch_motifs says that 'all' returns just the latest version of every motif unless all_versions is given.")
             return
         if isinstance(criteria.get("matrix_id"), str):
-            check(got == want_ids, "fetch_motifs with one matrix id as a string does not return that motif", "jaspar: one matrix id", want_ids, got, MID,
+            check(got == want_ids, "fetch_motifs with one matrix id as a string does not return that motif", "jaspar: one matrix id", want_ids, got,
                   why="The documentation of fetch_motifs says that every selection criterion takes a single value or a list of values.")
             return
         check(got == want_ids, "fetch_motifs does not return exactly the motifs that meet the selection criteria", "jaspar: selection", want_ids, got,
@@ -373,7 +372,7 @@ def mode_cluster(p):
             leaves = sorted(x for node in nodes for x in node[1:3] if x.startswith(keyword))
             check(len(nodes) == count - 1 and leaves == sorted(f"{keyword}{i}X" for i in range(count)), "A tree file written by Record.save does not join every leaf exactly once",
                   "cluster: tree file", count, (len(nodes), leaves))
-            check(all(-1e-9 <= 1.0 - float(node[3]) for node in nodes) or dist not in "e", "A tree file holds a similarity above 1", "cluster: similarities", priority=LOW)
+            check(all(-1e-9 <= 1.0 - float(node[3]) for node in nodes) or dist not in "e", "A tree file holds a similarity above 1", "cluster: similarities")
     if genes_kind == "kmeans":
         name = next(f for f in made if f.endswith(".kgg"))
         with open(os.path.join(WORK, name)) as fh:
@@ -417,14 +416,14 @@ def mode_goa(p):
     for group in want:
         GOA.writebyproteinrec(group, out, fields=fields)
     back = list(GOA.gafiterator(io.StringIO(out.getvalue())))
-    check(back == records, "Records written with writebyproteinrec read back differently", "goa: write and read", priority=MID)
+    check(back == records, "Records written with writebyproteinrec read back differently", "goa: write and read")
     probe = {"Evidence": {p.pick(["IEA", "ND", "IDA"])}, "Synonym": {p.pick(["ABC_YEAST", "YAL019W", "other"])}}
     for rec in records[:4]:
         expected = rec["Evidence"] in probe["Evidence"] or bool(set(rec["Synonym"]) & probe["Synonym"])
-        check(GOA.record_has(rec, probe) == expected, "record_has gives a wrong answer for a record and a set of field values", "goa: record_has", expected, GOA.record_has(rec, probe), MID)
+        check(GOA.record_has(rec, probe) == expected, "record_has gives a wrong answer for a record and a set of field values", "goa: record_has", expected, GOA.record_has(rec, probe))
     with harness.rejects(ValueError) as r:
         list(GOA.gafiterator(io.StringIO("!gaf-version: 9.9\n")))
-    check(not r.ok, "gafiterator accepts an unknown GAF version", "goa: unknown version", "ValueError", "records", LOW)
+    check(not r.ok, "gafiterator accepts an unknown GAF version", "goa: unknown version", "ValueError", "records")
     # The two other annotation formats of the same project.
     gpa = "!gpa-version: " + p.pick(["1.1", "1.0", "1.2"]) + "\n" + "".join(
         "\t".join(["UniProtKB", protein, "enables", GO_TERMS[0], "PMID:1|GO_REF:2", "ECO:0000501", "A:1|B:2", "", "20200101", "UniProt", "", "go_evidence=IEA"][: p.pick([12, 12, 11])]) + "\n"
@@ -432,13 +431,13 @@ def mode_goa(p):
     with harness.rejects(strict=True) as r:
         got = list(GOA.gpa_iterator(io.StringIO(gpa)))
     if r.ok:
-        check([g["DB_Object_ID"] for g in got] == proteins, "gpa_iterator returns other proteins than the file holds", "goa: gpa records", proteins, [g["DB_Object_ID"] for g in got], MID)
+        check([g["DB_Object_ID"] for g in got] == proteins, "gpa_iterator returns other proteins than the file holds", "goa: gpa records", proteins, [g["DB_Object_ID"] for g in got])
     gpi = "!gpi-version: " + p.pick(["1.1", "1.0", "1.2", "2.1"]) + "\n" + "".join(
         "\t".join(["UniProtKB", protein, protein.lower(), "A kinase", "ABC|DEF", "protein", "taxon:9606", "", "db_subset=Swiss-Prot", ""]) + "\n" for protein in proteins)
     with harness.rejects(strict=True) as r:
         got = list(GOA.gpi_iterator(io.StringIO(gpi)))
     if r.ok:
-        check(len(got) == len(proteins), "gpi_iterator returns another number of records than the file holds", "goa: gpi records", len(proteins), len(got), MID)
+        check(len(got) == len(proteins), "gpi_iterator returns another number of records than the file holds", "goa: gpi records", len(proteins), len(got))
 
     groups = list(GOA.gafbyproteiniterator(io.StringIO(text)))
     check([[r["DB_Object_ID"] for r in g] for g in groups] == [[r["DB_Object_ID"] for r in g] for g in want], "gafbyproteiniterator does not return every record of the file, grouped by protein",
@@ -481,11 +480,11 @@ def mode_matrix(p):
     got = m[rows, columns]
     check({k: list(v) for k, v in got.items()} == {n: counts[n][columns] for n in names}, "A block of a position matrix is not the counts of those letters at those positions", "matrix: block",
           {n: counts[n][columns] for n in names}, {k: list(v) for k, v in got.items()})
-    check(list(m[(row,)]) == counts[m.alphabet[row]], "A one-element tuple index of a position matrix is not that row", "matrix: tuple of one", priority=MID)
+    check(list(m[(row,)]) == counts[m.alphabet[row]], "A one-element tuple index of a position matrix is not that row", "matrix: tuple of one")
     for bad in ("AC", 2.5, (0, 0, 0), (letter, "x"), (2.5, 0)):
         with harness.rejects(KeyError, IndexError, TypeError) as r:
             m[bad]
-        check(not r.ok, "A position matrix accepts an index that names no row or cell", "matrix: bad index", "KeyError", repr(bad), LOW)
+        check(not r.ok, "A position matrix accepts an index that names no row or cell", "matrix: bad index", "KeyError", repr(bad))
     if set(alphabet) == set("ACGT") and length:
         total = sum(sum(counts[x]) for x in "ACGT")
         if total:
@@ -502,7 +501,7 @@ def mode_matrix(p):
 
     whole = m[:, columns]
     check(isinstance(whole, matrix_module.GenericPositionMatrix) and whole.length == len(range(length)[columns]), "A column range of all letters of a position matrix is not a position matrix of that length",
-          "matrix: column range", len(range(length)[columns]), type(whole).__name__, MID,
+          "matrix: column range", len(range(length)[columns]), type(whole).__name__,
           why="The code of __getitem__ builds a position matrix for this case, as it does for other full selections.")
 
 
@@ -538,7 +537,7 @@ def mode_pairwise(p):
     if not r.ok:
         return
     if not alignments:
-        check(local and score <= 1e-9, "pairwise2 returns no alignment although score_only reports a score for one", "pairwise: no alignment", "one alignment", (score, alignments), MID)
+        check(local and score <= 1e-9, "pairwise2 returns no alignment although score_only reports a score for one", "pairwise: no alignment", "one alignment", (score, alignments))
         return
     best = alignments[0]
     check(abs(best.score - score) < 1e-6, "pairwise2 with score_only=True returns another score than the best alignment has", "pairwise: score only", best.score, score,
@@ -547,7 +546,7 @@ def mode_pairwise(p):
         check(best.seqA.replace("-", "") == a and best.seqB.replace("-", "") == b and len(best.seqA) == len(best.seqB), "A global alignment of pairwise2 does not hold both sequences in full",
               "pairwise: sequences", (a, b), (best.seqA, best.seqB))
     text = pairwise2.format_alignment(*best, full_sequences=p.bool())
-    check(text.count("\n") >= 3 and "Score=" in text, "format_alignment does not print the alignment and its score", "pairwise: printed", priority=LOW)
+    check(text.count("\n") >= 3 and "Score=" in text, "format_alignment does not print the alignment and its score", "pairwise: printed")
     if p.int(0, 5) == 5:
         with contextlib.redirect_stdout(io.StringIO()):
             pairwise2.print_matrix([[0, 1.5, -2], [3, 4, 5]])
@@ -573,13 +572,13 @@ def mode_paml(p):
         results = module.read(path)
     if not r.ok:
         return
-    check(isinstance(results, dict), f"{name}.read returns something else than a dictionary of results", "paml: result type", "dict", type(results).__name__, MID)
+    check(isinstance(results, dict), f"{name}.read returns something else than a dictionary of results", "paml: result type", "dict", type(results).__name__)
     harness.feature("paml", name, min(len(results), 4), sorted(str(k) for k in results)[:3])
     if name == "yn00":
         for a, others in results.items():
             for b in others:
                 if isinstance(results.get(b), dict) and a in results[b]:
-                    check(results[b][a] == others[b], "yn00.read gives two different results for the same pair of sequences", "paml: pair symmetry", others[b], results[b][a], MID)
+                    check(results[b][a] == others[b], "yn00.read gives two different results for the same pair of sequences", "paml: pair symmetry", others[b], results[b][a])
 
 
 MODES = [mode_jaspar, mode_cluster, mode_goa, mode_matrix, mode_pairwise, mode_paml]

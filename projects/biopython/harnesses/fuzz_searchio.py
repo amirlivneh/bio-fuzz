@@ -58,7 +58,7 @@ def ids(results):
 def use(q, opt):
     hits = list(q)
     harness.check(len(hits) == len(q), "len() of a query result differs from the number of hits it iterates over",
-                  check="len equals iteration", expected=len(hits), got=len(q), priority=harness.MID)
+                  check="len equals iteration", expected=len(hits), got=len(q))
     for h in hits[:6]:
         harness.check(h.id in q and q[h.id] is not None, "A hit is not found under its own id in its query result",
                       check="hit found by id", got=h.id, why=WHY)

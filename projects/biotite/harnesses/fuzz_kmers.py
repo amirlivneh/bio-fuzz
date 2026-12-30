@@ -98,14 +98,14 @@ def alphabet(p, cls, alph, kalph, k, spacing, offsets, refs, query, ref_codes, q
     except (seq.AlphabetError, ValueError):
         value = None
     harness.check(value is None, "KmerAlphabet.fuse accepts a symbol code that the alphabet does not have", check="fuse refuses unknown codes",
-                  expected="AlphabetError", got=None if value is None else int(value), why="The result is the code of a different k-mer, so a mistake in the caller turns into wrong matches.", priority=harness.MID)
+                  expected="AlphabetError", got=None if value is None else int(value), why="The result is the code of a different k-mer, so a mistake in the caller turns into wrong matches.")
     over = size ** k + p.pick([0, 1])
     try:
         value = kalph.split(over)
     except (seq.AlphabetError, ValueError):
         value = None
     harness.check(value is None, "KmerAlphabet.split accepts a k-mer code that does not exist", check="split refuses unknown codes", expected="AlphabetError",
-                  got=value, why=WHY, priority=harness.MID)
+                  got=value, why=WHY)
 
 
 def table_dict(table, kmers):

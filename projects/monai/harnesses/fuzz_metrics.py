@@ -134,7 +134,7 @@ def surface_dice(p, nd, pred, gt, tp, tg, include_background, first, metric, spa
                                     spacing=sp, use_subvoxels=subvoxels).numpy()
         harness.check(np.allclose(got, same, equal_nan=True),
                       f"compute_surface_dice gives a different result for spacing={sp_arg!r} than for spacing={sp}",
-                      check="surface dice scalar spacing", expected=same, got=got, priority=harness.LOW,
+                      check="surface dice scalar spacing", expected=same, got=got,
                       why="The docstring says a single number means isotropic spacing with that value.")
     same_masks = compute_surface_dice(tg, tg, thresholds, include_background=include_background, distance_metric=metric,
                                       spacing=sp, use_subvoxels=subvoxels).numpy()

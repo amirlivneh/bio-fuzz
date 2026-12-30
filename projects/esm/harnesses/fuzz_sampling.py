@@ -315,7 +315,7 @@ def functions(p):
         harness.check(bool(((ids >= 0) & (ids < vocab)).all()), "sample_function_logits returns a token outside the vocabulary", check="function sampling: token range", got=ids.tolist(), why=WHY)
         return
     harness.check(torch.equal(logits, original), "sample_function_logits changes the logits it was given", check="function sampling leaves the input alone",
-                  expected=original.numpy(), got=logits.numpy(), why="The caller reports these logits afterwards.", priority=harness.LOW)
+                  expected=original.numpy(), got=logits.numpy(), why="The caller reports these logits afterwards.")
     scaled = original.double() / temperature
     want_log_p = scaled - torch.logsumexp(scaled, dim=-1, keepdim=True)
     p_none = want_log_p[..., none].exp().mean(dim=-1)

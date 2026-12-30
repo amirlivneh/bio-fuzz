@@ -46,8 +46,8 @@ IMPORTS = ["import io", "from reportlab.lib import colors", "from reportlab.lib.
            "from Bio.Graphics.GenomeDiagram import CrossLink", "from Bio.SeqFeature import CompoundLocation, SeqFeature, SimpleLocation"]
 
 
-def check(cond, summary, name, expected=None, got=None, priority=harness.MID):
-    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=WHY, priority=priority)
+def check(cond, summary, name, expected=None, got=None):
+    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=WHY)
 
 
 def write(drawing_write, fmt):
@@ -187,7 +187,7 @@ def mode_genome(p):
             diagram.draw(**draw)
             again = write(diagram.write, out)
         if r.ok:
-            check(again == data, "Drawing the same diagram twice writes two different SVG files", "genome: same drawing twice", priority=harness.LOW)
+            check(again == data, "Drawing the same diagram twice writes two different SVG files", "genome: same drawing twice")
         text = data.decode("latin-1")
         for label, a, b, ts, te in labels:
             s, e = max(draw["start"], ts), min(draw["end"], te)
@@ -371,8 +371,7 @@ def mode_charts(p):
                 check(all(len(c) == 3 and all(-1e-9 <= x <= 1.0 + 1e-9 for x in c) for c in got), "ColorSpiral returns a colour outside the RGB range 0 to 1",
                       "spiral: colours are RGB", "0..1", [c for c in got if not all(-1e-9 <= x <= 1.0 + 1e-9 for x in c)][:2])
                 if jitter == 0.0 and k <= 12 and b == 0.33 and a == 1:
-                    check(len({tuple(round(x, 6) for x in c) for c in got}) == k, "ColorSpiral returns the same colour twice", "spiral: distinct colours",
-                          priority=harness.LOW)
+                    check(len({tuple(round(x, 6) for x in c) for c in got}) == k, "ColorSpiral returns the same colour twice", "spiral: distinct colours")
             return
         else:
             names = [f"s{i}" for i in range(p.int(1, 5))]
@@ -390,7 +389,7 @@ def mode_charts(p):
             counts.add_label(names[-1], "label")
             info = counts.get_segment_info()
             check([v for v, _label in info] == [total[n] for n in names] and info[-1][1] == "label", "ChromosomeCounts reports other counts than the ones added", "counts: segment info",
-                  [(n, total[n]) for n in names], info, priority=harness.HIGH)
+                  [(n, total[n]) for n in names], info)
             chrom = BasicChromosome.Chromosome("c")
             with harness.rejects(strict=True) as r:
                 counts.fill_chromosome(chrom)
@@ -461,15 +460,15 @@ def mode_kgml(p):
     if not r.ok:
         return
     check(sorted(pathway.entries) == [e[0] for e in entries], "A KGML pathway is read with other entries than the file holds", "kgml: entries read",
-          [e[0] for e in entries], sorted(pathway.entries), priority=harness.HIGH)
+          [e[0] for e in entries], sorted(pathway.entries))
     check(len(pathway.reactions) == len({r[0] for r in reactions}) and len(pathway.relations) <= len(relations),
-          "A KGML pathway is read with other reactions than the file holds", "kgml: reactions read", len(reactions), len(pathway.reactions), priority=harness.HIGH)
+          "A KGML pathway is read with other reactions than the file holds", "kgml: reactions read", len(reactions), len(pathway.reactions))
     with harness.rejects(strict=True) as r:
         written = pathway.get_KGML()
         again = KGML_parser.read(io.StringIO(written))
     if r.ok:
         check(summary(again) == summary(pathway), "A KGML pathway changes when Biopython writes it and reads it back", "kgml: round trip",
-              summary(pathway), summary(again), priority=harness.HIGH)
+              summary(pathway), summary(again))
     with harness.rejects(strict=True) as r:
         (xmin, ymin), (xmax, ymax) = pathway.bounds
     if r.ok:
@@ -480,15 +479,15 @@ def mode_kgml(p):
                 x, y, w, h = value
                 xs, ys = [x], [y]
             check(xmin <= min(xs) and max(xs) <= xmax and ymin <= min(ys) and max(ys) <= ymax, "The bounds of a pathway do not contain one of its shapes",
-                  "kgml: bounds contain the shapes", (shape, value), pathway.bounds, priority=harness.HIGH)
+                  "kgml: bounds contain the shapes", (shape, value), pathway.bounds)
     with harness.rejects():
         str(pathway), [str(e) for e in pathway.entries.values()]
         [(r.reactant_ids, r.entry, str(r)) for r in pathway.reactions], [str(r) for r in pathway.relations]
     for name, kind in (("genes", "gene"), ("compounds", "compound"), ("maps", "map"), ("orthologs", "ortholog")):
         want, got = [e[0] for e in entries if e[1] == kind], sorted(e.id for e in getattr(pathway, name))
-        check(got == want, f"Pathway.{name} does not list the entries of type {kind}", "kgml: entries by type", want, got, priority=harness.HIGH)
+        check(got == want, f"Pathway.{name} does not list the entries of type {kind}", "kgml: entries by type", want, got)
     want, got = sorted({r[0] for r in reactions}), sorted(e.id for e in pathway.reaction_entries)
-    check(got == want, "Pathway.reaction_entries does not list the entries with a reaction", "kgml: reaction entries", want, got, priority=harness.HIGH)
+    check(got == want, "Pathway.reaction_entries does not list the entries with a reaction", "kgml: reaction entries", want, got)
     options = {"label_compounds": p.bool(), "label_orthologs": p.bool(), "label_reaction_entries": p.bool(), "label_maps": p.bool(), "show_maps": p.bool(),
                "draw_relations": p.bool(), "show_orthologs": p.bool(), "show_compounds": p.bool(), "show_genes": p.bool(), "show_reaction_entries": p.bool(),
                "fontsize": p.pick([6, 12]), "margins": p.pick([(0.02, 0.02), (0.0, 0.3)])}

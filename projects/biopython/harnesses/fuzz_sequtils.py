@@ -264,7 +264,7 @@ def check_six_frames(s):
     if not set(s) & set("Uu"):  # the header of RNA counts no U, as in the documentation
         want = "GC_Frame: " + " ".join(f"{c.lower()}:{dna.count(c)}" for c in "ATGC")
         harness.check(head[0].strip() == want, "six_frame_translations prints other letter counts than the sequence has", check="six frames letter counts",
-                      expected=want, got=head[0], priority=harness.LOW)
+                      expected=want, got=head[0])
 
 
 def searching(p):

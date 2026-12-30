@@ -53,8 +53,8 @@ COMPLEMENT = str.maketrans("ACGT", "TGCA")
 MATRICES = substitution_matrices.load()
 
 
-def check(cond, summary, name, expected=None, got=None, priority=harness.HIGH):
-    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=WHY, priority=priority)
+def check(cond, summary, name, expected=None, got=None):
+    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=WHY)
 
 
 def table(p, letters=None, count=None, width=None):
@@ -194,8 +194,7 @@ def mode_edit(p):
     if rows != other:
         ordered = [aln < second, aln == second, aln > second]
         check(sum(ordered) == 1 and (aln <= second) == (ordered[0] or ordered[1]) and (aln >= second) == (ordered[2] or ordered[1]),
-              "The comparison operators of two alignments contradict each other", "edit: comparisons", "exactly one of <, ==, >", ordered,
-              priority=harness.MID)
+              "The comparison operators of two alignments contradict each other", "edit: comparisons", "exactly one of <, ==, >", ordered)
     if letters == DNA:
         with harness.rejects(strict=True) as r:
             rc = text(aln.reverse_complement())
@@ -378,7 +377,7 @@ def mode_score(p):
             # FOGSAA warns when the scores are outside the range in which it is exact.
             if r.ok and not warned and not use_matrix:
                 check(abs(other - score) < 1e-9, "The FOGSAA algorithm finds another optimal score than dynamic programming", "score: fogsaa equals global",
-                      score, other, priority=harness.MID)
+                      score, other)
 
 
 def mode_matrix(p):
@@ -393,7 +392,7 @@ def mode_matrix(p):
             back = substitution_matrices.read(io.StringIO(format(matrix)))
         if r.ok:
             check(back.alphabet == matrix.alphabet and np.allclose(np.array(back), np.array(matrix), atol=0.051),
-                  f"The built-in matrix {name} changes when it is printed and read back", "matrix: built-in read back", priority=harness.MID)
+                  f"The built-in matrix {name} changes when it is printed and read back", "matrix: built-in read back")
         u, v = p.pick(matrix.alphabet), p.pick(matrix.alphabet)
         i, j = matrix.alphabet.index(u), matrix.alphabet.index(v)
         check(matrix[u, v] == np.array(matrix)[i, j] == matrix[i, j], "A matrix gives another value by letter than by position", "matrix: letter lookup")
@@ -451,7 +450,7 @@ def mode_matrix(p):
               np.asarray(want).tolist(), np.array(got).tolist())
         if op not in ("sum",):
             check(getattr(got, "alphabet", None) == alphabet, f"Arithmetic on a letter-indexed array ({op}) loses its alphabet", "matrix: alphabet kept",
-                  alphabet, getattr(got, "alphabet", None), priority=harness.MID)
+                  alphabet, getattr(got, "alphabet", None))
     with harness.rejects(strict=True) as r:
         picked = a.select(sub)
     if r.ok:

@@ -51,8 +51,8 @@ TMP = tempfile.mkdtemp(prefix="biofuzz-biotite-")  # one folder for each process
 atexit.register(shutil.rmtree, TMP, ignore_errors=True)
 
 
-def check(cond, summary, name, expected=None, got=None, priority=harness.HIGH):
-    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=WHY, priority=priority)
+def check(cond, summary, name, expected=None, got=None):
+    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=WHY)
 
 
 def test_one_input(data: bytes) -> None:
@@ -159,7 +159,7 @@ def mode_assembly(p):
     harness.code(f"file = pdbx.CIFFile.deserialize({text!r})", f"assembly = pdbx.get_assembly(file, {chosen!r}, model={model})", "print(assembly.coord, assembly.sym_id)", imports=IMPORTS)
     harness.feature("assembly", len(rows), max(len(r[1]) for r in rows), depth, chosen)
     listed = pdbx.list_assemblies(file)
-    check(listed == details, "The list of assemblies of an mmCIF file is not the list in the file", "assembly: list", details, listed, harness.MID)
+    check(listed == details, "The list of assemblies of an mmCIF file is not the list in the file", "assembly: list", details, listed)
     try:
         got = pdbx.get_assembly(file, chosen, model=model)
     except KeyError as e:
@@ -184,11 +184,11 @@ def mode_assembly(p):
     want = [(names, np.concatenate(coords, axis=-2)) for names, coords in groups.values()]
     total = sum(len(names) for names, _ in want)
     check(got.array_length() == total, "An assembly does not have one copy of the chosen chains for each operation", "assembly: atom count", total, got.array_length())
-    check(type(got) is (struc.AtomArray if model else struc.AtomArrayStack), "An assembly of all models is not a stack, or the assembly of one model is", "assembly: type", priority=harness.MID)
+    check(type(got) is (struc.AtomArray if model else struc.AtomArrayStack), "An assembly of all models is not a stack, or the assembly of one model is", "assembly: type")
     problem = copies_match(want, by_sym_id(got))
     check(not problem, "A copy in an assembly is not at the place that the operations of the file give", "assembly: coordinates",
           [np.round(c.reshape(-1, 3)[:3], 2).tolist() for _, c in want][:4], problem)
-    check("label_asym_id" not in got.get_annotation_categories(), "An assembly has an annotation that was not asked for", "assembly: extra annotation", priority=harness.LOW)
+    check("label_asym_id" not in got.get_annotation_categories(), "An assembly has an annotation that was not asked for", "assembly: extra annotation")
 
 
 # ----------------------------------------------------------------------------------------------- 2
@@ -227,7 +227,7 @@ def mode_unit_cell(p):
     except ValueError as e:
         check(group == "P 7" and harness.is_refusal(e), "A unit cell of a known space group is refused", "unit cell: refused", "a unit cell", repr(e))
         return
-    check(group != "P 7", "A space group that does not exist is accepted", "unit cell: unknown group", "ValueError", f"{got.array_length()} atoms", harness.LOW)
+    check(group != "P 7", "A space group that does not exist is accepted", "unit cell: unknown group", "ValueError", f"{got.array_length()} atoms")
     base = pdbx.get_structure(file, model=model)
     n = base.array_length()
     size = len(SPACE_GROUPS[group]) if group in SPACE_GROUPS else GROUP_SIZES[group]
@@ -345,9 +345,9 @@ def mode_pdb_records(p):
         try:
             listed = file.list_assemblies()
         except InvalidFileError as e:
-            check(not assemblies and harness.is_refusal(e), "The list of assemblies of a PDB file with assemblies is refused", "pdb: list refused", known, repr(e), harness.MID)
+            check(not assemblies and harness.is_refusal(e), "The list of assemblies of a PDB file with assemblies is refused", "pdb: list refused", known, repr(e))
             listed = []
-        check(listed == known, "The list of assemblies of a PDB file is not the list in its REMARK 300", "pdb: assembly list", known, listed, harness.MID)
+        check(listed == known, "The list of assemblies of a PDB file is not the list in its REMARK 300", "pdb: assembly list", known, listed)
         try:
             got = file.get_assembly(chosen, model=model)
         except (KeyError, InvalidFileError) as e:
@@ -367,14 +367,14 @@ def mode_pdb_records(p):
               got.atom_name.tolist()[:12])
         check(np.allclose(got.coord, want, atol=0.02), "A copy in an assembly of a PDB file is not at the place that its BIOMT movement gives", "pdb: assembly coordinates",
               np.round(want.reshape(-1, 3)[:4], 2).tolist(), np.round(got.coord.reshape(-1, 3)[:4], 2).tolist())
-        check(got.sym_id.tolist() == want_sym, "The copies of an assembly of a PDB file are not numbered in their order", "pdb: assembly numbers", want_sym[:16], got.sym_id.tolist()[:16], harness.MID)
+        check(got.sym_id.tolist() == want_sym, "The copies of an assembly of a PDB file are not numbered in their order", "pdb: assembly numbers", want_sym[:16], got.sym_id.tolist()[:16])
     elif what == "unit cell":
         try:
             got = file.get_unit_cell(model=model)
         except InvalidFileError as e:
             check(not symmetry and harness.is_refusal(e), "The unit cell of a PDB file with symmetry records is refused", "pdb: unit cell refused", "a unit cell", repr(e))
             return
-        check(symmetry, "A unit cell is returned for a PDB file without symmetry records", "pdb: unit cell without records", "an error", f"{got.array_length()} atoms", harness.MID)
+        check(symmetry, "A unit cell is returned for a PDB file without symmetry records", "pdb: unit cell without records", "an error", f"{got.array_length()} atoms")
         want, want_names, _ = placed(chains, symmetry)
         check(got.atom_name.tolist() == want_names and np.allclose(got.coord, want, atol=0.02), "A copy in the unit cell of a PDB file is not at the place that its SMTRY movement gives",
               "pdb: unit cell", np.round(want.reshape(-1, 3)[:4], 2).tolist(), np.round(got.coord.reshape(-1, 3)[:4], 2).tolist())
@@ -382,17 +382,17 @@ def mode_pdb_records(p):
         try:
             first = file.get_space_group()
         except InvalidFileError as e:
-            check(not with_box and harness.is_refusal(e), "The space group of a PDB file with a box is refused", "pdb: space group refused", "P 1", repr(e), harness.MID)
+            check(not with_box and harness.is_refusal(e), "The space group of a PDB file with a box is refused", "pdb: space group refused", "P 1", repr(e))
             return
         check(with_box and first.space_group == "P 1" and first.z_val == 1, "A PDB file written from a structure does not have the default space group", "pdb: default space group", "P 1, 1",
-              repr(first), harness.MID)
+              repr(first))
         group, z_val = p.pick([("P 21 21 21", 4), ("C 1 2 1", 4), ("P 61 2 2", 12), ("F m -3 m", 192)])
         file.set_space_group(pdb.SpaceGroupInfo(space_group=group, z_val=z_val))
         out = io.StringIO()
         file.write(out)
         again = pdb.PDBFile.read(io.StringIO(out.getvalue()))
         back = again.get_space_group()
-        check((back.space_group, back.z_val) == (group, z_val), "A space group does not read back from a PDB file", "pdb: space group", (group, z_val), repr(back), harness.MID)
+        check((back.space_group, back.z_val) == (group, z_val), "A space group does not read back from a PDB file", "pdb: space group", (group, z_val), repr(back))
         check(np.allclose(again.get_structure(model=1).box, atoms.box, atol=0.01), "Setting the space group of a PDB file changes its box", "pdb: box kept", atoms.box.tolist(),
               again.get_structure(model=1).box.tolist())
     elif what == "b factor":
@@ -416,11 +416,11 @@ def mode_pdb_records(p):
                 want[chain] = "".join(NUCLEOTIDE_LETTER.get(name, "N") if NUCLEOTIDE_LETTER.get(name, "N") != "N" or name not in ONE_LETTER else "N" for name in names)
         check(got == want, "The sequences of the SEQRES records of a PDB file are not read as written", "pdb: sequence", want, got)
     else:
-        check(file.get_remark(999) is None, "A remark that the PDB file does not have is returned", "pdb: missing remark", None, file.get_remark(999), harness.LOW)
+        check(file.get_remark(999) is None, "A remark that the PDB file does not have is returned", "pdb: missing remark", None, file.get_remark(999))
         if symmetry:
             got = file.get_remark(290)
             check(got is not None and len(got) == 1 + 3 * len(symmetry) and got[0].startswith("CRYSTALLOGRAPHIC"), "A remark of a PDB file does not have its lines", "pdb: remark",
-                  1 + 3 * len(symmetry), got, harness.MID)
+                  1 + 3 * len(symmetry), got)
 
 
 # ----------------------------------------------------------------------------------------------- 4
@@ -472,10 +472,9 @@ def mode_cif_fields(p):
                 check(np.array_equal(got, values[key]) if got.dtype.kind in "iU" else np.allclose(got, values[key], atol=1e-3), f"The {key} values do not read back from an mmCIF file",
                       f"cif fields: {key}", values[key].tolist(), got.tolist())
             elif key == "atom_id":
-                check(got.tolist() == list(range(1, n + 1)), "The atoms of a written mmCIF file are not numbered from 1", "cif fields: atom numbers", list(range(1, n + 1)), got.tolist(),
-                      harness.MID)
+                check(got.tolist() == list(range(1, n + 1)), "The atoms of a written mmCIF file are not numbered from 1", "cif fields: atom numbers", list(range(1, n + 1)), got.tolist())
             elif defaults[key] is not None:
-                check(np.all(got == defaults[key]), f"A missing {key} column does not give the documented default value", f"cif fields: default {key}", defaults[key], got.tolist(), harness.MID)
+                check(np.all(got == defaults[key]), f"A missing {key} column does not give the documented default value", f"cif fields: default {key}", defaults[key], got.tolist())
     elif what == "box":
         atoms, source = small_atoms(p)
         box, kind = box_for(p)
@@ -512,7 +511,7 @@ def mode_cif_fields(p):
                 if not harness.is_refusal(e):
                     raise
             else:
-                check(False, "A model number that the mmCIF file does not have is accepted", "cif fields: model accepted", "ValueError", wrong, harness.MID)
+                check(False, "A model number that the mmCIF file does not have is accepted", "cif fields: model accepted", "ValueError", wrong)
     elif what == "altloc":
         atoms, source = small_atoms(p, 2, 9)
         n = atoms.array_length()
@@ -545,7 +544,7 @@ def mode_cif_fields(p):
             check(option == "nope" and harness.is_refusal(e), "A valid option for alternative locations is refused", "cif fields: altloc refused", "a structure", repr(e))
             return
         if option == "nope":
-            check(set(labels) == {"."}, "An unknown option for alternative locations is accepted", "cif fields: altloc option accepted", "ValueError", priority=harness.LOW)
+            check(set(labels) == {"."}, "An unknown option for alternative locations is accepted", "cif fields: altloc option accepted", "ValueError")
             return
         if option == "all":
             keep = list(range(n))
@@ -580,7 +579,7 @@ def mode_cif_fields(p):
         except InvalidFileError as e:
             check(broken and harness.is_refusal(e), "The sequences of an mmCIF file with valid entity types are refused", "cif fields: sequence refused", "sequences", repr(e))
             return
-        check(not broken, "An unknown type of entity is accepted", "cif fields: entity type accepted", "InvalidFileError", priority=harness.LOW)
+        check(not broken, "An unknown type of entity is accepted", "cif fields: entity type accepted", "InvalidFileError")
         by_id = {e[0]: e for e in entities}
         want = {}
         for chain, entity in chains:
@@ -635,7 +634,7 @@ def mode_cif_fields(p):
         except struc.BadStructureError as e:
             check(not single and harness.is_refusal(e), "A single residue is refused as a component", "cif fields: component refused", "a component", repr(e))
             return
-        check(single, "Several residues are written as one component", "cif fields: component accepted", "BadStructureError", priority=harness.MID)
+        check(single, "Several residues are written as one component", "cif fields: component accepted", "BadStructureError")
         back = pdbx.get_component(through_file(file), use_ideal_coord=p.bool())
         diff = btgen.differences(atoms, back, atol=1e-3, skip=("chain_id", "res_id", "ins_code", "hetero"), with_bonds=atoms.bonds.get_bond_count() > 0)
         check(not diff, "A component does not read back from an mmCIF file with its atoms and bonds", "cif fields: component", [], diff)
@@ -646,14 +645,14 @@ def mode_cif_fields(p):
 # ----------------------------------------------------------------------------------------------- 5
 
 
-def refused(action, errors, summary, name, priority=harness.MID):
+def refused(action, errors, summary, name):
     try:
         got = action()
     except errors as e:
         if not harness.is_refusal(e):
             raise
         return
-    check(False, summary, name, " or ".join(e.__name__ for e in errors), repr(got)[:200], priority)
+    check(False, summary, name, " or ".join(e.__name__ for e in errors), repr(got)[:200])
 
 
 def mode_stacks(p):
@@ -693,7 +692,7 @@ def mode_stacks(p):
             for key in btgen.ANNOTATIONS:
                 check(got.get_annotation(key).tolist() == atoms.get_annotation(key)[picked].tolist(), f"{text} does not hold the annotations of its atoms", f"stacks: {text} annotations",
                       atoms.get_annotation(key)[picked].tolist(), got.get_annotation(key).tolist())
-            check((got.box is None) == (not with_box), f"{text} loses or invents the box", f"stacks: {text} box", priority=harness.MID)
+            check((got.box is None) == (not with_box), f"{text} loses or invents the box", f"stacks: {text} box")
             if atoms.bonds is not None and not isinstance(picked, slice):
                 check(got.bonds.as_set() == atoms.bonds[picked].as_set(), f"{text} does not hold the bonds between its atoms", f"stacks: {text} bonds", sorted(atoms.bonds[picked].as_set()),
                       sorted(got.bonds.as_set()))
@@ -755,9 +754,8 @@ def mode_stacks(p):
             twin.set_annotation("extra", np.zeros(n, dtype=int))
         else:
             twin = twin[0] if depth == 1 else twin[:1] if depth > 1 else twin
-        check(stack != twin and not (stack == twin), f"Two stacks with a different {change} compare as equal", "stacks: unequal", change, priority=harness.MID)
-        check(stack.equal_annotations(twin) == (change in ("coord", "box", "bonds", "type")), "equal_annotations does not compare the annotations only", "stacks: equal annotations", change,
-              priority=harness.MID)
+        check(stack != twin and not (stack == twin), f"Two stacks with a different {change} compare as equal", "stacks: unequal", change)
+        check(stack.equal_annotations(twin) == (change in ("coord", "box", "bonds", "type")), "equal_annotations does not compare the annotations only", "stacks: equal annotations", change)
     elif what == "join":
         other = stack.copy()
         other.coord = other.coord + np.float32(3)
@@ -797,26 +795,26 @@ def mode_stacks(p):
         refused(lambda: struc.repeat(atoms, coord[0]), (ValueError,), "Coordinates without a dimension for the copies are accepted", "stacks: repeat dimensions")
         with harness.rejects(TypeError, AttributeError) as r:
             struc.repeat(coord, coord[None])
-        check(not r.ok, "Something that is not a structure is repeated", "stacks: repeat type", "TypeError", "a result", harness.LOW)
+        check(not r.ok, "Something that is not a structure is repeated", "stacks: repeat type", "TypeError", "a result")
     elif what == "text":
         limits = (p.int(1, 3), p.int(1, 4))
         struc.set_print_limits(max_models=limits[0], max_atoms=limits[1])
         try:
             text, short = str(stack), repr(stack)
             check(text.count("Model ") == min(depth, limits[0]) and ("..." in text) == (depth > limits[0] or n > limits[1]), "The text of a stack does not follow the print limits", "stacks: text",
-                  (min(depth, limits[0]), depth > limits[0] or n > limits[1]), text[:300], harness.LOW)
+                  (min(depth, limits[0]), depth > limits[0] or n > limits[1]), text[:300])
             check(short.startswith("stack([") and short.count("array([") == min(depth, limits[0]) + min(depth, limits[0]) * min(n, limits[1]), "The repr of a stack does not follow the print limits",
-                  "stacks: repr", None, short[:300], harness.LOW)
+                  "stacks: repr", None, short[:300])
             lines = str(atoms).splitlines()
             check(len(lines) == min(n, limits[1]) + (n > limits[1]), "The text of an array does not have one line for each atom up to the print limit", "stacks: array text", min(n, limits[1]),
-                  lines, harness.LOW)
+                  lines)
         finally:
             struc.set_print_limits(max_models=10, max_atoms=1000)
         atom = atoms[0]
         again = eval(repr(atom), {"Atom": struc.Atom, "np": np, "float32": np.float32})
-        check(again == atom and not (again != atom) and atom != atoms[0].coord, "The repr of an atom does not build an equal atom", "stacks: atom repr", repr(atom), repr(again), harness.LOW)
+        check(again == atom and not (again != atom) and atom != atoms[0].coord, "The repr of an atom does not build an equal atom", "stacks: atom repr", repr(atom), repr(again))
         check("coord" in dir(stack) and "chain_id" in dir(stack) and stack.get_annotation_categories()[:3] == ["chain_id", "res_id", "ins_code"], "A stack does not list its attributes",
-              "stacks: dir", priority=harness.LOW)
+              "stacks: dir")
     elif what == "refuse":
         refused(lambda: setattr(stack, "coord", coord[:, :, :2]), (TypeError, ValueError), "Coordinates with two values for each atom are accepted", "stacks: coord width")
         refused(lambda: setattr(stack, "coord", coord[0]), (ValueError,), "Coordinates of one model are accepted for a stack", "stacks: coord dimensions")
@@ -832,10 +830,10 @@ def mode_stacks(p):
         refused(lambda: atoms[0, 0], (IndexError,), "An array accepts two indices", "stacks: two indices")
         refused(lambda: struc.Atom([1.0, 2.0]), (ValueError,), "An atom with two coordinates is accepted", "stacks: atom coordinates")
         stack.box = np.diag([5.0, 6.0, 7.0])  # one box for all models
-        check(stack.box.shape == (depth, 3, 3) and np.all(stack.box == np.diag([5.0, 6.0, 7.0])), "One box is not given to each model of a stack", "stacks: box for all", priority=harness.MID)
+        check(stack.box.shape == (depth, 3, 3) and np.all(stack.box == np.diag([5.0, 6.0, 7.0])), "One box is not given to each model of a stack", "stacks: box for all")
         stack.del_annotation("ins_code")
-        check("ins_code" not in stack.get_annotation_categories(), "A deleted annotation is still there", "stacks: delete annotation", priority=harness.LOW)
-        refused(lambda: setattr(stack, "box", np.zeros((depth + 1, 3, 3))), (ValueError,), "Boxes for another number of models are accepted", "stacks: box depth", harness.LOW)
+        check("ins_code" not in stack.get_annotation_categories(), "A deleted annotation is still there", "stacks: delete annotation")
+        refused(lambda: setattr(stack, "box", np.zeros((depth + 1, 3, 3))), (ValueError,), "Boxes for another number of models are accepted", "stacks: box depth")
     else:
         values = [struc.coord(stack), struc.coord(atoms), struc.coord(coord), struc.coord(coord[0].tolist())]
         check(np.array_equal(values[0], coord) and np.array_equal(values[1], coord[0]) and np.array_equal(values[2], coord) and np.array_equal(values[3], coord[0]),
@@ -901,7 +899,7 @@ def mode_load_save(p):
         names = atoms.atom_name if subset is None else atoms.atom_name[subset]
         check(back.atom_name.tolist() == names.tolist(), "A loaded trajectory does not have the atoms of its template", "load save: trajectory atoms", names.tolist(), back.atom_name.tolist())
         check(back.box is not None and np.allclose(back.box, np.diag([30.0, 40.0, 50.0]), atol=0.01), "A trajectory does not load with the box that was saved", "load save: trajectory box",
-              [30.0, 40.0, 50.0], None if back.box is None else back.box[0].tolist(), harness.MID)
+              [30.0, 40.0, 50.0], None if back.box is None else back.box[0].tolist())
         return
     strucio.save_structure(path, given)
     kwargs = {}
@@ -1018,7 +1016,7 @@ def mode_alphabets(p):
         except ValueError as e:
             check(option == "nope" and harness.is_refusal(e), "A valid reference length for the TM-score is refused", "alphabets: tm refused", "a score", repr(e))
             return
-        check(option != "nope", "An unknown reference length for the TM-score is accepted", "alphabets: tm option", "ValueError", got, harness.LOW)
+        check(option != "nope", "An unknown reference length for the TM-score is accepted", "alphabets: tm option", "ValueError", got)
         length = option if isinstance(option, int) else residues
         want = own_tm_score(np.linalg.norm(chain.coord[ca].astype(float) - noisy.coord[ca].astype(float), axis=-1), length)
         check(abs(got - want) < 1e-4, "The TM-score is not the value of its formula", "alphabets: tm score", want, got)
@@ -1035,16 +1033,16 @@ def mode_alphabets(p):
     except ValueError as e:
         if not harness.is_refusal(e):
             raise
-        check(alphabet == "nope" or size < 12 or dropped, "A chain is not superimposed on its own rotated copy", "alphabets: superimpose refused", "a superimposition", repr(e), harness.MID)
+        check(alphabet == "nope" or size < 12 or dropped, "A chain is not superimposed on its own rotated copy", "alphabets: superimpose refused", "a superimposition", repr(e))
         return
-    check(alphabet != "nope", "An unknown structural alphabet is accepted", "alphabets: superimpose alphabet", "ValueError", priority=harness.LOW)
+    check(alphabet != "nope", "An unknown structural alphabet is accepted", "alphabets: superimpose alphabet", "ValueError")
     check(np.all(chain.atom_name[fixed_i] == "CA") and np.all(moved.atom_name[mobile_i] == "CA"), "The anchors of a superimposition are not CA atoms", "alphabets: anchors", "CA",
           chain.atom_name[fixed_i].tolist()[:8])
     if dropped or len(lengths) != 1 or size < 12:
         return
     fitted = transform.apply(moved)
     check(fixed_i.tolist() == mobile_i.tolist() and len(fixed_i) == len(ca), "A chain and its rotated copy are not paired residue by residue", "alphabets: superimpose pairs", ca.tolist()[:12],
-          (fixed_i.tolist()[:12], mobile_i.tolist()[:12]), harness.MID)
+          (fixed_i.tolist()[:12], mobile_i.tolist()[:12]))
     worst = float(np.abs(fitted.coord - chain.coord).max())
     check(worst < 0.01, "A rotated copy of a chain is not superimposed exactly on the original", "alphabets: superimpose", 0.0, worst)
 

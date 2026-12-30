@@ -65,7 +65,7 @@ def use_new(aln, opt):
     if not r.ok or not letters:  # a tabular file without the letters of its sequences gives an empty list per row
         return
     harness.check(len(text) == n_rows and all(len(t) == n_cols for t in text),
-                  "An alignment's rows do not have the length its shape reports", check="rows match shape", priority=harness.MID,
+                  "An alignment's rows do not have the length its shape reports", check="rows match shape",
                   expected=(n_rows, n_cols), got=[len(t) for t in text], why=WHY)
     if n_cols >= 2 and n_rows >= 1:
         a, b = (opt % n_cols) // 2, n_cols - (opt % n_cols) // 3

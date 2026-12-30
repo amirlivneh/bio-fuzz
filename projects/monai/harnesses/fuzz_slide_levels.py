@@ -53,7 +53,7 @@ def centers(p) -> None:
              f"expected = {center}", "found = [round(2 * float(patch[0].float().mean())), round(2 * float(patch[1].float().mean()))]"]
     space = run(lines)
     harness.check(all(abs(a - b) <= 2**level + 1 for a, b in zip(space["found"], center)), "PatchWSIDataset takes patches away from the requested center at lower slide levels",
-                  check="slide patch center", expected=center, got=space["found"], priority=harness.HIGH,
+                  check="slide patch center", expected=center, got=space["found"],
                   why="PatchWSIDataset subtracts half the patch size in pixels of the patch level, but the location is in pixels of level 0. SlidingPatchWSIDataset and MaskedPatchWSIDataset "
                       "multiply the size by the downsample ratio first. The patch then shows tissue below and to the right of the labeled place, without a warning.")
 
@@ -68,10 +68,9 @@ def sliding(p) -> None:
     space = run(lines)
     step = int(size * 2**level * (1 - overlap))
     count = len(range(0, 512 - size * 2**level + 1, step)) ** 2
-    harness.check(len(space["patches"]) == count, "SlidingPatchWSIDataset lists another number of patches than fit the slide", check="slide sliding count", expected=count, got=len(space["patches"]),
-                  priority=harness.HIGH)
+    harness.check(len(space["patches"]) == count, "SlidingPatchWSIDataset lists another number of patches than fit the slide", check="slide sliding count", expected=count, got=len(space["patches"]))
     harness.check(np.abs(space["expected"] - space["found"]).max() <= 2**level + 1, "SlidingPatchWSIDataset shows another place than its metadata names", check="slide sliding place",
-                  expected="the place in the metadata", got="another place", priority=harness.HIGH)
+                  expected="the place in the metadata", got="another place")
 
 
 def probability_map(p) -> None:
@@ -96,17 +95,16 @@ def probability_map(p) -> None:
             error = f"KeyError: {e}"
         finally:
             logging.disable(logging.NOTSET)
-        harness.check(error is None, "ProbMapProducer fails with the default settings of SlidingPatchWSIDataset", check="slide map name", expected="a probability map", got=error, priority=harness.MID,
+        harness.check(error is None, "ProbMapProducer fails with the default settings of SlidingPatchWSIDataset", check="slide map name", expected="a probability map", got=error,
                       why="SlidingPatchWSIDataset copies the location, size and count for the map to the metadata, but not the name of the slide. MaskedPatchWSIDataset copies the name.")
         return
     lines += ["evaluator.run()", "result = np.load('maps/slide.npy')", "expected = len(patches)", "found = int((result > 0).sum())"]
     space = run(lines, imports=MAP_IMPORTS)
     rows = np.argwhere(space["result"] > 0)[:, 0] * 2**mask_level
     values = space["result"][space["result"] > 0]
-    harness.check(space["found"] == space["expected"], "The probability map of a slide has another number of values than patches", check="slide map count", expected=space["expected"], got=space["found"],
-                  priority=harness.HIGH)
+    harness.check(space["found"] == space["expected"], "The probability map of a slide has another number of values than patches", check="slide map count", expected=space["expected"], got=space["found"])
     harness.check(np.abs(values - rows).max() <= 2**level + 2**mask_level + 1, "The probability map of a slide puts values at another place than their patches", check="slide map place",
-                  expected="each value in its own row", got="other rows", priority=harness.HIGH)
+                  expected="each value in its own row", got="other rows")
 
 
 def two_patients(mask_level, size, batch) -> None:
@@ -135,7 +133,7 @@ def two_patients(mask_level, size, batch) -> None:
     finally:
         logging.disable(logging.NOTSET)
     harness.check(space["error"] is None and space["found"] == space["expected"], "ProbMapProducer mixes the maps of slides with the same file name in different folders", check="slide map same names",
-                  expected=space["expected"], got=space["error"] or space["found"], priority=harness.MID,
+                  expected=space["expected"], got=space["error"] or space["found"],
                   why="The slide datasets name each slide by its file name without the folder, and ProbMapProducer keeps one map for each name. With one folder for each patient, "
                       "the patches of all patients go into one map, and the run stops with a KeyError.")
 

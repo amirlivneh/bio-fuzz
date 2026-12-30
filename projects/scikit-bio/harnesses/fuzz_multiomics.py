@@ -205,7 +205,7 @@ def unseen(p, gen):
     a, b = [float(lladser_ci(counts, r=r, seed=seed)[1]) for _ in range(2)]
     harness.check(a == b, "lladser_ci gives another interval for the same seed", check="lladser_ci: seed", expected=a, got=b, why=WHY)
     a, b = [float(lladser_pe(counts, r=r, seed=seed)) for _ in range(2)]
-    harness.check(a == b or a != a, "lladser_pe gives another estimate for the same seed", check="lladser_pe: seed", expected=a, got=b, why="An analysis with a fixed seed cannot be repeated.", priority=harness.LOW)
+    harness.check(a == b or a != a, "lladser_pe gives another estimate for the same seed", check="lladser_pe: seed", expected=a, got=b, why="An analysis with a fixed seed cannot be repeated.")
 
 
 MODES = [microbes, microbes, same_model, mixed_model, mixed_model, unseen]

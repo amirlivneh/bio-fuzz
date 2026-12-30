@@ -68,12 +68,12 @@ def test_one_input(data: bytes) -> None:
     try:
         other = copy.deepcopy(net) if way.startswith("copy") else pickle.loads(pickle.dumps(net))  # noqa: S301 -- made one step earlier
     except (RuntimeError, TypeError, AttributeError, pickle.PicklingError) as e:
-        harness.check(False, f"{source.split('(')[0][2:]} cannot be copied after a forward pass", check=f"copies: {source.split('(')[0][2:]}", expected="a copy of the network", got=f"{type(e).__name__}: {str(e)[:120]}", why=WHY, priority=harness.MID)
+        harness.check(False, f"{source.split('(')[0][2:]} cannot be copied after a forward pass", check=f"copies: {source.split('(')[0][2:]}", expected="a copy of the network", got=f"{type(e).__name__}: {str(e)[:120]}", why=WHY)
     net.eval()
     other.eval()
     with torch.no_grad():
         want, found = float(total(net(x))), float(total(other(x)))
-    harness.check(abs(want - found) <= 1e-4 * max(1.0, abs(want)), "The copy of a network predicts something else", check=f"copies: output of {source.split('(')[0][2:]}", expected=want, got=found, why=WHY, priority=harness.MID)
+    harness.check(abs(want - found) <= 1e-4 * max(1.0, abs(want)), "The copy of a network predicts something else", check=f"copies: output of {source.split('(')[0][2:]}", expected=want, got=found, why=WHY)
 
 
 if __name__ == "__main__":

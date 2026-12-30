@@ -275,7 +275,7 @@ def unchanged_arguments(tree, names, seqs):
     space = {"io": io, "Phylo": Phylo, "MultipleSeqAlignment": MultipleSeqAlignment, "SeqRecord": SeqRecord, "Seq": Seq, "ParsimonyScorer": ParsimonyScorer}
     exec("\n".join(lines), space)  # noqa: S102 -- source from the lines above
     harness.check(space["got"] == space["expected"], "ParsimonyScorer.get_score sorts the rows of the alignment it gets and moves the root of the tree",
-                  check="parsimony: changed arguments", expected=space["expected"], got=space["got"], priority=harness.MID,
+                  check="parsimony: changed arguments", expected=space["expected"], got=space["got"],
                   why="The method only reports a score, and its documentation mentions no change. Afterwards, the rows of the alignment are in another order, "
                       "so lists that belong to the rows, such as species or colors, no longer match. An unrooted tree has a new root.")
 

@@ -59,9 +59,6 @@ REPLAY = "--replay" in sys.argv
 _OFFLINE = REPLAY or any(f in sys.argv for f in ("--reproduce", "--finding", "--minimize", "--prepare"))
 _PACKAGES: list[str] = [p for p in os.environ.get("BIOFUZZ_PACKAGES", "").split(",") if p]
 
-# Priorities, as GitHub labels "priority: high" etc.
-HIGH, MID, LOW = "high", "mid", "low"
-
 
 # --------------------------------------------------------------------------- findings
 
@@ -82,7 +79,6 @@ class WrongResult(AssertionError):
         expected: Any = None,
         got: Any = None,
         why: str = "",
-        priority: str = HIGH,
     ):
         super().__init__(summary)
         self.summary = summary
@@ -90,7 +86,6 @@ class WrongResult(AssertionError):
         self.expected = expected
         self.got = got
         self.why = why
-        self.priority = priority
 
 
 class Hang(Exception):
@@ -505,8 +500,8 @@ def message_class(exc: BaseException, limit: int = 80) -> str:
     return text if len(text) <= limit else text[: limit - 3].rstrip() + "..."
 
 
-def classify(exc: BaseException) -> tuple[str, str, str]:
-    """Return (kind, signature, priority) for an exception raised by a harness.
+def classify(exc: BaseException) -> tuple[str, str]:
+    """Return (kind, signature) for an exception raised by a harness.
 
     Crash signatures are "<exception type> in <innermost project function>: <message class>".
     They avoid line numbers inside the project under test, so a bug keeps the same signature (and
@@ -514,13 +509,13 @@ def classify(exc: BaseException) -> tuple[str, str, str]:
     crash in a function that already has a known crash gets its own issue.
     """
     if isinstance(exc, WrongResult):
-        return "wrong-result", f"wrong result: {exc.check}", exc.priority
+        return "wrong-result", f"wrong result: {exc.check}"
     if isinstance(exc, Hang):
         frames = [(f.filename, f.name) for f in traceback.extract_tb(exc.__traceback__)]
         target = [f for f in stable_frames(exc.samples) if _is_target_frame(f[0])]
         target = target or [f for f in frames if _is_target_frame(f[0])]
         f = (target or frames)[-1] if frames else None
-        return "hang", f"hang in {_rel(f[0])}:{f[1]}" if f else "hang", LOW
+        return "hang", f"hang in {_rel(f[0])}:{f[1]}" if f else "hang"
     # Libraries often wrap the real error (MONAI: "RuntimeError: applying transform ..."); use the
     # innermost cause, which says what actually went wrong.
     seen = set()
@@ -530,29 +525,29 @@ def classify(exc: BaseException) -> tuple[str, str, str]:
     frames = traceback.extract_tb(exc.__traceback__)
     name = type(exc).__name__
     if isinstance(exc, WrongResult):
-        return "wrong-result", f"wrong result: {exc.check}", exc.priority
+        return "wrong-result", f"wrong result: {exc.check}"
     if isinstance(exc, AssertionError) and not _raised_under_target(frames):
         # A bare assert in the harness is a failed check. An assert inside the target, or in a
         # library the target called (e.g. numpy.testing), is a crash of the target.
         harness_frames = [f for f in frames if _is_harness_frame(f.filename)]
         f = (harness_frames or frames)[-1]
         line = (f.line or "").strip()
-        return "wrong-result", f"wrong result: {_rel(f.filename)}:{f.name}: {line[:100]}", HIGH
+        return "wrong-result", f"wrong result: {_rel(f.filename)}:{f.name}: {line[:100]}"
     msg = message_class(exc)
     suffix = f": {msg}" if msg else ""
     target = [f for f in frames if _is_target_frame(f.filename)]
     if target:
         f = target[-1]
-        return "crash", f"{name} in {_rel(f.filename)}:{f.name}{suffix}", LOW if is_validation(exc) else MID
+        return "crash", f"{name} in {_rel(f.filename)}:{f.name}{suffix}"
     harness_frames = [f for f in frames if _is_harness_frame(f.filename)]
     f = (harness_frames or frames)[-1] if frames else None
     where = f"{_rel(f.filename)}:{f.name}" if f else "?"
-    return "crash", f"{name} in {where}{suffix}", MID
+    return "crash", f"{name} in {where}{suffix}"
 
 
 def bug_key(exc: BaseException) -> str:
     """What decides whether two crashes are one bug, see :mod:`biofuzz.bugs`. "" for a failure that is no crash."""
-    kind, sig, _ = classify(exc)
+    kind, sig = classify(exc)
     where = bugs.crash_where(sig) if kind == "crash" else ""
     if not where:
         return ""
@@ -579,7 +574,7 @@ def is_validation(exc: BaseException) -> bool:
 
     ``raise ValueError("overlap must be < 1")`` in the project's own code is usually input
     validation, not a defect, although it is a defect when the input is one the documentation
-    allows. Such findings are filed at low priority and worded as "rejects the input".
+    allows. Such findings are not filed as new issues, and an existing issue is worded as "rejects the input".
     """
     seen = set()
     while exc.__cause__ is not None and id(exc) not in seen:
@@ -636,7 +631,7 @@ def _difference(expected: Any, got: Any) -> str:
 
 
 def finding_record(exc: BaseException, data: bytes, target: str = "") -> dict:
-    kind, sig, priority = classify(exc)
+    kind, sig = classify(exc)
     root = exc
     while root.__cause__ is not None and not isinstance(root, WrongResult) and root.__cause__ is not root:
         root = root.__cause__
@@ -645,7 +640,6 @@ def finding_record(exc: BaseException, data: bytes, target: str = "") -> dict:
         "kind": kind,
         "signature": sig,
         "bug": bug_key(exc),
-        "priority": priority,
         "exception": type(root).__name__,
         "message": str(root)[:2000],
         "traceback": "".join(traceback.format_exception(exc))[-8000:],
@@ -912,7 +906,7 @@ def keep_going(test_one_input: Callable[[bytes], None], findings_dir: str) -> Ca
         try:
             test_one_input(data)
         except Exception as exc:  # noqa: BLE001 - every unexpected exception is a finding
-            kind, name, priority = classify(exc)
+            _, name = classify(exc)
             sig = bug_key(exc) or name
             n = hits[sig] = hits.get(sig, 0) + 1
             if recorder:
@@ -920,7 +914,7 @@ def keep_going(test_one_input: Callable[[bytes], None], findings_dir: str) -> Ca
                 if n == 1:
                     recorder.flush()
             if n == 1:
-                print(f"\n*** FINDING [{priority}] {name}\n", file=sys.stderr, flush=True)
+                print(f"\n*** FINDING {name}\n", file=sys.stderr, flush=True)
             names = signatures.setdefault(sig, set())
             variant = name not in names and len(names) <= 10
             if n == 1 or variant or len(data) < shortest[sig]:
@@ -1077,7 +1071,7 @@ def _reproduce(test_one_input: Callable[[bytes], None], path: str, as_json: bool
             print("Input:")
             for k, v in rec["notes"]:
                 print(f"  {k}: {v}")
-            print(f"\n{rec['kind']} [{rec['priority']}]: {rec['signature']}\n")
+            print(f"\n{rec['kind']}: {rec['signature']}\n")
             if rec.get("expected") is not None:
                 print(f"expected: {rec['expected']}\ngot:      {rec['got']}\n")
             print(rec["traceback"])

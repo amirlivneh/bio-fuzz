@@ -55,7 +55,7 @@ def test_one_input(data: bytes) -> None:
     want, found = results
     same = np.shape(want) == np.shape(found) and np.allclose(np.asarray(want, float), np.asarray(found, float), equal_nan=True)
     harness.check(same, "A column of a view becomes NaN when it is stored in a pandas table" if kind == "store" else "An array of a view gives another result than a plain array with the same values",
-                  check="values of a view: stored in a table" if kind == "store" else "values of a view", expected=want, got=found, why=WHY, priority=harness.HIGH)
+                  check="values of a view: stored in a table" if kind == "store" else "values of a view", expected=want, got=found, why=WHY)
 
 
 if __name__ == "__main__":

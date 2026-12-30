@@ -62,22 +62,22 @@ def test_one_input(data: bytes) -> None:
     try:
         exec("\n".join(lines), space)  # noqa: S102 -- source from the lines above
     except Exception as e:  # noqa: BLE001 -- the file is valid, so any error is a finding
-        harness.check(False, f"NrrdReader cannot read a valid NRRD file ({layout})", check=check, expected="the image", got=repr(e)[:200], why=WHY, priority=harness.MID)
+        harness.check(False, f"NrrdReader cannot read a valid NRRD file ({layout})", check=check, expected="the image", got=repr(e)[:200], why=WHY)
     finally:
         os.chdir(here)
     image, voxels = space["image"], space["voxels"]
-    harness.check(np.array_equal(np.asarray(image), voxels), f"NrrdReader returns other voxels than the file holds ({layout})", check=f"{check} voxels", expected=voxels.shape, got=tuple(image.shape), why=WHY, priority=harness.HIGH)
+    harness.check(np.array_equal(np.asarray(image), voxels), f"NrrdReader returns other voxels than the file holds ({layout})", check=f"{check} voxels", expected=voxels.shape, got=tuple(image.shape), why=WHY)
     found = np.asarray(image.affine)
     if layout == "no header":
         return
     if layout == "voxel sizes only":
         got = np.linalg.norm(found[:3, :3], axis=0)
-        harness.check(np.allclose(got, size, atol=1e-4), "NrrdReader loses the voxel sizes of the file", check=f"{check} sizes", expected=size, got=got.tolist(), why=WHY, priority=harness.MID)
+        harness.check(np.allclose(got, size, atol=1e-4), "NrrdReader loses the voxel sizes of the file", check=f"{check} sizes", expected=size, got=got.tolist(), why=WHY)
         return
     harness.code("expected = affine" if ras else "expected = np.diag([-1, -1, 1, 1]) @ affine  # MONAI uses RAS", "found = np.asarray(image.affine)")
     want = space["affine"] if ras else np.diag([-1, -1, 1, 1]) @ space["affine"]
     same = found.shape == want.shape and np.allclose(found, want, atol=1e-4)
-    harness.check(same, f"NrrdReader puts the voxels at other positions than the file ({layout})", check=check, expected=want.round(4).tolist(), got=found.round(4).tolist(), why=WHY, priority=harness.HIGH)
+    harness.check(same, f"NrrdReader puts the voxels at other positions than the file ({layout})", check=check, expected=want.round(4).tolist(), got=found.round(4).tolist(), why=WHY)
 
 
 if __name__ == "__main__":

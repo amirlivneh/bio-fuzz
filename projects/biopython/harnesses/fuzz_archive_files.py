@@ -101,10 +101,10 @@ def test_one_input(data: bytes) -> None:
     try:
         exec("\n".join(lines), space)  # noqa: S102 -- source from the lines above
     except Exception as e:  # noqa: BLE001 -- the file is valid, so any error is a finding
-        harness.check(False, summary, check=check, expected=want, got=repr(e)[:200], why=why, priority=harness.HIGH)
+        harness.check(False, summary, check=check, expected=want, got=repr(e)[:200], why=why)
     finally:
         os.chdir(here)
-    harness.check(space["found"] == want, summary, check=check, expected=want, got=space["found"], why=why, priority=harness.HIGH)
+    harness.check(space["found"] == want, summary, check=check, expected=want, got=space["found"], why=why)
 
 
 if __name__ == "__main__":

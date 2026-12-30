@@ -47,7 +47,7 @@ def mode_smoothed_peaks(p):
         "got = [int(i) for i in peaks[0][1:]]",
     ], PEAKS)
     harness.check(max(abs(a - b) for a, b in zip(got, want)) <= 4, "ProbNMS ignores sigma: it does not smooth the probability map", check="peaks without smoothing",
-                  expected=want, got=got, priority=harness.HIGH,
+                  expected=want, got=got,
                   why="ProbNMS gives the map to a Gaussian filter that needs a batch axis and a channel axis first. The map has neither, so the filter "
                       "finds no axis to smooth and returns the map as it was. Single noisy pixels then count as lesions, also in LesionFROC with nms_sigma.")
 
@@ -76,7 +76,7 @@ def mode_occlusion(p):
     # The map averages over neighboring masks, so its values lie between the two probabilities.
     low, high = want
     harness.check(low - 0.01 <= got[0] <= high - 0.05 and got[1] <= high + 0.01, "OcclusionSensitivity chooses sigmoid or softmax by the channels of the image, not by the number of classes",
-                  check="occlusion activation", expected=want, got=got, priority=harness.HIGH,
+                  check="occlusion activation", expected=want, got=got,
                   why="A color image with a model of one output gets softmax over one class, which is always 1, so the map is flat and shows nothing. "
                       "A gray image with several classes gets sigmoid instead of softmax. The documentation says that several classes get softmax.")
 

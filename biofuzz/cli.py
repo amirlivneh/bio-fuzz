@@ -144,8 +144,8 @@ def cmd_run(a) -> int:
         (out / "report.json").write_text(json.dumps(report, indent=1))
         print(json.dumps({k: v for k, v in stats.items() if k not in ("findings", "checks")}, indent=1))
         for f in found:
-            tag = "suppressed" if f.get("suppressed") else f["priority"]
-            print(f"  finding [{tag}] {f['signature']} ({f.get('hits', 1)} hits)")
+            tag = " [suppressed]" if f.get("suppressed") else ""
+            print(f"  finding{tag} {f['signature']} ({f.get('hits', 1)} hits)")
     return worst
 
 
@@ -323,7 +323,7 @@ def cmd_summary(a) -> int:
                 sig = issues.signature(report["project"], f)
                 status, url = statuses.get(sig, ("suppressed" if f.get("suppressed") else "not filed", ""))
                 link = f" [issue]({url})" if url else ""
-                details.append(f"- **{status}** [{f['priority']}] {issues.title(report['project'], f)}{link}")
+                details.append(f"- **{status}** {issues.title(report['project'], f)}{link}")
     print("| Project | Target | Execs | Fuzzed for | Corpus | Reached by fuzzing | With import lines | Findings | Not findings |"
           "\n|---|---|---|---|---|---|---|---|---|")
     print("\n".join(rows))

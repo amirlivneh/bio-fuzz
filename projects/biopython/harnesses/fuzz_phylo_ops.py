@@ -69,8 +69,8 @@ TIPS = ["Homo", "Pan", "Mus", "Gallus", "Danio", "Apis", "Zea", "Oryza"]
 LENGTHS = [None, 0.0, 0.1, 0.25, 1.0, 2.5, 1e-05, 12.0]
 
 
-def check(cond, summary, name, expected=None, got=None, priority=harness.HIGH):
-    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=WHY, priority=priority)
+def check(cond, summary, name, expected=None, got=None):
+    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=WHY)
 
 
 def shape(p, n):
@@ -237,39 +237,37 @@ def mode_phyloxml(p):
     if not r.ok:
         return
     harness.attach("tree.xml", handle.getvalue())
-    check(count == 1, "Phylo.write does not report one tree written", "phyloxml: count written", 1, count, harness.LOW)
+    check(count == 1, "Phylo.write does not report one tree written", "phyloxml: count written", 1, count)
     handle.seek(0)
     back = Phylo.read(handle, "phyloxml")
     check(same_edges(before, edges(back)), "A tree written as phyloXML reads back with other tips or branch lengths", "phyloxml: tree kept", before, edges(back))
     got = annotations(back)
     check(got == added, "A phyloXML annotation is lost or changed when the tree is written and read back", "phyloxml: annotations kept", added, got)
     check((back.name, back.description, back.rooted) == (tree.name, tree.description, True), "The name, description or rooting of a phyloXML tree changes when "
-          "it is written and read back", "phyloxml: tree attributes", (tree.name, tree.description, True), (back.name, back.description, back.rooted), harness.MID)
+          "it is written and read back", "phyloxml: tree attributes", (tree.name, tree.description, True), (back.name, back.description, back.rooted))
     check(len(back.clade_relations) == len(tree.clade_relations) and len(back.sequence_relations) == len(tree.sequence_relations)
           and len(back.confidences) == len(tree.confidences), "Relations or confidences of a phyloXML tree are lost when it is written and read back",
-          "phyloxml: relations kept", priority=harness.MID)
+          "phyloxml: relations kept")
     # The shortcuts for the common case of one value.
     for clade in back.get_terminals()[:3]:
         for attr, values in (("confidence", clade.confidences), ("taxonomy", clade.taxonomies)):
             if len(values) <= 1:
-                check(getattr(clade, attr) is (values[0] if values else None), f"Clade.{attr} is not the clade's only {attr}", f"phyloxml: {attr} shortcut",
-                      priority=harness.MID)
+                check(getattr(clade, attr) is (values[0] if values else None), f"Clade.{attr} is not the clade's only {attr}", f"phyloxml: {attr} shortcut")
     clade = back.get_terminals()[0]
     clade.confidence = 0.25
     check([c.value for c in clade.confidences] == [0.25], "Setting Clade.confidence does not leave exactly that confidence", "phyloxml: set confidence", [0.25],
-          [c.value for c in clade.confidences], harness.MID)
+          [c.value for c in clade.confidences])
     del clade.confidence
-    check(clade.confidences == [] and clade.confidence is None, "Deleting Clade.confidence leaves a confidence", "phyloxml: delete confidence",
-          priority=harness.MID)
+    check(clade.confidences == [] and clade.confidence is None, "Deleting Clade.confidence leaves a confidence", "phyloxml: delete confidence")
     back.confidence = PhyloXML.Confidence(0.5, type="bootstrap")
     check(back.confidence.value == 0.5 and len(back.confidences) == 1, "Setting Phylogeny.confidence does not leave exactly that confidence",
-          "phyloxml: tree confidence", priority=harness.MID)
+          "phyloxml: tree confidence")
     events = PhyloXML.Events(duplications=2)
     events["losses"] = 1
     check(dict(events.items()) == {"duplications": 2, "losses": 1} and "losses" in events and len(events) == 2 and list(events.keys()) == list(events),
-          "Events does not act as the mapping of its counts", "phyloxml: events mapping", {"duplications": 2, "losses": 1}, dict(events.items()), harness.MID)
+          "Events does not act as the mapping of its counts", "phyloxml: events mapping", {"duplications": 2, "losses": 1}, dict(events.items()))
     del events["losses"]
-    check(events.losses is None and list(events.values()) == [2], "Deleting a count from Events leaves it set", "phyloxml: events delete", priority=harness.MID)
+    check(events.losses is None and list(events.values()) == [2], "Deleting a count from Events leaves it set", "phyloxml: events delete")
     # The alignment of the tree's sequences.
     seqs = [(c.name, info["sequence"]) for c in tree.get_terminals() for info in [added.get(c.name, {})] if "sequence" in info]
     if aligned and seqs:
@@ -285,9 +283,9 @@ def mode_phyloxml(p):
         str(back), repr(back), back.to_phyloxml_container()[0], len(back.to_phyloxml_container()), str(clade.taxonomy), str(clade.date)
     for got_record, record in later:
         check(len(got_record.features) == len(record.features), "A sequence loses or gains domains on the way into and out of a phyloXML Sequence",
-              "phyloxml: seqrecord domains", len(record.features), len(got_record.features), harness.MID)
+              "phyloxml: seqrecord domains", len(record.features), len(got_record.features))
         check((got_record.id, got_record.name) == (record.id, record.name), "A sequence changes its id or name on the way into and out of a phyloXML "
-              "Sequence", "phyloxml: seqrecord names", (record.id, record.name), (got_record.id, got_record.name), harness.MID)
+              "Sequence", "phyloxml: seqrecord names", (record.id, record.name), (got_record.id, got_record.name))
 
 
 # --------------------------------------------------------------------------- formats
@@ -422,7 +420,7 @@ def mode_tools(p):
             want = [(tag, getattr(by_tag[tag], name)) for tag in tags]
             check(got == want, f"to_igraph puts the clade property '{name}' on another vertex than the clade", "igraph: vertex property", want, got)
         check("absent" not in graph.vs.attributes() and "absent" not in graph.es.attributes(), "to_igraph stores a property that no clade holds",
-              "igraph: unknown property is ignored", priority=harness.LOW)
+              "igraph: unknown property is ignored")
         if marked:
             got = [(tag, value) for tag, value in zip(tags, graph.vs["mark"])]
             want = [(tag, getattr(by_tag[tag], "mark", None)) for tag in tags]
@@ -431,7 +429,7 @@ def mode_tools(p):
             got = [(tags[b], value) for (a, b), value in zip(graph.get_edgelist(), graph.es["mark"])]
             want = [(tags[b], getattr(by_tag[tags[b]], "mark", None)) for a, b in graph.get_edgelist()]
             check(got == want, "to_igraph puts a property that only some clades hold on the edges of other clades", "igraph: partial edge property",
-                  want, got, priority=harness.MID)
+                  want, got)
     elif op == "ascii":
         width = harness.setting("column_width", p.pick([80, 80, 40, 120, 20]), 80)
         harness.code(start, f"Phylo.draw_ascii(tree, column_width={width})", imports=IMPORTS)
@@ -485,7 +483,7 @@ def mode_tools(p):
             clade.color = value
             want = None if value is None else (255, 0, 0) if value == "red" else rgb
             got = None if clade.color is None else clade.color.to_rgb()
-            check(got == want, "Setting Clade.color gives another colour than the value", "color: setter", want, got, harness.MID)
+            check(got == want, "Setting Clade.color gives another colour than the value", "color: setter", want, got)
         with harness.rejects(strict=True):
             str(color), repr(color), BaseTree.BranchColor.from_name(p.pick(["blue", "salmon", "k"]))
             clade.color = p.pick(["#12", "#gggggg", (1, 2), 300, "notacolour"])
@@ -535,7 +533,7 @@ def mode_tools(p):
         check(len(got) == 3 and all(c.name == tips[0] for c in got), "find_clades by name, by dictionary and by pattern disagree", "find: by name", 3, len(got))
         tip = got[0]
         check(tree.is_parent_of(tip) and tree.root.is_parent_of(name=tips[0]) and not tip.is_parent_of(tree.root.clades[0]) or tip is tree.root.clades[0],
-              "is_parent_of gives the wrong answer for a tip and the root", "find: is_parent_of", priority=harness.MID)
+              "is_parent_of gives the wrong answer for a tip and the root", "find: is_parent_of")
     elif op == "randomized":
         taxa = p.pick([3, 5, 9, ["a", "b", "c", "d"]])
         length = p.pick([1.0, None, 0.5])
@@ -544,14 +542,14 @@ def mode_tools(p):
         made = BaseTree.Tree.randomized(taxa, branch_length=length, branch_stdev=p.pick([None, 0.1]))
         n = taxa if isinstance(taxa, int) else len(taxa)
         check(made.count_terminals() == n, "Tree.randomized gives another number of tips than asked for", "randomized: tips", n, made.count_terminals())
-        check(made.is_bifurcating(), "Tree.randomized gives a tree that is not bifurcating", "randomized: bifurcating", priority=harness.MID)
+        check(made.is_bifurcating(), "Tree.randomized gives a tree that is not bifurcating", "randomized: bifurcating")
     else:
         inner = tree.root
         harness.code(start, "print(tree.root[0], tree.root[:], len(tree.root))", imports=IMPORTS)
         check(inner[0] is inner.clades[0] and inner[-1] is inner.clades[-1] and inner[:] == inner.clades and len(inner) == len(inner.clades)
               and list(inner) == inner.clades and bool(inner), "Indexing a clade does not give its child clades", "index: children")
         check(format(tree, "newick") == tree.format("newick") and tree.is_terminal() == (len(tips) == 1), "format(tree, 'newick') differs from "
-              "tree.format('newick')", "index: format", priority=harness.LOW)
+              "tree.format('newick')", "index: format")
 
 
 # --------------------------------------------------------------------------- consensus
@@ -582,7 +580,7 @@ def mode_consensus(p):
             bad = [rep[:, i] for i in range(length) if rep[:, i] not in columns]
             check(not bad, "A bootstrap replicate holds a column that is not a column of the alignment", "bootstrap: columns", sorted(columns), bad)
             check([r.id for r in rep] == TIPS[:n], "A bootstrap replicate changes the names or the order of the sequences", "bootstrap: names", TIPS[:n],
-                  [r.id for r in rep], harness.MID)
+                  [r.id for r in rep])
     elif op == "trees":
         harness.code(make, f"trees = list(Consensus.bootstrap_trees(msa, {times}, DistanceTreeConstructor(DistanceCalculator('identity'), {method!r})))",
                      imports=imports)
@@ -614,7 +612,7 @@ def mode_consensus(p):
         supported = Consensus.get_support(tree, copies, len_trees=p.pick([None, times]))
         values = [c.confidence for c in supported.get_nonterminals() if c.confidence is not None]
         check(all(abs(v - 100.0) < 1e-9 for v in values), "A tree does not get 100% support from copies of itself", "support: copies of the tree", 100.0, values)
-        check(Consensus._equal_topology(tree, copies[0]), "_equal_topology says that a tree and its copy differ", "support: equal topology", priority=harness.MID)
+        check(Consensus._equal_topology(tree, copies[0]), "_equal_topology says that a tree and its copy differ", "support: equal topology")
     else:
         width = p.int(1, 10)
         a, b = "".join(p.pick("01") for _ in range(width)), "".join(p.pick("01") for _ in range(width))
@@ -723,10 +721,10 @@ def mode_nexus(p):
         check(matrix_of(both) == want, "Nexus.combine does not join each taxon's sequences end to end, with '?' for a taxon that one matrix lacks",
               "nexus: combine", want, matrix_of(both))
         check(list(both.charsets.get("a", [])) == list(range(length)) and list(both.charsets.get("b", [])) == list(range(length, length + len(rows2[0]))),
-              "Nexus.combine does not add a character set for the columns of each matrix", "nexus: combine charsets", priority=harness.MID)
+              "Nexus.combine does not add a character set for the columns of each matrix", "nexus: combine charsets")
         if "first" in info["charsets"]:
             check(list(both.charsets.get("a.first", [])) == info["charsets"]["first"], "Nexus.combine changes a character set of the first matrix",
-                  "nexus: combine keeps sets", info["charsets"]["first"], list(both.charsets.get("a.first", [])), harness.MID)
+                  "nexus: combine keeps sets", info["charsets"]["first"], list(both.charsets.get("a.first", [])))
     elif op == "insert_gap":
         pos, count, left = p.int(0, length), p.int(1, 3), p.bool()
         harness.code(f"nex.insert_gap({pos}, n={count}, leftgreedy={left})", "print(nex.matrix, nex.charsets)")
@@ -779,7 +777,7 @@ def mode_nexus(p):
             width = max(length, len(seq))
             new = [t for t in nex.taxlabels if t not in names]
             check(len(new) == 1 and new[0].startswith(name) and nex.ntax == n + 1, "add_sequence does not add exactly one taxon, under the given name or a "
-                  "unique form of it", "nexus: add_sequence name", name, new, harness.MID)
+                  "unique form of it", "nexus: add_sequence name", name, new)
             want = {k: v + ("?" if len(seq) <= length else "-") * (width - length) for k, v in model.items()}
             want[new[0]] = seq + "?" * (width - len(seq))
             check(matrix_of(nex) == want and nex.nchar == width, "add_sequence does not bring the new sequence and the matrix to the same length",
@@ -905,7 +903,7 @@ def mode_nexus_tree(p):
             check(taxa_of(tree) == sorted(left), "Tree.prune removes another taxon than the one asked for, or leaves it", "nexus tree: prune", sorted(left),
                   taxa_of(tree))
             check(tree.count_terminals() == len(left) and tree.is_bifurcating() in (True, False), "After Tree.prune the tree counts another number of terminals",
-                  "nexus tree: prune count", len(left), tree.count_terminals(), harness.MID)
+                  "nexus tree: prune count", len(left), tree.count_terminals())
     elif op in ("reroot", "unroot"):
         outgroup = [names[p.int(0, n - 1)]] if op == "reroot" else None
         harness.code(f"tree.root_with_outgroup({outgroup!r})" if op == "reroot" else "tree.unroot()", "print(tree.to_string(plain=False))")
@@ -935,7 +933,7 @@ def mode_nexus_tree(p):
         check(tree.is_monophyletic(tree.get_taxa(mrca)) == mrca and tree.is_monophyletic([names[0]]) == a, "is_monophyletic does not return the node above "
               "exactly the given taxa", "nexus tree: is_monophyletic", mrca, tree.is_monophyletic(tree.get_taxa(mrca)))
         check(tree.is_terminal(a) and not tree.is_internal(a) and tree.is_internal(tree.root) and tree.has_support() == with_support,
-              "is_terminal, is_internal or has_support give the wrong answer", "nexus tree: node kinds", priority=harness.MID)
+              "is_terminal, is_internal or has_support give the wrong answer", "nexus tree: node kinds")
         tree.set_subtree(mrca)
         tree.is_preterminal(tree.node(a).prev)
         nodes = tree.split(parent_id=a, n=2, branchlength=1.0)
@@ -1003,7 +1001,7 @@ def mode_nexus_tree(p):
             tree.display()
         if r.ok:
             missing = [t for t in names if t not in out.getvalue()]
-            check(not missing, "Tree.display leaves a taxon out of its table", "nexus tree: display", names, missing, harness.LOW)
+            check(not missing, "Tree.display leaves a taxon out of its table", "nexus tree: display", names, missing)
 
 
 # --------------------------------------------------------------------------- PAML
@@ -1072,7 +1070,7 @@ def paml_run(p):
         here = os.getcwd()
         os.chdir(cwd)
         check(outcome == (expected or "accepted"), f"{cls.__name__}.run gives {outcome} where {expected or 'a result'} is documented ({case})", "paml run: outcome", expected or "accepted", outcome)
-        check(here == cwd, f"{cls.__name__}.run leaves the process in another working directory ({case})", "paml run: working directory restored", cwd, here, harness.MID)
+        check(here == cwd, f"{cls.__name__}.run leaves the process in another working directory ({case})", "paml run: working directory restored", cwd, here)
         if outcome != "accepted":
             return
         if case == "not parsed":
@@ -1099,7 +1097,7 @@ def mode_paml(p):
         with harness.rejects(strict=True) as r:
             got = chi2.cdf_chi2(df, stat)
         check(r.ok == (df >= 1 and stat >= 0), "cdf_chi2 accepts degrees of freedom below 1 or a negative statistic, or refuses valid values",
-              "chi2: arguments", priority=harness.MID)
+              "chi2: arguments")
         if r.ok:
             want = float(stats.chi2.sf(stat, df))
             check(abs(got - want) < 1e-6, "cdf_chi2 gives another p-value than the chi-squared distribution", "chi2: p-value", want, got)
@@ -1131,7 +1129,7 @@ def mode_paml(p):
             return
         for name, value in options.items():
             check(tool.get_option(name) == value, "get_option does not return the value that set_options stored", "paml: get_option", value,
-                  tool.get_option(name), harness.MID)
+                  tool.get_option(name))
         tool.ctl_file = os.path.join(folder, "tool.ctl")
         with harness.rejects(strict=True) as r:
             tool.write_ctl_file()
@@ -1156,7 +1154,7 @@ def mode_paml(p):
         check({k: norm(v) for k, v in got.items()} == {k: norm(v) for k, v in want.items()}, f"A {kind} control file reads back with other options than "
               "were written", "paml: control file options", want, got)
         check(os.path.basename(other.alignment) == "aln.phy" and os.path.basename(other.out_file) == "results.out", "A PAML control file reads back with "
-              "another alignment or output file", "paml: control file paths", ("aln.phy", "results.out"), (other.alignment, other.out_file), harness.MID)
+              "another alignment or output file", "paml: control file paths", ("aln.phy", "results.out"), (other.alignment, other.out_file))
         with contextlib.redirect_stdout(io.StringIO()):
             tool.print_options()
     finally:

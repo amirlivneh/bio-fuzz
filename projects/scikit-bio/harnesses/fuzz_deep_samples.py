@@ -55,7 +55,7 @@ def table(p):
              f"expected = float(alpha.{metric}(counts))", "try:", f"    got = float(alpha_diversity({metric!r}, table).iloc[0])", "except TypeError as error:", "    got = repr(error)",
              "same = not isinstance(got, str) and np.isclose(got, expected)"]
     want, got, same = run(lines)
-    harness.check(same, f"`{metric}` does not accept the counts of a BIOM table", check=f"deep sample: {metric} of a BIOM table", expected=want, got=got, priority=harness.MID,
+    harness.check(same, f"`{metric}` does not accept the counts of a BIOM table", check=f"deep sample: {metric} of a BIOM table", expected=want, got=got,
                   why="A BIOM table stores its counts with a decimal point, and `alpha_diversity` accepts such tables. The other metrics accept these counts, so this one fails for every table.")
 
 

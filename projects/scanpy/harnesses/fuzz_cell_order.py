@@ -64,7 +64,7 @@ def test_one_input(data: bytes) -> None:
     found = space["compute"](space["reordered"]).loc[want.index]
     a, b = want.to_numpy(float), found.to_numpy(float)
     harness.check(np.allclose(a, b, rtol=1e-3, atol=1e-3, equal_nan=True), f"{name} gives other values when the {by} are in another order", check=f"another order: {name}", expected=a[:20].round(4).tolist(), got=b[:20].round(4).tolist(),
-                  why="Sorting the cells is a harmless step. Here it changes the numbers of each gene, so other genes are selected, without an error.", priority=harness.HIGH)
+                  why="Sorting the cells is a harmless step. Here it changes the numbers of each gene, so other genes are selected, without an error.")
 
 
 if __name__ == "__main__":

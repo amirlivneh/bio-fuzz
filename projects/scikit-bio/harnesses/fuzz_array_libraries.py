@@ -75,7 +75,7 @@ def test_one_input(data: bytes) -> None:
         if "expected" not in space:
             raise
         check = "dask" if library == "dask" else "pcoa by share of variance" if fraction else name
-        harness.check(False, f"{name} fails with an array of {library}", check=f"array libraries: {check}", expected="the result of NumPy", got=f"{type(error).__name__}: {error}", why=why, priority=harness.MID)
+        harness.check(False, f"{name} fails with an array of {library}", check=f"array libraries: {check}", expected="the result of NumPy", got=f"{type(error).__name__}: {error}", why=why)
         return
     found, expected = np.asarray(space["found"], dtype=float), np.asarray(space["expected"], dtype=float)
     limit = 1e-6
@@ -83,7 +83,7 @@ def test_one_input(data: bytes) -> None:
         limit = 0.03 if name in ("mantel", "permanova") else 5e-3  # 32-bit numbers, and ties between permutations
     harness.check(
         found.shape == expected.shape and np.allclose(found, expected, rtol=limit, atol=limit, equal_nan=True), f"{name} gives another result with an array of {library}",
-        check=f"array libraries: {name}: values", expected=str(expected.ravel()[:6]), got=str(found.ravel()[:6]), why=why, priority=harness.HIGH,
+        check=f"array libraries: {name}: values", expected=str(expected.ravel()[:6]), got=str(found.ravel()[:6]), why=why,
     )
 
 

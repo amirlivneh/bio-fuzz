@@ -76,7 +76,6 @@ warnings.filterwarnings("ignore")
 dssp_module, naccess_module = sys.modules["Bio.PDB.DSSP"], sys.modules["Bio.PDB.NACCESS"]
 psea_module, depth_module = sys.modules["Bio.PDB.PSEA"], sys.modules["Bio.PDB.ResidueDepth"]
 
-HIGH, MID, LOW = harness.HIGH, harness.MID, harness.LOW
 WHY = "The harness built the structure, so the expected value follows from the structure alone."
 WORK = tempfile.mkdtemp(prefix="fuzz_structure_tools_")
 BIN = tempfile.mkdtemp(prefix="fuzz_structure_bin_")
@@ -140,8 +139,8 @@ def install_tools():
 install_tools()
 
 
-def check(cond, summary, name, expected=None, got=None, priority=HIGH, why=WHY):
-    harness.check(bool(cond), summary, check=name, expected=expected, got=got, priority=priority, why=why)
+def check(cond, summary, name, expected=None, got=None, why=WHY):
+    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=why)
 
 
 def fresh():
@@ -409,7 +408,7 @@ def mode_bcif(p):
                  "print([(a.get_parent().id, a.get_id(), a.coord) for a in back.get_atoms()])", imports=["from Bio.PDB.binary_cif import BinaryCIFParser"])
     sid = p.pick([None, "mine"])
     structure = BinaryCIFParser().get_structure(sid, path)
-    check(structure.id == (sid or "FUZZ"), "BinaryCIFParser gives the structure another id than the one passed, or the entry id of the file", "bcif: structure id", sid or "FUZZ", structure.id, MID)
+    check(structure.id == (sid or "FUZZ"), "BinaryCIFParser gives the structure another id than the one passed, or the entry id of the file", "bcif: structure id", sid or "FUZZ", structure.id)
     got = [(m.id, c.id, r.id, r.resname, a.get_id(), a.element, a.serial_number) for m in structure for c in m for r in c for a in r]
     want = [(a.model, a.chain, (a.het if a.het in (" ", "W") else "H", a.resseq, " "), a.resname, a.name, a.element, a.serial) for a in atoms]
     got = [(m, c, (h[0], int(n), i), rn, an, el, int(s)) for m, c, (h, n, i), rn, an, el, s in got]
@@ -459,7 +458,7 @@ def mode_mmtf(p):
     writer = MMTFIO()
     with harness.rejects(ValueError) as r:
         writer.save(path)
-    check(not r.ok, "MMTFIO.save writes a file before a structure was set", "mmtf: save without a structure", "ValueError", "a file", LOW)
+    check(not r.ok, "MMTFIO.save writes a file before a structure was set", "mmtf: save without a structure", "ValueError", "a file")
     level = p.pick(["structure", "structure", "model", "chain"])
     entity = structure if level == "structure" else structure[0] if level == "model" else structure[0][atoms[0].chain]
     harness.note("written entity", level)
@@ -485,11 +484,11 @@ def mode_mmtf(p):
     hetero = {(a.chain, a.resseq): a.het for a in atoms if kept(a)}
     got_het = {(c.id, int(r.id[1])): r.id[0] for m in back for c in m for r in c}
     check(all((got_het[k] == " ") == (hetero[k] == " ") for k in got_het if k in hetero), "A structure saved as MMTF reads back with waters or ligands as polymer residues, or the reverse",
-          "mmtf: hetero flags", hetero, got_het, MID)
+          "mmtf: hetero flags", hetero, got_het)
     props = [(a.get_id(), round(float(a.bfactor), 2), round(float(a.occupancy), 2), a.element) for m in back for c in m for r in c for a in r]
     wanted = [(a.name, round(a.bfactor, 2), round(a.occupancy, 2), a.element) for a in atoms if kept(a)]
     check(sorted(props) == sorted(wanted), "A structure saved as MMTF reads back with other B-factors, occupancies or elements", "mmtf: atom properties",
-          [w for w in wanted if w not in props][:6], [g for g in props if g not in wanted][:6], MID)
+          [w for w in wanted if w not in props][:6], [g for g in props if g not in wanted][:6])
 
 
 # --- depth ------------------------------------------------------------------------------------------------------------
@@ -510,13 +509,13 @@ def mode_depth(p):
     for a, radius, atom in zip(atoms, radii, Selection.unfold_entities(model, "A")):
         if a.het != " ":
             continue
-        check(0.9 <= radius <= 2.3, "get_surface gives an atom of a standard amino acid a radius outside 0.9 to 2.3 A", "depth: radius known", "0.9 to 2.3", (a.resname, a.name, float(radius)), MID,
+        check(0.9 <= radius <= 2.3, "get_surface gives an atom of a standard amino acid a radius outside 0.9 to 2.3 A", "depth: radius known", "0.9 to 2.3", (a.resname, a.name, float(radius)),
               "The molecular surface, and every residue depth, is computed from these radii.")
         explicit = depth_module._get_atom_radius(atom, rtype="explicit")
         check(0.9 <= explicit <= 2.3, "The explicit-hydrogen radius of an atom of a standard amino acid is outside 0.9 to 2.3 A", "depth: explicit radius known", "0.9 to 2.3",
-              (a.resname, a.name, float(explicit)), MID)
+              (a.resname, a.name, float(explicit)))
         same = by_atom.setdefault((a.resname, a.name), float(radius))
-        check(abs(same - radius) < 0.006, "The same atom of the same amino acid gets two different radii", "depth: radius repeatable", same, float(radius), MID)
+        check(abs(same - radius) < 0.006, "The same atom of the same amino acid gets two different radii", "depth: radius repeatable", same, float(radius))
     depth = depth_module.ResidueDepth(model)
     amino = {}
     for a in atoms:
@@ -534,13 +533,13 @@ def mode_depth(p):
         check(abs(got - want) < 1e-3 and abs(got_ca - want_ca) < 1e-3, "ResidueDepth is not the mean distance of the residue's atoms to the nearest surface point", "depth: values",
               (want, want_ca), (float(got), float(got_ca)))
         residue = model[key[0]][key[1]]
-        check(residue.xtra.get("EXP_RD") == got and residue.xtra.get("EXP_RD_CA") == got_ca, "ResidueDepth does not store its values on the residue", "depth: stored on the residue", priority=MID)
-    check(len(depth) == len(amino) and all(k in depth for k in amino), "len() or 'in' of ResidueDepth disagrees with its keys", "depth: container", priority=MID)
+        check(residue.xtra.get("EXP_RD") == got and residue.xtra.get("EXP_RD_CA") == got_ca, "ResidueDepth does not store its values on the residue", "depth: stored on the residue")
+    check(len(depth) == len(amino) and all(k in depth for k in amino), "len() or 'in' of ResidueDepth disagrees with its keys", "depth: container")
     listed = [(res.get_parent().id, res.id) for res, _ in depth]
-    check(listed == list(amino), "Iterating over ResidueDepth gives other residues than its keys", "depth: iteration", list(amino), listed, MID)
+    check(listed == list(amino), "Iterating over ResidueDepth gives other residues than its keys", "depth: iteration", list(amino), listed)
     with harness.rejects(RuntimeError) as r:
         depth_module.get_surface(model, MSMS=os.path.join(BIN, "writes-nothing"))
-    check(not r.ok, "get_surface returns a surface although the surface program does not exist", "depth: missing program", "RuntimeError", "a surface", MID)
+    check(not r.ok, "get_surface returns a surface although the surface program does not exist", "depth: missing program", "RuntimeError", "a surface")
 
 
 # --- dssp -------------------------------------------------------------------------------------------------------------
@@ -632,12 +631,12 @@ def mode_dssp(p):
         with harness.rejects(strict=True) as r:
             result = dssp_module.DSSP(model, path, dssp=program, acc_array=acc_array)
         if not r.ok:
-            check("not-installed" in program, "DSSP refuses the output of a DSSP program that it accepts from a file", "dssp: program output refused", "a result", f"refused: {r.error}", MID)
+            check("not-installed" in program, "DSSP refuses the output of a DSSP program that it accepts from a file", "dssp: program output refused", "a result", f"refused: {r.error}")
             return
         with open(os.path.join(WORK, "dssp.args")) as fh:
             passed = fh.read()
         check((passed == "--output-format=dssp") == (version >= "4"), "DSSP calls the program with the wrong output option for its version", "dssp: command line",
-              "--output-format=dssp" if version >= "4" else "", passed, MID)
+              "--output-format=dssp" if version >= "4" else "", passed)
     check(list(result.keys()) == list(want), "DSSP does not have one entry for every residue of the DSSP output, in order", "dssp: keys", list(want), list(result.keys()))
     for key, expected in want.items():
         got = tuple(result[key])
@@ -646,11 +645,11 @@ def mode_dssp(p):
               why="Secondary structure and accessibility from DSSP are the input of most structure analyses.")
         xtra = model[key[0]][key[1]].xtra
         check(xtra.get("SS_DSSP") == expected[2] and xtra.get("EXP_DSSP_ASA") is not None and abs(xtra["EXP_DSSP_RASA"] - expected[3]) < 1e-9 and xtra.get("DSSP_INDEX") == expected[0],
-              "DSSP stores other values on the residue than it returns", "dssp: stored on the residue", expected[:4], {k: xtra.get(k) for k in ("DSSP_INDEX", "SS_DSSP", "EXP_DSSP_RASA")}, MID)
+              "DSSP stores other values on the residue than it returns", "dssp: stored on the residue", expected[:4], {k: xtra.get(k) for k in ("DSSP_INDEX", "SS_DSSP", "EXP_DSSP_RASA")})
     made, keys = dssp_module.make_dssp_dict(os.path.join(WORK, "dssp.out"))
-    check(keys == list(want) and all(made[k][1] == want[k][2] for k in want), "make_dssp_dict returns other residues or secondary structure than the file holds", "dssp: make_dssp_dict", priority=MID)
+    check(keys == list(want) and all(made[k][1] == want[k][2] for k in want), "make_dssp_dict returns other residues or secondary structure than the file holds", "dssp: make_dssp_dict")
     for ss, index in (("H", 0), ("E", 1), ("C", 2)):
-        check(dssp_module.ss_to_index(ss) == index, "ss_to_index gives a wrong index", "dssp: ss_to_index", index, dssp_module.ss_to_index(ss), LOW)
+        check(dssp_module.ss_to_index(ss) == index, "ss_to_index gives a wrong index", "dssp: ss_to_index", index, dssp_module.ss_to_index(ss))
 
 
 # --- naccess ----------------------------------------------------------------------------------------------------------
@@ -696,31 +695,31 @@ def mode_naccess(p):
     harness.code("naccess = NACCESS(structure[0])  # with a stand-in for naccess that writes fuzz.rsa and fuzz.asa", imports=["from Bio.PDB.NACCESS import NACCESS, NACCESS_atomic"])
     cwd = os.getcwd()
     result = naccess_module.NACCESS(model, pdb_file=pdb_file, tmp_directory=tmp)
-    check(os.getcwd() == cwd, "NACCESS leaves the process in another working directory", "naccess: working directory", cwd, os.getcwd(), MID)
+    check(os.getcwd() == cwd, "NACCESS leaves the process in another working directory", "naccess: working directory", cwd, os.getcwd())
     check(list(result.keys()) == list(want), "NACCESS does not have one entry for every residue of the .rsa file, in order", "naccess: keys", list(want), list(result.keys()))
     for key, expected in want.items():
         got = result[key]
         check(got["res_name"] == expected["res_name"] and all(abs(got[f] - expected[f]) < 0.006 for f in fields), "NACCESS returns other values for a residue than its line of the .rsa file holds",
               "naccess: residue values", expected, got, why="Relative solvent accessibility decides which residues count as buried or exposed.")
-        check(model[key[0]][key[1]].xtra.get("EXP_NACCESS") == got, "NACCESS does not store its values on the residue", "naccess: stored on the residue", priority=MID)
+        check(model[key[0]][key[1]].xtra.get("EXP_NACCESS") == got, "NACCESS does not store its values on the residue", "naccess: stored on the residue")
     atomic = naccess_module.NACCESS_atomic(model, tmp_directory=tmp)
     got_atoms = {k: float(atomic[k]) for k in atomic.keys()}
     check(got_atoms == want_atoms, "NACCESS_atomic returns other values than the .asa file holds", "naccess: atom values",
           {k: v for k, v in want_atoms.items() if got_atoms.get(k) != v}, {k: v for k, v in got_atoms.items() if want_atoms.get(k) != v})
     one = model[atoms[0].chain][(atoms[0].het, atoms[0].resseq, atoms[0].icode)][atoms[0].name]
     check(float(one.xtra.get("EXP_NACCESS", -1)) == want_atoms[atoms[0].chain, (atoms[0].het, atoms[0].resseq, atoms[0].icode), atoms[0].name], "NACCESS_atomic does not store its value on the atom",
-          "naccess: stored on the atom", priority=MID)
+          "naccess: stored on the atom")
     probe = p.pick([None, "1.20"])
     z_slice = p.pick([None, "0.10"])
     naccess_module.run_naccess(model, pdb_file, probe_size=probe, z_slice=z_slice, temp_path=tmp)
     with open(os.path.join(WORK, "naccess.args")) as fh:
         passed = fh.read().split()
     expected = (["-p", probe] if probe else []) + (["-z", z_slice] if z_slice else [])
-    check(passed == expected, "run_naccess passes other options to the program than it was given", "naccess: command line", expected, passed, MID)
+    check(passed == expected, "run_naccess passes other options to the program than it was given", "naccess: command line", expected, passed)
     os.remove(os.path.join(WORK, "naccess.rsa"))
     with harness.rejects() as r:
         naccess_module.run_naccess(model, pdb_file, temp_path=tmp)
-    check(not r.ok, "run_naccess returns data although the program wrote no output", "naccess: no output", "an error", "data", MID)
+    check(not r.ok, "run_naccess returns data although the program wrote no output", "naccess: no output", "an error", "data")
 
 
 # --- psea -------------------------------------------------------------------------------------------------------------
@@ -752,20 +751,20 @@ def mode_psea(p):
         with harness.rejects(ValueError) as r:
             result = psea_module.PSEA(model, pdb)
         made.append(os.path.join(cwd, "fuzz.sea"))
-        check(os.getcwd() == cwd, "PSEA leaves the process in another working directory", "psea: working directory", cwd, os.getcwd(), MID)
-        check(r.ok != wrong_length, "PSEA accepts a secondary structure of another length than the chain, or refuses one of the right length", "psea: length", priority=MID)
+        check(os.getcwd() == cwd, "PSEA leaves the process in another working directory", "psea: working directory", cwd, os.getcwd())
+        check(r.ok != wrong_length, "PSEA accepts a secondary structure of another length than the chain, or refuses one of the right length", "psea: length")
         if not r.ok:
             return
         want = ["HEC"["abc".index(c)] for c in ss]
         check(result.get_seq() == want, "PSEA returns another secondary structure than the program wrote", "psea: sequence", want, result.get_seq())
         stored = [res.xtra.get("SS_PSEA") for res in model["A"] if res.id[0] == " "]
         check(stored == want, "PSEA stores another secondary structure on the residues than it returns", "psea: stored on the residues", want, stored)
-        check(psea_module.psea(pdb) == ss, "psea() returns another string than the program wrote", "psea: raw string", ss, psea_module.psea(pdb), MID)
+        check(psea_module.psea(pdb) == ss, "psea() returns another string than the program wrote", "psea: raw string", ss, psea_module.psea(pdb))
         os.remove(os.path.join(WORK, "psea.sea"))
         with harness.rejects(RuntimeError) as r:
             psea_module.run_psea(pdb)
-        check(not r.ok, "run_psea returns a file name although the program wrote no output", "psea: no output", "RuntimeError", "a file name", MID)
-        check(os.getcwd() == cwd, "run_psea leaves the process in another working directory after a failure", "psea: working directory after a failure", cwd, os.getcwd(), MID)
+        check(not r.ok, "run_psea returns a file name although the program wrote no output", "psea: no output", "RuntimeError", "a file name")
+        check(os.getcwd() == cwd, "run_psea leaves the process in another working directory after a failure", "psea: working directory after a failure", cwd, os.getcwd())
     finally:
         os.chdir(start)
         for path in made:
@@ -806,7 +805,7 @@ def mode_fragments(p):
         mapper = FragmentMapper(model, lsize=size, flength=length, fdir=WORK)
     except Exception as exc:  # noqa: BLE001 - classified below
         check(not (no_ca and "CHAINBREAK" in str(exc)), "FragmentMapper fails on a peptide with a residue that has no C-alpha atom; its code means to skip such a peptide",
-              "fragments: residue without C-alpha", "the other peptides mapped", f"{type(exc).__name__}: {exc}", MID,
+              "fragments: residue without C-alpha", "the other peptides mapped", f"{type(exc).__name__}: {exc}",
               "The mapper compares the error with a text, which is never equal, so the documented skip does not happen.")
         raise
     edge = length // 2
@@ -832,7 +831,7 @@ def mode_fragments(p):
             check(rms[fragment.get_id()] <= best + 1e-6, "FragmentMapper does not give a residue the library fragment with the lowest RMSD", "fragments: closest fragment",
                   (rms.index(best), best), (fragment.get_id(), rms[fragment.get_id()]))
             check(len(fragment) == length and fragment.get_coords().shape == (length, 3) and len(fragment.get_resname_list()) == length and "Fragment" in repr(fragment),
-                  "A library fragment does not have the length of the library", "fragments: fragment length", priority=MID)
+                  "A library fragment does not have the length of the library", "fragments: fragment length")
 
 
 # --- align ------------------------------------------------------------------------------------------------------------
@@ -901,7 +900,7 @@ def mode_align(p):
     check(got == want, "StructureAlignment pairs other residues than the columns of the alignment do", "align: pairs", [(x and x.id[1], y and y.id[1]) for x, y in want],
           [(x and x.id[1], y and y.id[1]) for x, y in got], why="Superposition and comparison of two structures use these residue pairs.")
     check(map12 == {x: y for x, y in want if x is not None} and map21 == {y: x for x, y in want if y is not None}, "The two maps of StructureAlignment disagree with its residue pairs",
-          "align: maps", priority=MID)
+          "align: maps")
 
 
 # --- entity -----------------------------------------------------------------------------------------------------------
@@ -918,13 +917,13 @@ def mode_entity(p):
     same_chain = a.get_parent() is b.get_parent()
     if same_chain:
         check((a < b) == (a.id < b.id) and (a <= b) == (a.id <= b.id) and (a > b) == (a.id > b.id) and (a >= b) == (a.id >= b.id) and (a == b) == (a.id == b.id) and (a != b) == (a.id != b.id),
-              "Two residues of one chain do not compare as their ids do", "entity: residue order", (a.id, b.id), (a < b, a == b, a > b), MID)
+              "Two residues of one chain do not compare as their ids do", "entity: residue order", (a.id, b.id), (a < b, a == b, a > b))
     chains = model.get_list()
-    check(sorted(chains) == sorted(chains, key=lambda c: c.id) and all(c <= c and c >= c and not c < c and not c != c for c in chains), "Chains do not compare as their ids do", "entity: chain order", priority=MID)
+    check(sorted(chains) == sorted(chains, key=lambda c: c.id) and all(c <= c and c >= c and not c < c and not c != c for c in chains), "Chains do not compare as their ids do", "entity: chain order")
     all_atoms = Selection.unfold_entities(model, "A")
     x, y = all_atoms[p.int(0, len(all_atoms) - 1)], all_atoms[p.int(0, len(all_atoms) - 1)]
     check((x == y) == (x.full_id[1:] == y.full_id[1:]) and (x != y) == (not x == y) and (x <= y) == (x < y or x == y) and (x >= y) == (x > y or x == y) and not (x < y and x > y),
-          "The comparison operators of two atoms contradict each other", "entity: atom order", (x.full_id, y.full_id), (x < y, x == y, x > y), MID)
+          "The comparison operators of two atoms contradict each other", "entity: atom order", (x.full_id, y.full_id), (x < y, x == y, x > y))
     check(structure.strictly_equals(twin, compare_coordinates=True) and structure == twin, "Two structures built from the same atoms are not equal", "entity: equal twins")
     # A change in the twin must show.
     change = p.pick(["coordinate", "b-factor", "name", "remove", "renumber", "none"])
@@ -943,13 +942,13 @@ def mode_entity(p):
         new_id = (t_res.id[0], t_res.id[1] + 500, t_res.id[2])
         chain = t_res.get_parent()
         t_res.id = new_id
-        check(chain.has_id(new_id) and chain[new_id] is t_res and t_res.id == new_id, "A residue cannot be found under its new id after its id was changed", "entity: renumber", priority=MID)
+        check(chain.has_id(new_id) and chain[new_id] is t_res and t_res.id == new_id, "A residue cannot be found under its new id after its id was changed", "entity: renumber")
     strict = structure.strictly_equals(twin, compare_coordinates=True)
     check(strict == (change == "none"), "strictly_equals misses a change between two structures, or reports one where there is none", "entity: strictly_equals",
           change == "none", strict, why="Tests of structure code rely on this comparison to see every difference.")
     if change in ("coordinate", "b-factor"):
         check(structure.strictly_equals(twin) == (change == "coordinate"), "strictly_equals without compare_coordinates looks at coordinates, or ignores another atom property",
-              "entity: strictly_equals without coordinates", change == "coordinate", structure.strictly_equals(twin), MID)
+              "entity: strictly_equals without coordinates", change == "coordinate", structure.strictly_equals(twin))
     # PDBIO: options and what it writes for part of a structure.
     level = p.pick(["S", "M", "C", "R", "A"])
     entity = {"S": structure, "M": model, "C": chains[0], "R": residues[0], "A": all_atoms[0]}[level]
@@ -976,7 +975,7 @@ def mode_entity(p):
     check(coords == want, "A part of a structure written by PDBIO reads back with other coordinates", "entity: written coordinates", want[:5], coords[:5])
     if keep_numbers and level == "S":
         serials = [int(line[6:11]) for line in written]
-        check(serials == [atom.serial_number for atom in structure.get_atoms()], "PDBIO does not keep the atom numbers with preserve_atom_numbering=True", "entity: atom numbers", priority=MID)
+        check(serials == [atom.serial_number for atom in structure.get_atoms()], "PDBIO does not keep the atom numbers with preserve_atom_numbering=True", "entity: atom numbers")
     # The quaternion superimposer on the same atoms, moved.
     coords = np.array([atom.coord for atom in all_atoms], dtype=float)
     if len(coords) >= 3:
@@ -999,9 +998,8 @@ def mode_entity(p):
     for part in (structure, model, chains[0], residues[0], all_atoms[0]):
         wrapped.set_structure(part)
         check(len(list(wrapped.structure.get_atoms())) == (len(list(part.get_atoms())) if part is not all_atoms[0] else 1), "StructureIO.set_structure wraps a part of a structure with other atoms",
-              "entity: wrapped part", priority=MID)
-        check(part.get_parent() is not None or part is structure, "StructureIO.set_structure leaves a part of a structure without its parent", "entity: parent kept",
-              priority=MID, why="Writing one chain or residue must not cut it out of the structure it belongs to.")
+              "entity: wrapped part")
+        check(part.get_parent() is not None or part is structure, "StructureIO.set_structure leaves a part of a structure without its parent", "entity: parent kept", why="Writing one chain or residue must not cut it out of the structure it belongs to.")
 
 
 def mode_mmcif(p):
@@ -1066,7 +1064,7 @@ def mode_mmcif(p):
            for model in structure for chain in model for residue in chain for atom in residue]
     numbers = [row[-1] for row in got]
     check(all(isinstance(n, int) for n in numbers), "The atoms read from an mmCIF file carry their serial numbers as text", "mmcif: serial numbers",
-          "whole numbers, as the other parsers give", numbers[:5], LOW,
+          "whole numbers, as the other parsers give", numbers[:5],
           why="MMCIFParser and PDBParser give whole numbers. Code that sorts or compares serial numbers gets another order from text.")
     got = [row[:-1] + (int(row[-1]),) for row in got]
     check(sorted(got) == sorted(want), "The atoms read from an mmCIF file differ from the atoms the file holds", "mmcif: atoms",
@@ -1147,7 +1145,7 @@ def mode_pdbml(p):
     expected = {"name": title, "head": "TRANSFERASE", "idcode": "FUZZ", "deposition_date": "2020-01-02", "structure_method": "X-RAY DIFFRACTION",
                 "resolution": None if resolution is None else float(resolution)}
     check({k: header.get(k) for k in expected} == expected, "The header read from a PDBML file differs from the file", "pdbml: header", expected,
-          {k: header.get(k) for k in expected}, MID, why=why)
+          {k: header.get(k) for k in expected}, why=why)
 
 
 RADII_ATOMS = {  # residue name -> [(atom name, element)], real names from the Protein Data Bank
@@ -1216,16 +1214,16 @@ def mode_radii(p):
             return
         unknown = any(issubclass(w.category, BiopythonWarning) for w in caught)
         if unknown:
-            check(united == explicit == 0.01 and not standard, "An atom of a standard residue is not in the radius table", "radii: standard atoms known", "a radius", (resname, name), MID, why)
+            check(united == explicit == 0.01 and not standard, "An atom of a standard residue is not in the radius table", "radii: standard atoms known", "a radius", (resname, name), why)
             continue
-        check(united in table[0] and explicit in table[1], "An atom gets a radius that is not in the radius table for the asked type", "radii: from the table", None, (united, explicit), MID, why)
-        check(united >= explicit, "The radius of an atom that stands for its hydrogens too is smaller than the radius without them", "radii: united not smaller", explicit, united, MID, why)
+        check(united in table[0] and explicit in table[1], "An atom gets a radius that is not in the radius table for the asked type", "radii: from the table", None, (united, explicit), why)
+        check(united >= explicit, "The radius of an atom that stands for its hydrogens too is smaller than the radius without them", "radii: united not smaller", explicit, united, why)
         if standard and element in ELEMENT_RADII:
             check(round(united, 2) in ELEMENT_RADII[element], "An atom of a standard residue gets the radius of another element", "radii: element", sorted(ELEMENT_RADII[element]),
-                  (resname, name, element, united), MID, why)
+                  (resname, name, element, united), why)
     with harness.rejects(ValueError) as refusal:
         depth_module._get_atom_radius(atom, rtype="other")
-    check(not refusal.ok, "The radius table accepts a radius type that does not exist", "radii: type refused", "ValueError", "a radius", LOW)
+    check(not refusal.ok, "The radius table accepts a radius type that does not exist", "radii: type refused", "ValueError", "a radius")
 
 
 # --- symmetry copies and PQR files, after every mode ---------------------------------------------------------------------
@@ -1299,7 +1297,7 @@ def pqr_file(p):
         return
     got = [(a.get_full_id()[2:], a.pqr_charge, a.radius, [round(float(x), 3) for x in a.coord]) for a in back.get_atoms()]
     check(got == want, "An atom, a charge or a radius changes when a structure is written as PQR and read back", "pqr: round trip", [w for w, g in zip(want, got) if w != g][:3] or len(want),
-          [g for w, g in zip(want, got) if w != g][:3] or len(got), why="Electrostatics programs compute with the charges and radii in this file.", priority=MID)
+          [g for w, g in zip(want, got) if w != g][:3] or len(got), why="Electrostatics programs compute with the charges and radii in this file.")
 
 
 MODES = [mode_bcif, mode_mmtf, mode_depth, mode_dssp, mode_naccess, mode_psea, mode_fragments, mode_align, mode_entity, mode_mmcif, mode_pdbml, mode_radii]

@@ -75,7 +75,7 @@ def test_one_input(data: bytes) -> None:
     found = space["found"]
     good = abs(found[0] - round(mean, 3)) < 0.05 + 0.1 * abs(mean) and found[1] < 1.3 * std + 0.01
     harness.check(good, f"{kind}Scheduler leaves noise in the samples with fewer steps than in training", check=f"fewer steps: {kind}",
-                  expected=(round(mean, 3), round(std, 3)), got=found, why=WHY[kind], priority=harness.HIGH)
+                  expected=(round(mean, 3), round(std, 3)), got=found, why=WHY[kind])
 
 
 if __name__ == "__main__":

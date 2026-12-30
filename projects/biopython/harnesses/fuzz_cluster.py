@@ -155,12 +155,12 @@ def test_one_input(data: bytes) -> None:
                          f"transpose={transpose}, npass={npass}, method={method!r}, dist={dist!r})",
                          f"centers, _ = Cluster.clustercentroids(data, mask=mask, clusterid=ids, method={method!r}, transpose={transpose})", "print(ids, error, centers)")
             harness.check(error < 1e300, "kcluster returns the largest floating-point number as the error of its solution", check="kcluster error is set",
-                          expected=sum(parts), got=error, priority=harness.MID, why="The error is compared between runs to choose the number of clusters.")
+                          expected=sum(parts), got=error, why="The error is compared between runs to choose the number of clusters.")
             # The mean gives the smallest sum of squared distances and the median the smallest sum of absolute ones, so
             # the last centers can only be better than those the error was computed with. Other pairs have no such rule.
             best = (method, dist) in (("a", "e"), ("m", "b")) and bool(np.all(mask))
             harness.check(not best or error >= sum(parts) - 1e-6 * max(1.0, sum(parts)), "The error that kcluster returns is smaller than the sum of the distances of the "
-                          "items to the centers of their clusters", check=f"kcluster error {method}", expected=sum(parts), got=error, priority=harness.MID,
+                          "items to the centers of their clusters", check=f"kcluster error {method}", expected=sum(parts), got=error,
                           why="The error is compared between runs to choose the number of clusters.")
         return
     if routine == "treecluster":

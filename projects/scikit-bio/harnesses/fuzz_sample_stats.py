@@ -243,7 +243,7 @@ def limits(p, gen):
         want = [seen, seen] if extra == 0 else [seen + extra / np.exp(z * np.sqrt(np.log(1 + variance / extra ** 2))), seen + extra * np.exp(z * np.sqrt(np.log(1 + variance / extra ** 2)))]
     harness.code(f"limits = [float(x) for x in chao1_ci(counts, bias_corrected={corrected}, zscore={z})]", "print(limits)")
     plain_form = f1 and f2 and not corrected
-    equal([float(x) for x in alpha.chao1_ci(counts, bias_corrected=corrected, zscore=z)], [float(x) for x in want], "chao1_ci differs from the formula in the EstimateS guide that it cites", "chao1_ci: without bias correction" if plain_form else "chao1_ci", "The confidence limits of the species richness are too narrow." if plain_form else WHY, priority=harness.LOW if plain_form else harness.HIGH)
+    equal([float(x) for x in alpha.chao1_ci(counts, bias_corrected=corrected, zscore=z)], [float(x) for x in want], "chao1_ci differs from the formula in the EstimateS guide that it cites", "chao1_ci: without bias correction" if plain_form else "chao1_ci", "The confidence limits of the species richness are too narrow." if plain_form else WHY)
 
 
 def paired(p, gen):

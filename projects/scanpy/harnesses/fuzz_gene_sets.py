@@ -54,7 +54,7 @@ def mode_overlap(p):
     want, got = run(lines)
     harness.feature("markers", method, lowered == 0, want["unchanged"])
     harness.check(got == want, "marker_gene_overlap with adj_pval_threshold counts genes that are not significant as marker genes", check="marker overlap threshold",
-                  expected=want, got=got, priority=harness.HIGH,
+                  expected=want, got=got,
                   why="The function counts the significant genes and then takes that number of genes from the top of the ranking. The significant lowered genes are at the "
                       "end of the ranking, so genes without a difference take their place. The table then matches a group with the wrong cell type.")
 
@@ -78,7 +78,6 @@ def mode_pool(p):
     want, got = run(lines)
     harness.feature("pool", order)
     harness.check(abs(got - want) <= 0.02, "score_genes gives other scores if gene_pool lists all genes in another order", check="gene pool order", expected=want, got=got,
-                  priority=harness.MID,
                   why="If the pool has as many genes as the data, the function takes the whole matrix without a reordering. The expression of each gene then gets the name of "
                       "another gene, so the control genes do not have the expression level of the scored genes.")
 

@@ -55,8 +55,8 @@ IMPORTS = ["import io", "import tempfile", "import numpy as np", "from Bio impor
            "from Bio.Seq import Seq", "from Bio.SeqRecord import SeqRecord"]
 
 
-def check(cond, summary, name, expected=None, got=None, priority=harness.HIGH):
-    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=WHY, priority=priority)
+def check(cond, summary, name, expected=None, got=None):
+    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=WHY)
 
 
 def dna(p, n, case=False):
@@ -265,8 +265,7 @@ def test_pairwise(p, fmt):
         check(np.array_equal(b.coordinates, want), f"The coordinates of an alignment change when it is written as {fmt} and read back",
               f"{fmt}: coordinates", want.tolist(), b.coordinates.tolist())
         if fmt in ("exonerate", "chain"):
-            check(b.score == a.score, f"The score of an alignment changes when it is written as {fmt} and read back", f"{fmt}: score", a.score, b.score,
-                  priority=harness.MID)
+            check(b.score == a.score, f"The score of an alignment changes when it is written as {fmt} and read back", f"{fmt}: score", a.score, b.score)
         if fmt == "maf" and np.array_equal(b.coordinates, want):
             check(str(b[0]) == str(a[0]) and str(b[1]) == str(a[1]), "The aligned letters change when an alignment is written as maf and read back",
                   "maf: rows", [a[0], a[1]], [b[0], b[1]])
@@ -299,8 +298,7 @@ def test_pairwise(p, fmt):
             found = [(int(s), int(e), q if keep_name else "") for s, e, q in found]
             check(found == want, f"search() on a {fmt} file does not return the alignments that overlap the region", f"{fmt}: search",
                   want, found)
-    check(count == len(alns), f"Align.write does not return the number of alignments it wrote ({fmt})", f"{fmt}: write returns the count", len(alns), count,
-          priority=harness.LOW)
+    check(count == len(alns), f"Align.write does not return the number of alignments it wrote ({fmt})", f"{fmt}: write returns the count", len(alns), count)
 
 
 # --------------------------------------------------------------------------- multiple
@@ -401,18 +399,18 @@ def test_multiple(p, fmt):
     if fmt == "bigmaf":
         ids = [ids[0] if ids[0].startswith("ref.") else "ref." + ids[0], *ids[1:]]
     check(ids == [nm[:limit] for nm in names], f"The sequence names change when an alignment is written as {fmt} and read back", f"{fmt}: names",
-          names, ids, priority=harness.MID)
+          names, ids)
     if fmt == "a2m":
         check(b.column_annotations.get("state") == aln.column_annotations["state"], "The match and insert states of an A2M alignment change when it is written and read back",
               "a2m: state", aln.column_annotations["state"], b.column_annotations.get("state"))
     if fmt == "stockholm" and annotated:
         check(b.annotations == aln.annotations, "The annotations of a Stockholm alignment change when it is written and read back",
-              "stockholm: annotations", aln.annotations, b.annotations, priority=harness.MID)
+              "stockholm: annotations", aln.annotations, b.annotations)
         check(b.column_annotations == aln.column_annotations, "The column annotations of a Stockholm alignment change when it is written and read back",
-              "stockholm: column annotations", aln.column_annotations, b.column_annotations, priority=harness.MID)
+              "stockholm: column annotations", aln.column_annotations, b.column_annotations)
         got, kept = b.sequences[0].letter_annotations.get("secondary structure"), records[0].letter_annotations.get("secondary structure")
         check(got == kept, "A per-letter annotation of a Stockholm alignment changes when it is written and read back",
-              "stockholm: letter annotations", kept, got, priority=harness.MID)
+              "stockholm: letter annotations", kept, got)
 
 
 REWRITE = {"exonerate": ("Exonerate", ("vulgar.exn", "cigar.exn")), "sam": ("Blat", (".sam",)), "sam ": ("SamBam", (".sam",)), "maf": ("MAF", (".maf",)),
@@ -473,7 +471,7 @@ def test_rewrite(p, fmt):
         ids_a = [getattr(q, "id", None) for q in a.sequences]
         ids_b = [getattr(q, "id", None) for q in b.sequences]
         if fmt not in ("phylip", "clustal"):  # these formats cut or pad names
-            check(all(x is None or x == y for x, y in zip(ids_a, ids_b)), f"The names of the sequences change when a {fmt} test file is written again", f"rewrite {fmt}: names", ids_a, ids_b, priority=harness.MID)
+            check(all(x is None or x == y for x, y in zip(ids_a, ids_b)), f"The names of the sequences change when a {fmt} test file is written again", f"rewrite {fmt}: names", ids_a, ids_b)
         if i >= 40:
             break
 
@@ -637,7 +635,7 @@ def test_converted(p):
     have = [str(back[i]) for i in range(len(back))]
     check(have == want, f"The rows of an alignment change when it is converted to {fmt}", f"converted to {fmt}: rows", want, have)
     ids = [s.id for s in back.sequences]
-    check(ids == names, f"The sequence names change when an alignment is converted to {fmt}", f"converted to {fmt}: names", names, ids, priority=harness.MID)
+    check(ids == names, f"The sequence names change when an alignment is converted to {fmt}", f"converted to {fmt}: names", names, ids)
 
 
 def test_one_input(data: bytes) -> None:

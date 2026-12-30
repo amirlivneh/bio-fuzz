@@ -111,8 +111,8 @@ def descriptors(p):
         loaded.eval()
         again = loaded(plain.bmg, plain.V_d, plain.X_d)
     why = "A saved model must scale new descriptors like the training did."
-    harness.check(torch.allclose(inside, outside, atol=1e-4), "The model scales extra descriptors in another way than the training data", check="descriptor scaling", expected=outside.tolist(), got=inside.tolist(), why=why, priority=harness.HIGH)
-    harness.check(torch.allclose(inside, again, atol=1e-6), "A saved model loses the scaling of extra descriptors", check="descriptor scaling: saved", expected=inside.tolist(), got=again.tolist(), why=why, priority=harness.HIGH)
+    harness.check(torch.allclose(inside, outside, atol=1e-4), "The model scales extra descriptors in another way than the training data", check="descriptor scaling", expected=outside.tolist(), got=inside.tolist(), why=why)
+    harness.check(torch.allclose(inside, again, atol=1e-6), "A saved model loses the scaling of extra descriptors", check="descriptor scaling: saved", expected=inside.tolist(), got=again.tolist(), why=why)
 
 
 def elements(p):

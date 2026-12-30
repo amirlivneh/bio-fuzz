@@ -191,11 +191,11 @@ def dataset2d(p, twin, mem, lazy_index: bool):
     dim = p.pick(["obs", "var"])
     ds, df = getattr(twin, dim), getattr(mem, dim)
     harness.note("Dataset2D", dim)
-    harness.check(type(ds).__name__ == "Dataset2D", f"read_lazy gives {dim} as {type(ds).__name__}", check="lazy frame type", priority=harness.LOW)
+    harness.check(type(ds).__name__ == "Dataset2D", f"read_lazy gives {dim} as {type(ds).__name__}", check="lazy frame type")
     harness.check(sorted(map(str, ds.columns)) == sorted(map(str, df.columns)), "The lazy frame has other columns than the DataFrame",
                   check="lazy frame columns", expected=sorted(df.columns), got=sorted(ds.columns))
     harness.check(ds.shape == df.shape, "The lazy frame reports another shape than the DataFrame", check="lazy frame shape",
-                  expected=df.shape, got=ds.shape, priority=harness.LOW)
+                  expected=df.shape, got=ds.shape)
     if lazy_index:
         harness.check(list(ds.index) == list(df.index) and list(ds.true_index) == list(df.index), "The lazy frame has another index",
                       check="lazy frame index", expected=list(df.index), got=list(ds.index))
@@ -281,7 +281,7 @@ def dataset2d(p, twin, mem, lazy_index: bool):
             harness.check("new" not in ds.columns, "Setting a column on a copy of the lazy frame changes the original", check="lazy frame copy is separate")
     elif action == "copy":
         frames_equal(df, ds.copy().to_memory(), "copy()")
-        harness.check(ds.equals(ds.copy()), "A copy of the lazy frame does not equal it", check="lazy frame equals", priority=harness.LOW)
+        harness.check(ds.equals(ds.copy()), "A copy of the lazy frame does not equal it", check="lazy frame equals")
     elif len(df.columns):
         col = p.pick(list(df.columns))
         harness.code(f"values = adata.{dim}[{col!r}].to_numpy()")

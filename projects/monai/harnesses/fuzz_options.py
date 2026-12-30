@@ -125,14 +125,14 @@ x = torch.randn({batch}, {tokens}, {size})
         except RuntimeError as error:
             got = f"{type(error).__name__}: {str(error)[:120]}"
         harness.check(not isinstance(got, str) and same(want, got), "SABlock(use_flash_attention=True) does not apply the documented attention mask: it fails, or it adds the mask to the scores",
-                      check="flash attention mask", expected="the output of the ordinary attention", got=got if isinstance(got, str) else gap(want, got), priority=harness.MID,
+                      check="flash attention mask", expected="the output of the ordinary attention", got=got if isinstance(got, str) else gap(want, got),
                       why="Both settings take the same mask of shape (batch, tokens). With flash attention, a mask of ones and zeros fails or changes the output silently.")
         return
     harness.code("change = float((plain(x) - flash(x)).abs().max())\nprint(change)")
     with torch.no_grad():
         want, got = plain(x), flash(x)
     harness.check(same(want, got), "Attention with use_flash_attention=True applies dropout in evaluation mode, so predictions are random",
-                  check="flash attention in evaluation", expected=0.0, got=gap(want, got), priority=harness.HIGH,
+                  check="flash attention in evaluation", expected=0.0, got=gap(want, got),
                   why="Dropout belongs to training only. A trained network gives another prediction on each call, and a less accurate one, without a warning.")
 
 
@@ -170,8 +170,7 @@ def mode_attention(p, g):
         try:
             got = run()
         except RuntimeError as error:
-            harness.check(False, "Attention with attention_dtype fails for every type but that of the input: the values keep their type", check="attention_dtype", expected="an output", got=f"RuntimeError: {error}",
-                          priority=harness.MID, why="The option exists to compute the attention in another precision, but it casts the queries and the keys only.")
+            harness.check(False, "Attention with attention_dtype fails for every type but that of the input: the values keep their type", check="attention_dtype", expected="an output", got=f"RuntimeError: {error}", why="The option exists to compute the attention in another precision, but it casts the queries and the keys only.")
             return
     else:
         got = run()
@@ -206,7 +205,7 @@ print(wrong)
     together = fn(mask, filter_size=size, **options)
     alone = torch.cat([fn(mask[:, c:c + 1], filter_size=size, **options) for c in range(channels)], 1)
     wrong = int((together != alone).sum())
-    harness.check(wrong == 0, f"{name} of a mask with several channels mixes the channels: each class depends on the others", check="erode and dilate per channel", expected=0, got=wrong, priority=harness.HIGH,
+    harness.check(wrong == 0, f"{name} of a mask with several channels mixes the channels: each class depends on the others", check="erode and dilate per channel", expected=0, got=wrong,
                   why="The documentation allows (N, C, H, W) and shows two channels. With one channel per class, erosion removes every class and dilation gives every class the shape of all of them.")
 
 
@@ -239,7 +238,7 @@ alone = np.concatenate([keep_merge_components_with_points(positive[b:b+1], negat
 wrong = int((together != alone).sum())
 print(wrong)
 """)
-    harness.check(wrong == 0, "keep_merge_components_with_points joins components of one mask through the masks of other classes", check="components per mask", expected=0, got=wrong, priority=harness.MID,
+    harness.check(wrong == 0, "keep_merge_components_with_points joins components of one mask through the masks of other classes", check="components per mask", expected=0, got=wrong,
                   why="VISTA3D passes one mask per class. A region without a click is kept because the mask of the next class touches both regions.")
 
 
@@ -276,7 +275,7 @@ print(loaded)
     after = target.state_dict()
     fits = [k for k, v in source.state_dict().items() if v.shape == before[k].shape]
     harness.check(all(torch.equal(after[k], source.state_dict()[k]) for k in fits), "CheckpointLoader(strict_shape=False) loads no weights: the network keeps its random start values",
-                  check="checkpoint with strict_shape", expected=True, got=False, priority=harness.HIGH,
+                  check="checkpoint with strict_shape", expected=True, got=False,
                   why="The option exists for transfer learning and should skip only the layers with another shape. Training starts from scratch, and evaluation gives results of an untrained network, without an error.")
     harness.check(all(torch.equal(after[k], before[k]) for k in before if k not in fits), "CheckpointLoader(strict_shape=False) changes a layer whose shape does not fit", check="checkpoint: other layers", why="Layers with another shape are documented to be skipped.")
 
@@ -324,7 +323,7 @@ patches, meta = reader.get_data(reader.read(["one.tif", "two.tif"]), size=(16, 1
         patches = reader.get_data(slides, location=(top, left), size=size, **options)[0]
     except ValueError as error:
         harness.check("Only one of" not in str(error), "WSIReader.get_data cannot read several slides by resolution: from the second slide on it says that a level was given too", check="several slides by resolution",
-                      expected="one patch for each slide", got=f"ValueError: {error}", priority=harness.MID, why="A list of slides is documented, and so is the resolution. The level found for the first slide is passed on to the next.")
+                      expected="one patch for each slide", got=f"ValueError: {error}", why="A list of slides is documented, and so is the resolution. The level found for the first slide is passed on to the next.")
         raise
     harness.check(np.array_equal(np.concatenate(alone), np.asarray(patches).reshape(-1, *size)), "WSIReader gives other patches for a list of slides than for each slide", check="several slides", why="Slides do not depend on each other.")
 
@@ -352,7 +351,7 @@ ratio = ({voxels} / {base}) ** (1 / {dims}) * {scale}
 error = float(np.abs(scheduler.timesteps.double().numpy() - ratio * t / (1 + (ratio - 1) * t) * {train}).max())
 print(error)
 """)
-    harness.check(error < 1, "RFlowScheduler ignores transform_scale: every value gives the same timesteps", check="timestep transform", expected="an error below 1 (rounding)", got=error, priority=harness.MID,
+    harness.check(error < 1, "RFlowScheduler ignores transform_scale: every value gives the same timesteps", check="timestep transform", expected="an error below 1 (rounding)", got=error,
                   why="The option is documented as the scaling factor of the timestep transformation, but the scheduler stores it and never uses it.")
 
 
@@ -376,8 +375,7 @@ transform = RandSmoothDeform({shape}, {(3,) * dims}, prob=1.0, def_range=1e-6, *
 change = float((transform(image) - image).abs().max())
 print(change)
 """)
-    harness.check(change < 1e-2, "RandSmoothDeform stretches the image by one voxel with its default grid_align_corners=False, also without a deformation", check="deformation of size zero", expected="a change below 0.01", got=change,
-                  priority=harness.MID, why="The grid is made for align_corners=True. Every image and label is blurred or loses border voxels, before any deformation.")
+    harness.check(change < 1e-2, "RandSmoothDeform stretches the image by one voxel with its default grid_align_corners=False, also without a deformation", check="deformation of size zero", expected="a change below 0.01", got=change, why="The grid is made for align_corners=True. Every image and label is blurred or loses border voxels, before any deformation.")
 
 
 def ace(prediction, truth, bins, soft, empty):

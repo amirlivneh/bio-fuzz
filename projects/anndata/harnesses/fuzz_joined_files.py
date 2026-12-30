@@ -57,7 +57,7 @@ def test_one_input(data: bytes) -> None:
         found.shape == expected.shape and np.allclose(found, expected, rtol=1e-5, atol=0), "concat_on_disk stores all values in the number type of the first file, so decimals and large counts change",
         check="joined files: number types", expected=expected.tolist(), got=found.tolist(),
         why="For sparse matrices, write_concat_sparse writes the first part and appends the others to it, and the append converts them to the type of the first part without a warning. With whole numbers in "
-        "the first file, 0.5 becomes 0. anndata.concat in memory gives the right values.", priority=harness.HIGH,
+        "the first file, 0.5 becomes 0. anndata.concat in memory gives the right values.",
     )
 
 

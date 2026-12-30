@@ -809,7 +809,7 @@ def mode_nnunet_runner(p, seed, work):
             if not isinstance(devices, int):
                 raise
             harness.check(False, "train_parallel_cmd fails for one device given as an integer, which it documents", check="nnunet runner: one device as a number",
-                          expected="the commands for that device", got=f"{type(exc).__name__}: {exc}", why=why, priority=harness.MID)
+                          expected="the commands for that device", got=f"{type(exc).__name__}: {exc}", why=why)
             return
         check(name is not None, "train_parallel_cmd builds commands although the data set has no name yet", "nnunet runner: parallel needs a name", "ValueError", "commands", why)
         device_list = list(devices) if isinstance(devices, (tuple, list)) else [devices]
@@ -1237,7 +1237,7 @@ def mode_nnunet_steps(p, seed, work):
             got = {k: len(v) for k, v in (listing or {}).items()}
             if not n_test and got != want:
                 harness.check(False, "convert_dataset stops after the first case when the data list has no test cases, and only logs a warning", check="nnunet steps: no test cases",
-                              expected=want, got=got, priority=harness.MID,
+                              expected=want, got=got,
                               why=why + " `create_new_data_copy` keeps the new data list under the key None, and the JSON export with sorted keys fails after the first case. "
                                         "`convert_dataset` catches the error, so the data set description promises more training cases than the folder holds.")
             check(got == want, "convert_dataset does not copy every case of the data list into the nnU-Net folders", "nnunet steps: converted files", want, got, why)

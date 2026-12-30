@@ -99,7 +99,7 @@ def refused(argv, errors=(ArgumentError, ValueError)):
     except SystemExit as exc:
         outcome = None if exc.code == 2 else f"exit code {exc.code}"
     harness.check(outcome is None, "chemprop accepts a flag combination that it documents as invalid", check="invalid flags refused", expected="a usage error",
-                  got=f"{shown(argv)}: {outcome}", why="chemprop's own checks name this combination as an error, so the command must not run.", priority=harness.LOW)
+                  got=f"{shown(argv)}: {outcome}", why="chemprop's own checks name this combination as an error, so the command must not run.")
 
 
 def part(source: Path, start: int, rows: int, name: str | None = None):

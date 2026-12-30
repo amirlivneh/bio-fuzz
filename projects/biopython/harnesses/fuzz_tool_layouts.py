@@ -112,8 +112,8 @@ def test_one_input(data: bytes) -> None:
     try:
         exec("\n".join(lines), space)  # noqa: S102 -- source from the lines above
     except Exception as e:  # noqa: BLE001 -- the file is valid, so any error is a finding
-        harness.check(False, f"Bio.{module} cannot read a {'wrapped ' if wrapped else ''}{layout} file", check=check, expected=want, got=repr(e)[:200], why=WHY, priority=harness.MID if stripped else harness.HIGH)
-    harness.check(space["rows"] == want, f"Bio.{module} reads other rows from a {'wrapped ' if wrapped else ''}{layout} file", check=check, expected=want, got=space["rows"], why=WHY, priority=harness.MID if stripped else harness.HIGH)
+        harness.check(False, f"Bio.{module} cannot read a {'wrapped ' if wrapped else ''}{layout} file", check=check, expected=want, got=repr(e)[:200], why=WHY)
+    harness.check(space["rows"] == want, f"Bio.{module} reads other rows from a {'wrapped ' if wrapped else ''}{layout} file", check=check, expected=want, got=space["rows"], why=WHY)
 
 
 if __name__ == "__main__":

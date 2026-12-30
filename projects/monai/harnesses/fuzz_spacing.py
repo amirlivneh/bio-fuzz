@@ -83,7 +83,7 @@ def test_one_input(data: bytes) -> None:
     A = out.affine.numpy().astype(np.float64)
     out_vox = np.sqrt((A[:nd, :nd] ** 2).sum(0))
     harness.check(np.allclose(out_vox, pixdim, rtol=2e-3), "Spacing output voxel size differs from the requested pixdim",
-                  check="output pixdim", expected=pixdim, got=out_vox.tolist(), priority=harness.MID)
+                  check="output pixdim", expected=pixdim, got=out_vox.tolist())
 
     oidx = np.stack(np.meshgrid(*[np.arange(s) for s in got.shape[1:]], indexing="ij"), -1).reshape(-1, nd).astype(np.float64)
     world_out = oidx @ A[:nd, :nd].T + A[:nd, nd]

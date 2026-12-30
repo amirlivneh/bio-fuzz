@@ -60,7 +60,7 @@ def test_one_input(data: bytes) -> None:
     got = error or list(space["found"].shape)
     right = not error and got == want and torch.equal(space["found"], space["expected"])
     harness.feature("tta", batch > 1, height == width, len(steps), bool(depth))
-    harness.check(right, "TestTimeAugmentation keeps the padding of a batch in its predictions", check="tta padded batch", expected=want, got=got, priority=harness.HIGH,
+    harness.check(right, "TestTimeAugmentation keeps the padding of a batch in its predictions", check="tta padded batch", expected=want, got=got,
                   why="The prediction and the image share one list of applied operations. PadListDataCollate.inverse removes the padding of the image and deletes the entry from the shared list, "
                       "so it does not see that the prediction is padded too. The predictions have another size and place than the image. With batch_size=1 the result is right.")
 

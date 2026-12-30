@@ -131,7 +131,7 @@ def joining(p, atoms):
         same(want, part, "repeat() gives a copy with other data", "repeat", with_bonds=True)
     # the text of a structure names its atoms in order
     text = str(atoms).splitlines()
-    harness.check(len(text) == n, "str() of an atom array does not have one line for each atom", check="str: lines", expected=n, got=len(text), why=WHY, priority=harness.LOW)
+    harness.check(len(text) == n, "str() of an atom array does not have one line for each atom", check="str: lines", expected=n, got=len(text), why=WHY)
     hits = struc.filter_intersection(atoms, other)
     keys = ["chain_id", "res_id", "ins_code", "res_name", "hetero", "atom_name", "element"]
     if "b_factor" not in atoms.get_annotation_categories():

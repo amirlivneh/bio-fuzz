@@ -80,7 +80,7 @@ def test_one_input(data: bytes) -> None:
     good = step is not None and np.allclose(step, spacing, atol=1e-4) and found.shape == expected.shape and np.array_equal(found, expected)
     harness.check(
         good, f"ModelnnUNetWrapper fails or gives nnU-Net a wrong spacing or too few images ({mode})", check=f"nnunet batches: {mode}", expected=(spacing, expected.shape),
-        got=(step, found if isinstance(found, str) else found.shape), why=WHY.get(mode, "nnU-Net uses the spacing to resample the image, so a wrong spacing gives a wrong segmentation."), priority=harness.MID,
+        got=(step, found if isinstance(found, str) else found.shape), why=WHY.get(mode, "nnU-Net uses the spacing to resample the image, so a wrong spacing gives a wrong segmentation."),
     )
 
 

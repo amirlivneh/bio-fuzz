@@ -48,7 +48,7 @@ def test_one_input(data: bytes) -> None:
             bool((space["got"] - space["expected"]).abs().max() < 1e-3), "ConstrainerFFN applies the constraints of a batch as the first molecule has them", check="mixed batch: constraints",
             expected=space["expected"].flatten().tolist(), got=space["got"].flatten().tolist(),
             why="Only the first molecule decides which properties have a constraint. When it has none, the constraints of all others are ignored. When it has one, a molecule without a constraint gets NaN "
-            "for all its atoms, and one such batch makes the training loss NaN.", priority=harness.MID,
+            "for all its atoms, and one such batch makes the training loss NaN.",
         )
         return
     space = run([
@@ -59,7 +59,7 @@ def test_one_input(data: bytes) -> None:
     ])
     harness.check(
         space["got"] is None or space["got"] == given, "A batch loses the bounds of its targets when the first molecule has an exact target", check="mixed batch: bounds", expected=given, got=space["got"],
-        why="collate_batch looks for a mask only in the first molecule. The loss then treats '> 5' as exactly 5, without an error, in the batches that start with an exact target.", priority=harness.MID,
+        why="collate_batch looks for a mask only in the first molecule. The loss then treats '> 5' as exactly 5, without an error, in the batches that start with an exact target.",
     )
 
 

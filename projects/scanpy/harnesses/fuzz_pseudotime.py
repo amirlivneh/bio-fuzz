@@ -51,7 +51,7 @@ def mode_path(p):
     if want < 0.95 or second > 1 - 1e-5:  # two separate parts, or too close to them for float32
         return
     harness.check(got >= want - 0.05, "dpt pseudotime does not follow a simple path if an eigenvalue of the diffusion map is 0.9994 or more", check="dpt slow components",
-                  expected=want, got=got, priority=harness.HIGH,
+                  expected=want, got=got,
                   why="Scanpy gives a component the weight 1, instead of e / (1 - e), if its eigenvalue e is 0.9994 or more. This is meant for the stationary component. In long "
                       "development paths with many cells, the component that describes the path also has such an eigenvalue, and its correct weight is above 1,600. The "
                       "pseudotime then hardly depends on the path, without a warning.")
@@ -97,7 +97,7 @@ def mode_branches(p):
     harness.setting("n_branchings", branchings, 0)
     harness.feature("branches", tree, branchings, got != want)
     harness.check(got == want, "dpt puts the cells that belong to no branch into group 0, which is a real branch", check="dpt cells without a branch",
-                  expected=want, got=got, priority=harness.MID,
+                  expected=want, got=got,
                   why="The group names start as an array of zeros, and a cell that no branch covers keeps the 0. Group 0 then mixes one branch with cells from far away in the "
                       "tree, without a warning. dpt_order does not sort these cells by pseudotime, although the documentation says so.")
 

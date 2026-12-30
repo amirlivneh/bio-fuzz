@@ -88,7 +88,7 @@ def test_one_input(data: bytes) -> None:
         found = table(eval(way, names))  # noqa: S307 -- one of WAYS
     except (AttributeError, TypeError) as e:
         found = f"{type(e).__name__}: {e}"
-    harness.check(want == found, f"{way.split('(')[0]} fails or changes the object ({label})", check=f"copies: {way.split('.')[0]}, {label}", expected=want, got=found, why=WHY, priority=harness.MID)
+    harness.check(want == found, f"{way.split('(')[0]} fails or changes the object ({label})", check=f"copies: {way.split('.')[0]}, {label}", expected=want, got=found, why=WHY)
 
 
 if __name__ == "__main__":

@@ -35,7 +35,7 @@ def test_one_input(data: bytes) -> None:
     space = {"np": np, "PostFilterLabeld": PostFilterLabeld}
     exec("\n".join(lines), space)  # noqa: S102 -- source from the lines above
     want, got = space["expected"], space["found"]
-    harness.check(np.array_equal(want, got), "PostFilterLabeld ignores its probability threshold", check="nuclei threshold", expected=want, got=got, priority=harness.HIGH,
+    harness.check(np.array_equal(want, got), "PostFilterLabeld ignores its probability threshold", check="nuclei threshold", expected=want, got=got,
                   why="The transform converts the probability map to uint8 before it compares it with the threshold. All probabilities below 1 become 0, so only pixels with a probability of exactly 1 "
                       "stay in the label.")
 

@@ -58,8 +58,8 @@ def test_one_input(data: bytes) -> None:
     space = {"io": io, "SeqIO": SeqIO}
     exec("\n".join(lines), space)  # noqa: S102 -- source from the lines above
     found = space["found"]
-    harness.check(sorted(found) == sorted(want), "Bio.SeqIO reads other sequences than an mmCIF file has", check="chain names: sequences", expected=sorted(want), got=sorted(found), priority=harness.HIGH)
-    harness.check(found == want, "The cif-seqres reader gives a chain no database references, or those of another protein, when the authors chose the chain names", check="chain names: references", expected=want, got=found, why=WHY, priority=harness.HIGH)
+    harness.check(sorted(found) == sorted(want), "Bio.SeqIO reads other sequences than an mmCIF file has", check="chain names: sequences", expected=sorted(want), got=sorted(found))
+    harness.check(found == want, "The cif-seqres reader gives a chain no database references, or those of another protein, when the authors chose the chain names", check="chain names: references", expected=want, got=found, why=WHY)
 
 
 if __name__ == "__main__":

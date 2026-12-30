@@ -57,9 +57,9 @@ def agree(c, every, what):
     keys = [ids[0] for ids, _ in c.hits]
     cause = "del" if what.startswith("del") else "a copy" if what in COPIES else what  # one name for each bug
     harness.check([h.id for h in c.q] == keys and len(c.q) == len(keys) and c.q.hit_keys == keys, f"A search result holds the wrong hits after {what}",
-                  check=f"hits after {what}", expected=keys, got=[h.id for h in c.q], why=WHY, priority=harness.HIGH)
+                  check=f"hits after {what}", expected=keys, got=[h.id for h in c.q], why=WHY)
     harness.check([[s.bitscore for s in h] for h in c.q] == [s for _, s in c.hits], f"A hit holds the wrong matches after {what}",
-                  check=f"matches after {what}", expected=[s for _, s in c.hits], got=[[s.bitscore for s in h] for h in c.q], why=WHY, priority=harness.HIGH)
+                  check=f"matches after {what}", expected=[s for _, s in c.hits], got=[[s.bitscore for s in h] for h in c.q], why=WHY)
     for ids, _ in c.hits:
         for name in ids:
             with harness.rejects(KeyError) as r:
@@ -67,7 +67,7 @@ def agree(c, every, what):
             if not r.ok or found != ids[0] or name not in c.q or c.q.index(name) != keys.index(ids[0]):
                 harness.code(f"found = {name!r} in {c.name}")
                 harness.check(False, f"A hit is no longer found under one of its ids after {what}", check=f"other ids after {cause}",
-                              expected=True, got=name in c.q, why=WHY, priority=harness.MID)
+                              expected=True, got=name in c.q, why=WHY)
     for ids in every:
         if ids[0] in keys:
             continue
@@ -75,7 +75,7 @@ def agree(c, every, what):
             if name in c.q:
                 harness.code(f"found = {name!r} in {c.name}")
                 harness.check(False, f"A result still claims to hold a hit that {what} removed", check=f"other ids after {cause}",
-                              expected=False, got=True, priority=harness.MID,
+                              expected=False, got=True,
                               why="The test `id in result` says yes, and reading that hit then fails with a KeyError.")
 
 
@@ -101,8 +101,7 @@ def remove(p, c):
         return what, None
     harness.code(f"hit = {c.name}.pop({key!r})")
     hit = c.q.pop(key)
-    harness.check(hit.id == ids[0], "pop() of a search result returns another hit", check="pop returns the hit", expected=ids[0], got=hit.id, why=WHY,
-                  priority=harness.HIGH)
+    harness.check(hit.id == ids[0], "pop() of a search result returns another hit", check="pop returns the hit", expected=ids[0], got=hit.id, why=WHY)
     return what, (hit, c.hits.pop(i))
 
 
@@ -212,7 +211,7 @@ def test_match(p):
         if got != value:
             harness.code(f"value = match.{name}")
         harness.check(got == value, f"`{name}` of a match with several blocks disagrees with the blocks", check=f"match: {name}", expected=value, got=got,
-                      why="These coordinates place exons and introns on the genome.", priority=harness.HIGH)
+                      why="These coordinates place exons and introns on the genome.")
 
 
 def test_block(p):
@@ -234,7 +233,7 @@ def test_block(p):
     got = [str(part.query.seq), str(part.hit.seq), part.aln_annotation["similarity"], part.aln_span, part.query_strand, part.hit_strand, part.hit_id, part.query_id]
     want = [query[i:j], hit[i:j], marks[i:j], j - i, 1, -1, "gene", "read"]
     harness.check(got == want, "A slice of an alignment block holds other columns or labels than the block", check="block: slice", expected=want, got=got,
-                  why=WHY, priority=harness.HIGH)
+                  why=WHY)
     rows = [str(r.seq) for r in part.aln]
     harness.check(rows == want[:2], "The alignment of a sliced block differs from its rows", check="block: aln", expected=want[:2], got=rows, why=WHY)
 

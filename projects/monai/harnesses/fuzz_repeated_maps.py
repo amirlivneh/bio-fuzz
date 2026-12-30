@@ -60,7 +60,7 @@ def test_one_input(data: bytes) -> None:
     limit = 1e-4 * float(want.abs().max()) + 1e-6
     gradient = method in ("VanillaGrad", "GuidedBackpropGrad")
     harness.check(float((want - got).abs().max()) <= limit, "The gradient map of a class contains the maps of the classes before it" if gradient else f"{method} gives another map after a map for another class",
-                  check="repeated gradient map" if gradient else f"repeated map: {method}", expected=want, got=got, priority=harness.HIGH,
+                  check="repeated gradient map" if gradient else f"repeated map: {method}", expected=want, got=got,
                   why="VanillaGrad reads image.grad after the backward pass, but it never clears it. PyTorch adds each new gradient to image.grad, so the second map is the sum of both maps. "
                       "The first map that was returned changes too, because it shares the memory." if gradient else "")
 

@@ -114,7 +114,7 @@ def test_one_input(data: bytes) -> None:
     same = not refused and found.shape == expected.shape and np.allclose(found, expected, rtol=1e-4, atol=1e-3)
     harness.check(
         same, f"{reader} with to_gpu=True gives another image than without it ({mode})", check=f"gpu readers: {mode}", expected=str(expected.ravel()[:6]), got=found if refused else str(found.ravel()[:6]),
-        why=WHY.get(mode, "The option only promises faster loading, so the image has to stay the same."), priority=harness.HIGH if mode in ("scaled nifti", "compressed dicom") else harness.MID,
+        why=WHY.get(mode, "The option only promises faster loading, so the image has to stay the same."),
     )
 
 

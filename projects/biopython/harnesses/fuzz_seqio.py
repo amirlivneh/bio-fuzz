@@ -156,7 +156,7 @@ def test_one_input(data: bytes) -> None:
         handle = io.StringIO()
         AlignIO.write(AlignIO.read(io.StringIO(text), fmt), handle, fmt)
         harness.check(handle.getvalue() == text, f"Writing a {fmt} alignment that was just read gives a different file",
-                      check=f"{fmt} alignment stable", expected=text, got=handle.getvalue(), priority=harness.MID, why=WHY)
+                      check=f"{fmt} alignment stable", expected=text, got=handle.getvalue(), why=WHY)
         return
 
     text = write(records, fmt)
@@ -180,8 +180,7 @@ def test_one_input(data: bytes) -> None:
     text = write(back, fmt)  # the first write may normalize defaults; from here the file must not change
     again = write(read(text, fmt), fmt)
     harness.check(again == text, f"Writing {fmt} records that were just read gives a different file", check=f"{fmt} stable",
-                  expected=text if isinstance(text, str) else repr(text), got=again if isinstance(again, str) else repr(again),
-                  priority=harness.MID, why=WHY)
+                  expected=text if isinstance(text, str) else repr(text), got=again if isinstance(again, str) else repr(again), why=WHY)
 
     # tail draws: conversions and indexing
     extra = p.pick(["none", "convert", "index", "dict"])

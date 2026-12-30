@@ -94,8 +94,7 @@ def mode_image(p, gen):
     else:
         wrong = np.abs(found - want) > slack
     harness.check(not wrong.any(), f"{expression.split('(')[0][2:]} gives another result for a {kind} image than for the same image in float32", check=f"whole numbers: {name}",
-                  expected=want.round(3).tolist(), got=found.astype(float).round(3).tolist(), why=f"{WHY} {int(wrong.sum())} of {wrong.size} values are wrong.",
-                  priority=harness.HIGH if name == "ScaleIntensityRange" else harness.MID)
+                  expected=want.round(3).tolist(), got=found.astype(float).round(3).tolist(), why=f"{WHY} {int(wrong.sum())} of {wrong.size} values are wrong.")
 
 
 def mode_points(p, gen):
@@ -108,7 +107,7 @@ def mode_points(p, gen):
                  f"want = np.asarray({call.format('float32')})[1].astype(float)", "print(np.abs(found - want).max())", imports=IMPORTS)
     found, want = (np.asarray(T.AddExtremePointsChannel()(image.astype(k), label=label, sigma=sigma))[1].astype(float) for k in (kind, "float32"))
     harness.check(np.abs(found - want).max() < 1e-2, "AddExtremePointsChannel cuts the values of the point channel to whole numbers", check="whole numbers: AddExtremePointsChannel",
-                  expected=want.round(3).tolist(), got=found.tolist(), why="The channel should show the network a smooth spot at each extreme point. With a whole-number image, single pixels stay.", priority=harness.MID)
+                  expected=want.round(3).tolist(), got=found.tolist(), why="The channel should show the network a smooth spot at each extreme point. With a whole-number image, single pixels stay.")
 
 
 def mode_boxes(p, gen):

@@ -42,7 +42,7 @@ def translate(p, gen):
     strand = text if frame > 0 else text[::-1].translate(PAIRS)
     strand = strand[abs(frame) - 1:]
     want = "".join(letters[sum("TCAG".index(c) * 4 ** (2 - i) for i, c in enumerate(strand[k:k + 3]))] for k in range(0, len(strand) - 2, 3))
-    exact(str(DNA(text).translate(code, reading_frame=frame)), want, "translate gives another protein than the table of the genetic code", "translate: reading frame", WHY, priority=harness.HIGH)
+    exact(str(DNA(text).translate(code, reading_frame=frame)), want, "translate gives another protein than the table of the genetic code", "translate: reading frame", WHY)
 
 
 def definites(p, gen):
@@ -83,7 +83,7 @@ def compact(p, gen):
         call = {"full": "m", "copy": "m.copy()", "filter": f"m.filter({chosen!r})"}[step]
         harness.code(f"found = {call}.redundant_form().tolist()", "print(found)")
         made = {"full": lambda: m, "copy": m.copy, "filter": lambda: m.filter(chosen)}[step]()
-        equal(made.redundant_form(), full[np.ix_(pick, pick)] if step == "filter" else full, f"A compact symmetric matrix gives other values ({step})", f"compact matrix: {step}", why, priority=harness.HIGH)
+        equal(made.redundant_form(), full[np.ix_(pick, pick)] if step == "filter" else full, f"A compact symmetric matrix gives other values ({step})", f"compact matrix: {step}", why)
     elif step == "within":
         harness.code(f"found = m.within({chosen!r})['value'].tolist()", "print(found)")
         rows = sorted(pick)

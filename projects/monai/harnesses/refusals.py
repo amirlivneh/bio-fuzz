@@ -472,4 +472,4 @@ def documented_refusals(p):
             harness.feature("refusal error", "documented" if phrase in str(e) else "other")
     harness.check(not accepted, f"MONAI accepts a call that it documents as refused ({group}): {call}", check=f"refusal: {call}",
                   expected=f"an error that names {phrase!r}" if phrase else "an error", got="accepted",
-                  why="A documented refusal protects the user from a wrong analysis. A call that passes hides the mistake.", priority=harness.LOW)
+                  why="A documented refusal protects the user from a wrong analysis. A call that passes hides the mistake.")

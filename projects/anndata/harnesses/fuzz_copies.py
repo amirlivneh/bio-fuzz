@@ -41,11 +41,11 @@ def test_one_input(data: bytes) -> None:
     want = adata.copy()
     other = WAYS[way](adata)
     shapes = [list(want.shape), list(other.shape)]
-    harness.check(shapes[0] == shapes[1] and other.obs.shape == want.obs.shape, f"copy of {what} has another shape", check=f"copies: {way.split('(')[0]} of {what}", expected=shapes[0], got=shapes[1], why=WHY, priority=harness.MID)
+    harness.check(shapes[0] == shapes[1] and other.obs.shape == want.obs.shape, f"copy of {what} has another shape", check=f"copies: {way.split('(')[0]} of {what}", expected=shapes[0], got=shapes[1], why=WHY)
     found = adgen.differences(want, other.copy() if other.is_view else other, strict_dtypes=False)
-    harness.check(not found, f"copy of {what} holds other data", check=f"copies: {way.split('(')[0]} of {what}", expected="the data of adata.copy()", got=found[:4], why=WHY, priority=harness.MID)
+    harness.check(not found, f"copy of {what} holds other data", check=f"copies: {way.split('(')[0]} of {what}", expected="the data of adata.copy()", got=found[:4], why=WHY)
     if not view and "deepcopy" in way and isinstance(adata.X, np.ndarray) and adata.X.size:
-        harness.check(not np.shares_memory(adata.X, other.X), "copy.deepcopy shares the matrix with the original", check="copies: deepcopy shares data", expected="a matrix of its own", got="the same memory", why=WHY, priority=harness.MID)
+        harness.check(not np.shares_memory(adata.X, other.X), "copy.deepcopy shares the matrix with the original", check="copies: deepcopy shares data", expected="a matrix of its own", got="the same memory", why=WHY)
 
 
 if __name__ == "__main__":

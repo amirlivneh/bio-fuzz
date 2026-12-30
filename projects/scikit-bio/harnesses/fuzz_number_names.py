@@ -67,11 +67,11 @@ def test_one_input(data: bytes) -> None:
             if kind == "text":
                 raise
             harness.code(*code, imports=IMPORTS)
-            harness.check(False, f"{name} fails when the samples have numbers as names", check=f"number names: {name}", expected="the values for samples named by text", got=repr(e)[:200], why=WHY, priority=harness.MID)
+            harness.check(False, f"{name} fails when the samples have numbers as names", check=f"number names: {name}", expected="the values for samples named by text", got=repr(e)[:200], why=WHY)
         values.append(np.asarray(space["value"], dtype=float))
     harness.code(*code, "print(value)", imports=IMPORTS)
     a, b = values
-    harness.check(a.shape == b.shape and np.allclose(a, b, rtol=1e-4, atol=1e-6, equal_nan=True), f"{name} gives other values when the samples have numbers as names", check=f"number names: {name}", expected=a.ravel()[:6].tolist(), got=b.ravel()[:6].tolist(), why=WHY, priority=harness.MID)
+    harness.check(a.shape == b.shape and np.allclose(a, b, rtol=1e-4, atol=1e-6, equal_nan=True), f"{name} gives other values when the samples have numbers as names", check=f"number names: {name}", expected=a.ravel()[:6].tolist(), got=b.ravel()[:6].tolist(), why=WHY)
 
 
 if __name__ == "__main__":

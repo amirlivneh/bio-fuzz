@@ -585,7 +585,7 @@ def wrap_wishbone(p, adata, X0, pca, why):
                   check="wishbone: stored results", expected=want, got=adata.obs["trajectory_wishbone"].to_numpy(), why=why)
     if isinstance(num, list):
         harness.check(list(sent["num_waypoints"]) == present, "sc.external.tl.wishbone keeps only the waypoints that are not in the data, although it says that it removes those",
-                      check="wishbone: waypoints in the data are kept", expected=present, got=sent["num_waypoints"], priority=harness.MID,
+                      check="wishbone: waypoints in the data are kept", expected=present, got=sent["num_waypoints"],
                       why="With one unknown name in the list, the trajectory is computed from that unknown name alone and every waypoint the user chose is dropped.")
 
 

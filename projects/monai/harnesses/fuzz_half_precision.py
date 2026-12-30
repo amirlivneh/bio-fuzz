@@ -83,11 +83,11 @@ def test_one_input(data: bytes) -> None:
     full, low = space["full"], space["half"]
     a, b = full.item(), low.item()
     room = 0.02 if kind == "half" else 0.1
-    harness.check(abs(a - b) <= room * abs(a) + room, f"{name} is wrong for a half-precision prediction", check=f"half precision: {name}", expected=a, got=b, why=WHY, priority=harness.HIGH)
+    harness.check(abs(a - b) <= room * abs(a) + room, f"{name} is wrong for a half-precision prediction", check=f"half precision: {name}", expected=a, got=b, why=WHY)
     if mode == "loss":
         grads = [torch.autograd.grad(x, space["scores"], retain_graph=True)[0].abs().sum().item() for x in (full, low)]
         harness.code("sizes = [torch.autograd.grad(x, scores, retain_graph=True)[0].abs().sum().item() for x in (full, half)]", "print(sizes)")
-        harness.check(abs(grads[0] - grads[1]) <= 0.2 * grads[0], f"{name} has a wrong gradient for a half-precision prediction", check=f"half precision gradient: {name}", expected=grads[0], got=grads[1], why=WHY, priority=harness.MID)
+        harness.check(abs(grads[0] - grads[1]) <= 0.2 * grads[0], f"{name} has a wrong gradient for a half-precision prediction", check=f"half precision gradient: {name}", expected=grads[0], got=grads[1], why=WHY)
 
 
 if __name__ == "__main__":

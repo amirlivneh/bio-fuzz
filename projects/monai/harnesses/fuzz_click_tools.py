@@ -62,7 +62,7 @@ def mode_two_images(p):
     ]
     want, got = run(lines, EDIT)
     harness.check(got == want, "AddRandomGuidanceDeepEditd replaces the clicks of an image with the clicks of the image before it", check="clicks of another image",
-                  expected=want, got=got, priority=harness.HIGH,
+                  expected=want, got=got,
                   why="The transform keeps its clicks in self.guidance and returns that dictionary even if it adds no click. "
                       "In a training run most images then get clicks that belong to another image, without a warning.")
 
@@ -85,7 +85,7 @@ def mode_resampled(p):
     ]
     want, got = run(lines, EDIT)
     harness.check(all(abs(g - w) <= 2.5 for g, w in zip(got, want)), "The DeepEdit transforms put a click at another place if the image is resampled first",
-                  check="click after resampling", expected=want, got=got, priority=harness.HIGH,
+                  check="click after resampling", expected=want, got=got,
                   why="AddGuidanceFromPointsDeepEditd scales the click from the original size to the current size. ResizeGuidanceMultipleLabelDeepEditd then scales it "
                       "from the original size again, so the first factor counts twice. The model segments at a place that the user did not click.")
 
@@ -113,7 +113,7 @@ def mode_edge_windows(p):
     ]
     want, got = run(lines, WINDOWS)
     harness.check(got == want, "point_based_window_inferer gives the network windows that are too small or empty if a click is near the edge", check="click window size",
-                  expected=want, got=got, priority=harness.MID,
+                  expected=want, got=got,
                   why="With center_only=False the function takes three windows per click and axis. It does not move a window that crosses the edge back into the image. "
                       "A network that needs the size roi_size fails, or its output covers the wrong voxels.")
 
@@ -130,8 +130,7 @@ def mode_whole_axis(p):
         "got = [size for i, size in enumerate(windows) if size not in windows[:i]]",
     ]
     want, got = run(lines, WINDOWS)
-    harness.check(got == want, "point_based_window_inferer does not accept a roi_size of -1 for a whole axis", check="click window whole axis", expected=want, got=got,
-                  priority=harness.MID, why="The documentation says that a value of None or below 1 means the size of the image. The function gives the network an empty window instead.")
+    harness.check(got == want, "point_based_window_inferer does not accept a roi_size of -1 for a whole axis", check="click window whole axis", expected=want, got=got, why="The documentation says that a value of None or below 1 means the size of the image. The function gives the network an empty window instead.")
 
 
 def mode_restore_slice(p):
@@ -158,8 +157,7 @@ def mode_restore_slice(p):
         "    got = f'{type(error).__name__}: {error}'",
     ]
     want, got = run(lines, GROW)
-    harness.check(got == want, "RestoreLabeld with restore_spacing=False does not put a slice back into its volume", check="restore a slice", expected=want, got=got,
-                  priority=harness.MID, why="The code that restores the slice uses a variable that only the code for the spacing sets. Each 2-D prediction fails with this documented option.")
+    harness.check(got == want, "RestoreLabeld with restore_spacing=False does not put a slice back into its volume", check="restore a slice", expected=want, got=got, why="The code that restores the slice uses a variable that only the code for the spacing sets. Each 2-D prediction fails with this documented option.")
 
 
 def mode_tall_scan(p):
@@ -174,7 +172,7 @@ def mode_tall_scan(p):
     ]
     want, got = run(lines, GROW)
     harness.check(got == want, "SpatialCropGuidanced with a 2-D size cuts off the last slices of a scan that has more slices than rows", check="tall scan slices", expected=want,
-                  got=got, priority=harness.MID,
+                  got=got,
                   why="The comment in the code says that a 2-D size keeps all slices. The code takes the height of the image as the number of slices. "
                       "A click on a slice that is cut off is then outside the image, without a warning.")
 

@@ -63,7 +63,7 @@ def regex(p, gen):
     keep = [i for i in range(len(text)) if i not in skip]
     want = [[keep[m.start(g)], keep[m.end(g) - 1] + 1] for m in re.finditer(pattern, "".join(text[i] for i in keep)) for g in range(1, re.compile(pattern).groups + 1) if m.group(g)]  # a group that takes no part has no place
     found = [[int(x.start), int(x.stop)] for x in DNA(text).find_with_regex(pattern, ignore=skip or None)]
-    exact(found, want, "find_with_regex gives places where the pattern does not match", "find_with_regex: places", "A motif is reported at a place where it is not.", priority=harness.MID)
+    exact(found, want, "find_with_regex gives places where the pattern does not match", "find_with_regex: places", "A motif is reported at a place where it is not.")
 
 
 def sources(p, gen):
@@ -84,7 +84,7 @@ def sources(p, gen):
         skbio.io.write((DNA(s, {"id": i, "description": ""}) for s, i in zip(rows, names)), format="fasta", into=file, **options)
         raw = "".join(file).encode() if place == "list" else file.getvalue() if place == "bytes" else Path(file).read_bytes()
         if pack == "gzip":
-            exact(zlib.decompressobj(31).decompress(raw).decode(), text, "A file written with compression='gzip' lost its content", "sources: written gzip file", "The results are gone, and nothing says so.", priority=harness.HIGH)
+            exact(zlib.decompressobj(31).decompress(raw).decode(), text, "A file written with compression='gzip' lost its content", "sources: written gzip file", "The results are gone, and nothing says so.")
         exact(unpack(raw).decode(), text, "The file has other text than the records", "sources: written text", WHY)
         back = list(skbio.io.read(file if place != "bytes" else io.BytesIO(raw), format="fasta", constructor=DNA))
         exact([[str(s), s.metadata["id"]] for s in back], [list(x) for x in zip(rows, names)], "A source gives other sequences than were written", "sources: sequences", WHY)

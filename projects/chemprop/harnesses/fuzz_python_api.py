@@ -75,8 +75,8 @@ RXNS = ["[CH3:1][OH:2]>>[CH2:1]=[O:2]", "[C:1][C:2]>>[C:1]=[C:2]", "[CH3:1][Cl:2
 IMPORTS = ["import numpy as np", "import torch", "from chemprop import data, featurizers, models, nn"]
 
 
-def check(cond, summary, name, expected=None, got=None, why="A user's script reads this value and works with it.", priority=harness.MID):
-    harness.check(cond, summary, check=name, expected=expected, got=got, why=why, priority=priority)
+def check(cond, summary, name, expected=None, got=None, why="A user's script reads this value and works with it."):
+    harness.check(cond, summary, check=name, expected=expected, got=got, why=why)
 
 
 def refuses(what, name, errors, call, wrong_errors=(Exception,)):
@@ -90,11 +90,11 @@ def refuses(what, name, errors, call, wrong_errors=(Exception,)):
         raise
     except wrong_errors as exc:
         check(False, f"{what} fails with {type(exc).__name__} instead of the documented error", name,
-              expected=" or ".join(e.__name__ for e in errors), got=f"{type(exc).__name__}: {exc}", priority=harness.LOW,
+              expected=" or ".join(e.__name__ for e in errors), got=f"{type(exc).__name__}: {exc}",
               why="A script that catches the documented error does not catch this one.")
     else:
         check(False, f"{what} is accepted although chemprop documents it as an error", name,
-              expected=" or ".join(e.__name__ for e in errors), got=repr(got)[:200], priority=harness.LOW,
+              expected=" or ".join(e.__name__ for e in errors), got=repr(got)[:200],
               why="The mistake goes unnoticed and the result is built from wrong input.")
 
 
@@ -298,7 +298,7 @@ def mode_models(p):
                     lambda: model(batch.bmg, wrong), wrong_errors=(Exception,)) if d_vd else None
     if error is not None:
         check(pretty_shape(wrong.shape) in str(error), "The shape error does not name the shape it got", "shape error text", pretty_shape(wrong.shape),
-              str(error), priority=harness.LOW)
+              str(error))
 
     # training without an epoch limit, then validate and test on the same data
     model.train()
@@ -413,10 +413,10 @@ def mode_pieces(p):
     check(list(_Colors.values()) == ["red", "blue"] and dict(_Colors.items()) == {"RED": "red", "BLUE": "blue"} and _Colors.get("red") is _Colors.RED,
           "EnumMapping does not list its values and items", "enum mapping", ["red", "blue"], list(_Colors.values()))
     shape = tuple(p.int(0, 9) for _ in range(p.int(1, 3)))
-    check(pretty_shape(shape) == " x ".join(str(s) for s in shape), "pretty_shape does not join the sizes", "pretty shape", shape, pretty_shape(shape), priority=harness.LOW)
+    check(pretty_shape(shape) == " x ".join(str(s) for s in shape), "pretty_shape does not join the sizes", "pretty shape", shape, pretty_shape(shape))
     usage = get_memory_usage()
     check(usage.startswith("Memory usage: ") and usage.endswith(" MB") and float(usage.split()[2]) > 0, "get_memory_usage does not report megabytes",
-          "memory usage text", "Memory usage: N MB", usage, priority=harness.LOW)
+          "memory usage text", "Memory usage: N MB", usage)
     values = [p.int(0, 9) for _ in range(p.int(1, 4))]
     got = parallel_execute(lambda x=0, scale=1: x * scale, func_kwargs=[{"x": v, "scale": 3} for v in values])
     check(got == [3 * v for v in values], "parallel_execute with keyword arguments only gives other results than direct calls", "parallel execute", [3 * v for v in values], got)
@@ -437,11 +437,11 @@ def mode_pieces(p):
     refuses("ScaleTransform with a mean and a scale of different lengths", "scale transform shapes", (ValueError,), lambda: ScaleTransform([0.0, 1.0], [1.0]))
     loss = NLogProbEnrichment(n1=10, n2=20, method="score")
     check("n1=10" in loss.extra_repr() and "'score'" in loss.extra_repr(), "The enrichment loss does not show its settings", "loss text", "n1=10, method='score'",
-          loss.extra_repr(), priority=harness.LOW)
+          loss.extra_repr())
     ones = torch.ones(2)
     refuses("The enrichment statistic with an unknown method", "enrichment method", (ValueError,),
             lambda: NLogProbEnrichment.get_zstats(ones, ones, ones, 1, 1, "no_such_method"))
-    check(isinstance(MSE().extra_repr(), str), "A metric has no text form", "metric text", priority=harness.LOW)
+    check(isinstance(MSE().extra_repr(), str), "A metric has no text form", "metric text")
 
     # calibrator settings outside their documented range
     bad = p.pick([-0.5, 1.5, 2.0])
@@ -532,7 +532,7 @@ def mode_commands(p):
         except SystemExit as exc:
             outcome = None if exc.code == 2 else f"exit code {exc.code}"
         check(outcome is None, "chemprop accepts a file type or argument list that it documents as invalid", "invalid file type refused", "a usage error",
-              f"{shown(argv)}: {outcome}", priority=harness.LOW, why="chemprop's own checks name this as an error, so the command must not run.")
+              f"{shown(argv)}: {outcome}", why="chemprop's own checks name this as an error, so the command must not run.")
 
     if case == "predict default":
         argv = ["predict", *base, "--model-paths", str(model)]

@@ -326,7 +326,7 @@ def shuffled(p, gen):
     harness.check(all(sets), "shuffle loses the name of a tip", check="shuffle: names", why=WHY)
     exact(still, [[]] * n, "shuffle(names=...) also moves names that are not in the list", "shuffle: other names", WHY)
     harness.check(not any(wrong), "cophenet of a shuffled tree differs from the sum of the branches", check="shuffle: cophenet", why=WHY)
-    exact(found, [tip] * n, "In a loop over shuffle(n=...), find gives another tip from the second round on", "shuffle: find", "Permutation tests that look up species by name use the values of other species, so the p-values are wrong.", priority="high")
+    exact(found, [tip] * n, "In a loop over shuffle(n=...), find gives another tip from the second round on", "shuffle: find", "Permutation tests that look up species by name use the values of other species, so the p-values are wrong.")
 
 
 def shared(p, gen):

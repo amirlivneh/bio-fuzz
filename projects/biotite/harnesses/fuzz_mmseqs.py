@@ -60,8 +60,8 @@ MMSEQS_HELP = ("MMseqs2 (Many against Many sequence searching) is an open-source
                "© Martin Steinegger (martin.steinegger@snu.ac.kr)\n\nusage: mmseqs <command> [<args>]\n")
 
 
-def check(cond, summary, name, expected=None, got=None, priority=harness.HIGH):
-    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=WHY, priority=priority)
+def check(cond, summary, name, expected=None, got=None):
+    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=WHY)
 
 
 # --------------------------------------------------------------------------- the stand-in
@@ -348,7 +348,7 @@ def test_one_input(data: bytes) -> None:
     rest = [r for r in rest if os.path.basename(r) != "work"]  # the folder given as tmp_dir is the user's own
     if not refused[0]:
         check(not rest, "A finished MMseqs2 or Foldseek workflow leaves temporary files or folders behind after its objects are gone", "temporary files removed", [],
-              [os.path.basename(r) for r in rest[:6]], harness.LOW)
+              [os.path.basename(r) for r in rest[:6]])
 
 
 def commands(world):
@@ -369,8 +369,7 @@ def mode_sequences(p, world, refused):
     app = mm.MMseqsApp()
     with harness.rejects(ValueError, strict=True) as r:
         db = mm.create_database_from_sequences(app, given)
-    check(r.ok == (kind != "mixed"), "A mix of protein and nucleotide sequences is accepted, or sequences of one kind are refused", "sequences: one kind", kind != "mixed", r.ok,
-          harness.MID)
+    check(r.ok == (kind != "mixed"), "A mix of protein and nucleotide sequences is accepted, or sequences of one kind are refused", "sequences: one kind", kind != "mixed", r.ok)
     if not r.ok:
         refused[0] = True
         return
@@ -385,11 +384,10 @@ def mode_sequences(p, world, refused):
     if p.bool():
         sub = app.create_sub_db(db, db).result()
         app.create_index(sub, **({"k": 5} if p.bool() else {})).result()
-        check(mm.get_sequences_from_database(app, sub) == want, "A sub-database does not give its sequences", "sequences: sub-database", want, priority=harness.MID)
+        check(mm.get_sequences_from_database(app, sub) == want, "A sub-database does not give its sequences", "sequences: sub-database", want)
         target = Path(fakeproc.own_tempdir(), "out.fasta")
         path = app.convert_to_fasta(db, target).result()
-        check(path == target and fakeproc.read_fasta(target.read_text()) == list(texts.items()), "convert_to_fasta does not write to the given path", "sequences: FASTA path",
-              priority=harness.MID)
+        check(path == target and fakeproc.read_fasta(target.read_text()) == list(texts.items()), "convert_to_fasta does not write to the given path", "sequences: FASTA path")
         target.unlink()
 
 
@@ -460,14 +458,13 @@ def mode_search(p, world, refused):
     with harness.rejects(ValueError, strict=True) as r:
         future = (app.search_reciprocal_best_hits if how == "rbh" else app.search)(query_db, target_db, **kwargs, **extra)
     check(r.ok != invalid, "An asymmetric matrix or a positive gap penalty is accepted, or valid scoring is refused", "search: scoring accepted", not invalid,
-          "accepted" if r.ok else repr(r.error), harness.MID)
+          "accepted" if r.ok else repr(r.error))
     if not r.ok:
         refused[0] = True
         return
     alignment_db = future.result()
     check_scoring(world.log[-1], kwargs, want, matrix_text[0])
-    check(alignment_db.query_db is query_db and alignment_db.target_db is target_db, "The alignment database does not refer to its query and target database", "search: databases",
-          priority=harness.MID)
+    check(alignment_db.query_db is query_db and alignment_db.target_db is target_db, "The alignment database does not refer to its query and target database", "search: databases")
     if how == "search+align":
         alignment_db = app.align(alignment_db, **({"a": None} if p.bool() else {})).result()
     hits = world.hits
@@ -479,7 +476,7 @@ def mode_search(p, world, refused):
     for bad in ([], ["query", "query"]):
         try:
             mm.get_alignment_table(app, alignment_db, bad)
-            check(False, "get_alignment_table accepts no column or the same column twice", "search: columns refused", priority=harness.LOW)
+            check(False, "get_alignment_table accepts no column or the same column twice", "search: columns refused")
         except ValueError:
             pass
     unique = len({(h["query"], h["target"]) for h in hits}) == len(hits)
@@ -500,7 +497,7 @@ def mode_search(p, world, refused):
         tsv = app.create_tsv(alignment_db).result()
         rows = [line.split("\t") for line in Path(tsv.name).read_text().splitlines()]
         tsv.close()
-        check(rows == [[h["query"], h["target"], h["bits"]] for h in hits], "create_tsv does not return the table that the program wrote", "search: tsv", priority=harness.MID)
+        check(rows == [[h["query"], h["target"], h["bits"]] for h in hits], "create_tsv does not return the table that the program wrote", "search: tsv")
 
 
 def mode_cluster(p, world, refused):
@@ -515,10 +512,10 @@ def mode_cluster(p, world, refused):
         future = (app.cluster_linear if linear else app.cluster)(db, **kwargs, **({"min_seq_id": 0.5, "c": 0.8} if p.bool() else {}))
     if not r.ok:
         refused[0] = True
-        check(invalid, "Valid scoring is refused", "search: scoring accepted", priority=harness.MID)
+        check(invalid, "Valid scoring is refused", "search: scoring accepted")
         return
     cluster_db = future.result()
-    check(cluster_db.sequence_db is db, "The cluster database does not refer to its sequence database", "cluster: database", priority=harness.MID)
+    check(cluster_db.sequence_db is db, "The cluster database does not refer to its sequence database", "cluster: database")
     got = mm.get_clusters(app, cluster_db)
     commands(world)
     harness.note("clusters the program reports", world.clusters)
@@ -559,7 +556,7 @@ def mode_msa(p, world, refused):
         alignment_db = app.search(query_db, target_db).result()
         try:
             app.result_to_msa(alignment_db, msa_format_mode=mm.MSAFormatMode.STOCKHOLM)
-            check(False, "result_to_msa accepts the Stockholm format, which gives no database", "msa: Stockholm refused", priority=harness.LOW)
+            check(False, "result_to_msa accepts the Stockholm format, which gives no database", "msa: Stockholm refused")
         except ValueError:
             pass
         msa_db = app.result_to_msa(alignment_db, **({"msa_format_mode": mm.MSAFormatMode.A3M} if p.bool() else {})).result()
@@ -601,7 +598,7 @@ def mode_msa(p, world, refused):
     with harness.rejects(ValueError, strict=True) as r:
         msa_db = mm.create_database_from_msa(app, msa)
     check(r.ok == valid, "An identifier with a space or an empty list of alignments is accepted, or valid alignments are refused", "msa: accepted", valid,
-          "accepted" if r.ok else repr(r.error), harness.MID)
+          "accepted" if r.ok else repr(r.error))
     if not r.ok:
         refused[0] = True
         return
@@ -635,7 +632,7 @@ def mode_profile(p, world, refused):
         check(table.shape == want.shape and (table == want).all(), "The position-specific scores are not those of the PSSM table", "profile: scores", want.tolist(), table.tolist())
     for convert in (app.profile_to_sequences, app.profile_to_consensus):
         got = mm.get_sequences_from_database(app, convert(profile_db).result())
-        check(got == {k.split()[0]: v for k, v in queries.items()}, "The sequences of a profile are not read back", "profile: sequences", priority=harness.MID)
+        check(got == {k.split()[0]: v for k, v in queries.items()}, "The sequences of a profile are not read back", "profile: sequences")
     alignment_db = app.search(profile_db, target_db, **({"num_iterations": 2} if p.bool() else {})).result()
     if len({(h["query"], h["target"]) for h in world.hits}) == len(world.hits):
         alignments = mm.get_alignments(app, alignment_db)
@@ -659,12 +656,11 @@ def mode_foldseek(p, world, refused):
     valid = all(" " not in k and "/" not in k for k in structures)
     with harness.rejects(ValueError, strict=True) as r:
         db = mm.create_database_from_structures(app, structures, **({"threads": 1} if p.bool() else {}))
-    check(r.ok == valid, "An identifier with a space or a slash is accepted, or valid identifiers are refused", "foldseek: identifiers", valid, "accepted" if r.ok else repr(r.error),
-          harness.MID)
+    check(r.ok == valid, "An identifier with a space or a slash is accepted, or valid identifiers are refused", "foldseek: identifiers", valid, "accepted" if r.ok else repr(r.error))
     if not r.ok:
         refused[0] = True
         return
-    check(world.log[0].options.get("--chain-name-mode") == "1", "createdb does not get the chain name mode", "foldseek: chain names", priority=harness.MID)
+    check(world.log[0].options.get("--chain-name-mode") == "1", "createdb does not get the chain name mode", "foldseek: chain names")
     for name, atoms in structures.items():
         text = next((t for path, t in world.files.items() if Path(path).name == f"{name}.cif"), None)
         check(text is not None, "A structure is not handed to Foldseek under its identifier", "foldseek: file names", name, list(world.files))
@@ -685,10 +681,10 @@ def mode_foldseek(p, world, refused):
         text = {"p0": protein(p)}
         weights = app.databases("ProstT5").result() if p.bool() else None
         sequence_db = mm.create_database_from_sequences(app, text, prostt5_weights=weights)
-        check(mm.get_sequences_from_database(app, sequence_db) == text, "Sequences given to Foldseek are not read back", "foldseek: sequence database", text, priority=harness.MID)
+        check(mm.get_sequences_from_database(app, sequence_db) == text, "Sequences given to Foldseek are not read back", "foldseek: sequence database", text)
         try:
             mm.create_database_from_sequences(app, {"n": seq.NucleotideSequence("ACGT")})
-            check(False, "Foldseek accepts nucleotide sequences", "foldseek: nucleotides refused", priority=harness.LOW)
+            check(False, "Foldseek accepts nucleotide sequences", "foldseek: nucleotides refused")
         except TypeError:
             pass
     else:
@@ -725,22 +721,22 @@ def mode_databases(p, world, refused):
     if what == "version":
         harness.code("print(app.version)  # `mmseqs --version` prints its help text, which holds 'doi:10.1038/nbt.3988' before 'MMseqs2 Version: 15-6f452+ds-2'")
         version = str(app.version)
-        check(version.startswith("15"), "LocalApp.version of MMseqs2 is a number from the citation in the help text, not the version", "version: mmseqs", "15", version, harness.LOW)
+        check(version.startswith("15"), "LocalApp.version of MMseqs2 is a number from the citation in the help text, not the version", "version: mmseqs", "15", version)
         return
     db = mm.create_database_from_sequences(app, texts)
     if what == "mix":
         other = mm.FoldseekApp()
-        check(db.is_compatible_with(app) and not db.is_compatible_with(other), "is_compatible_with does not tell the two programs apart", "databases: compatible", priority=harness.MID)
+        check(db.is_compatible_with(app) and not db.is_compatible_with(other), "is_compatible_with does not tell the two programs apart", "databases: compatible")
         try:
             other.convert_to_fasta(db)
-            check(False, "A database of MMseqs2 is accepted by Foldseek", "databases: other program refused", priority=harness.MID)
+            check(False, "A database of MMseqs2 is accepted by Foldseek", "databases: other program refused")
         except ValueError:
             refused[0] = True
         return
     if what == "path":
         folder = Path(fakeproc.own_tempdir(), "mine", "db")
         own = mm.SequenceDatabase(app, folder, suffix=p.pick(["", "_x"]))
-        check(own.path == folder and folder.is_dir() and own.name.parent == folder, "A database with a given path is not placed there", "databases: path", priority=harness.MID)
+        check(own.path == folder and folder.is_dir() and own.name.parent == folder, "A database with a given path is not placed there", "databases: path")
         shutil.rmtree(folder.parent)
         return
     files = sorted(f.name for f in db.path.iterdir())
@@ -761,20 +757,19 @@ def mode_databases(p, world, refused):
         with harness.rejects(FileExistsError, strict=True) as r:
             result = db.copy(destination, force=force) if what == "copy" else db.move(destination, force=force)
         allowed = force or exists in ("no", "empty")
-        check(r.ok == allowed, "A destination that exists is overwritten without force, or a free destination is refused", "databases: destination", allowed, r.ok, harness.MID)
+        check(r.ok == allowed, "A destination that exists is overwritten without force, or a free destination is refused", "databases: destination", allowed, r.ok)
         if not r.ok:
-            check(source.is_dir() and sorted(f.name for f in source.iterdir()) == files, "A refused copy or move changes the database", "databases: refused keeps source",
-                  priority=harness.MID)
+            check(source.is_dir() and sorted(f.name for f in source.iterdir()) == files, "A refused copy or move changes the database", "databases: refused keeps source")
             return
         moved = result if what == "copy" else db
         check(moved.path == destination and sorted(f.name for f in destination.iterdir()) == files, "The copied or moved database does not hold the files of the database",
               "databases: files", files, sorted(f.name for f in destination.iterdir()) if destination.is_dir() else None)
         check(source.exists() == (what == "copy"), "A copy removes the source, or a move keeps it", "databases: source", what == "copy", source.exists())
         check(moved.name == destination / "database", "The name of a copied or moved database is not inside its new folder", "databases: name", str(destination / "database"),
-              str(moved.name), harness.MID)
+              str(moved.name))
         del moved, result
         gc.collect()
-        check(destination.is_dir(), "A copied or moved database is removed together with the temporary database it came from", "databases: kept", priority=harness.MID)
+        check(destination.is_dir(), "A copied or moved database is removed together with the temporary database it came from", "databases: kept")
     finally:
         if destination.is_dir():
             shutil.rmtree(destination)

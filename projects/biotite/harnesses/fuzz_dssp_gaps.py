@@ -78,11 +78,11 @@ def test_one_input(data: bytes) -> None:
         finally:
             os.chdir(before)
     if missing:
-        harness.check(space["found"] == space["expected"], SUMMARY, check="dssp gaps: number of residues", expected=space["expected"], got=space["found"], why=WHY, priority=harness.HIGH)
+        harness.check(space["found"] == space["expected"], SUMMARY, check="dssp gaps: number of residues", expected=space["expected"], got=space["found"], why=WHY)
         return
     found = "".join(DsspElement.to_symbols(space["result"]))
     expected = "".join(letters).replace(" ", "C")
-    harness.check(found == expected, "DsspApp gives other values than DSSP writes", check="dssp gaps: letters", expected=expected, got=found, priority=harness.HIGH)
+    harness.check(found == expected, "DsspApp gives other values than DSSP writes", check="dssp gaps: letters", expected=expected, got=found)
 
 
 if __name__ == "__main__":

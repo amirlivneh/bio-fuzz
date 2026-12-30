@@ -43,11 +43,11 @@ def test_one_input(data: bytes) -> None:
     found, expected = space["found"], space["expected"]
     swapped = np.abs(found[:, ::-1] - expected).max() < 0.1
     harness.check(not swapped, "ExtractHEStains swaps hematoxylin and eosin, so NormalizeHEStains colors nuclei pink and other tissue blue", check="stain order",
-                  expected=expected.round(3), got=found.round(3), priority=harness.HIGH,
+                  expected=expected.round(3), got=found.round(3),
                   why="The matrix holds absorbed light, not visible color. Hematoxylin looks blue because it absorbs much red light, so its red/blue ratio in the matrix is the higher one. "
                       "ExtractHEStains takes the column with the lower ratio as hematoxylin. The default target_he of NormalizeHEStains has the opposite order, so the two stains change places.")
     harness.check(np.abs(found - expected).max() < 0.1, "ExtractHEStains does not find the two stains of an image", check="stain colors", expected=expected.round(3), got=found.round(3),
-                  why="Each pixel has one stain only, and there is no noise.", priority=harness.MID)
+                  why="Each pixel has one stain only, and there is no noise.")
 
 
 if __name__ == "__main__":

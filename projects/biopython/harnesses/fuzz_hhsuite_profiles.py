@@ -90,7 +90,7 @@ def test_one_input(data: bytes) -> None:
         exec("\n".join(lines), space)  # noqa: S102 -- source from the lines above
     except (ValueError, TypeError, RuntimeError) as error:
         space["found"], space["expected"] = f"{type(error).__name__}: {error}", expected
-    harness.check(space["found"] == expected, SUMMARY[part], check=f"hhsuite profiles: {part}", expected=expected, got=space["found"], why=WHY[part], priority=harness.HIGH if part in ("SearchIO insertions", "complete") else harness.MID)
+    harness.check(space["found"] == expected, SUMMARY[part], check=f"hhsuite profiles: {part}", expected=expected, got=space["found"], why=WHY[part])
 
 
 if __name__ == "__main__":

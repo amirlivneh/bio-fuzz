@@ -46,14 +46,13 @@ with harness.instrumented_imports("Bio"):
 
 warnings.filterwarnings("ignore")
 
-HIGH, MID, LOW = harness.HIGH, harness.MID, harness.LOW
 WHY = "The harness built the data, so the expected value follows from the data alone."
 WORK = tempfile.mkdtemp(prefix="fuzz_seq_tools_")
 DNA = "ACGT"
 
 
-def check(cond, summary, name, expected=None, got=None, priority=HIGH, why=WHY):
-    harness.check(bool(cond), summary, check=name, expected=expected, got=got, priority=priority, why=why)
+def check(cond, summary, name, expected=None, got=None, why=WHY):
+    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=why)
 
 
 def fresh():
@@ -106,7 +105,7 @@ def mode_sff(p):
             written = SffWriter(handle, index=use_index, xml=xml).write_file(iter(records) if as_iterator else records)
     if not r.ok:
         return
-    check(written == count, "SffWriter.write_file returns another number than the records it was given", "sff: count", count, written, MID)
+    check(written == count, "SffWriter.write_file returns another number than the records it was given", "sff: count", count, written)
     back = list(SeqIO.parse(path, "sff"))
     check([b.id for b in back] == [x[0] for x in plain], "An SFF file reads back with other read names than were written", "sff: names", [x[0] for x in plain], [b.id for b in back])
     for b, (name, seq, quals, values, index, left, right, a_left, a_right) in zip(back, plain):
@@ -122,7 +121,7 @@ def mode_sff(p):
         start = max(left, a_left)
         end = min(x for x in (right or len(seq), a_right or len(seq)))
         want_case = seq[:start].lower() + seq[start:end].upper() + seq[max(start, end):].lower() if end > start else seq.lower()
-        check(str(b.seq) == want_case, "The case of an SFF read does not mark the bases outside its clip points", "sff: case marks the clips", want_case, str(b.seq), MID)
+        check(str(b.seq) == want_case, "The case of an SFF read does not mark the bases outside its clip points", "sff: case marks the clips", want_case, str(b.seq))
     trimmed = list(SeqIO.parse(path, "sff-trim"))
     for t, b in zip(trimmed, back):
         inner = "".join(c for c in str(b.seq) if c.isupper())
@@ -135,7 +134,7 @@ def mode_sff(p):
     elif not use_index:
         with open(path, "rb") as handle, harness.rejects(ValueError) as r:
             ReadRocheXmlManifest(handle)
-        check(not r.ok, "ReadRocheXmlManifest returns a manifest from a file that has no index block", "sff: no manifest", "ValueError", "a manifest", LOW)
+        check(not r.ok, "ReadRocheXmlManifest returns a manifest from a file that has no index block", "sff: no manifest", "ValueError", "a manifest")
     names = [x[0] for x in plain]
     if len(set(names)) == len(names):
         for fmt in ("sff", "sff-trim"):
@@ -147,23 +146,23 @@ def mode_sff(p):
             check(str(got.seq) == str(source.seq) and got.letter_annotations == source.letter_annotations, "SeqIO.index of an SFF file returns another read than the file holds under that name",
                   "sff: indexed read", str(source.seq), str(got.seq))
             raw = indexed.get_raw(pick)
-            check(pick.encode() in raw and len(raw) % 8 == 0, "get_raw of an SFF index does not return one whole read", "sff: raw read", priority=MID)
+            check(pick.encode() in raw and len(raw) % 8 == 0, "get_raw of an SFF index does not return one whole read", "sff: raw read")
             indexed.close()
     else:
         with harness.rejects(ValueError) as r:
             SeqIO.index(path, "sff")
-        check(not r.ok, "SeqIO.index accepts an SFF file with two reads of the same name", "sff: duplicate names", "ValueError", "an index", MID)
+        check(not r.ok, "SeqIO.index accepts an SFF file with two reads of the same name", "sff: duplicate names", "ValueError", "an index")
     # The same file through an open handle that the reader must not close.
     with open(path, "rb") as handle:
         again = [str(rec.seq) for rec in SffIterator(handle)]
-    check(again == [str(b.seq) for b in back], "SffIterator on an open handle gives other reads than SeqIO.parse on the path", "sff: handle and path", priority=MID)
+    check(again == [str(b.seq) for b in back], "SffIterator on an open handle gives other reads than SeqIO.parse on the path", "sff: handle and path")
     out = io.BytesIO()
     SeqIO.write(back, out, "sff")
     with open(path, "rb") as handle:
         original = handle.read()
     if use_index and not xml:
         check(out.getvalue() == original, "Reads read from an SFF file are written as another file", "sff: stable file", len(original) - len(Bio.__version__),
-              len(out.getvalue()) - len(Bio.__version__), MID)  # the file holds the version of Biopython that wrote it
+              len(out.getvalue()) - len(Bio.__version__))  # the file holds the version of Biopython that wrote it
 
 
 # --- maf --------------------------------------------------------------------------------------------------------------
@@ -243,25 +242,25 @@ def mode_maf(p):
                 check(got_row.upper() == want_row.upper(), "MafIndex.get_spliced does not return the reference bases of the asked ranges", "maf: spliced target", want_row, got_row,
                       why="get_spliced is used to cut the alignment of a gene's exons out of a genome alignment; wrong bases give a wrong gene alignment.")
             else:
-                check(got_row == "N" * len(covered), "MafIndex.get_spliced does not return N for ranges that no block covers", "maf: spliced without blocks", "N" * len(covered), got_row, MID)
+                check(got_row == "N" * len(covered), "MafIndex.get_spliced does not return N for ranges that no block covers", "maf: spliced without blocks", "N" * len(covered), got_row)
             lengths = {len(rec.seq) for rec in spliced}
             check(len(lengths) == 1, "The rows of the alignment from MafIndex.get_spliced have different lengths", "maf: spliced rows", 1, sorted(lengths))
     with harness.rejects(ValueError) as r:
         list(index.search([5], [5]))
-    check(not r.ok, "MafIndex.search accepts a range of length zero", "maf: empty range", "ValueError", "a result", LOW)
+    check(not r.ok, "MafIndex.search accepts a range of length zero", "maf: empty range", "ValueError", "a result")
     with harness.rejects(ValueError) as r:
         list(index.search([1, 2], [3]))
-    check(not r.ok, "MafIndex.search accepts more starts than ends", "maf: unequal lists", "ValueError", "a result", LOW)
+    check(not r.ok, "MafIndex.search accepts more starts than ends", "maf: unequal lists", "ValueError", "a result")
     index.close()
     with harness.rejects(ValueError) as r:
         MafIndex(db, maf, "other.chr1").close()
-    check(not r.ok, "MafIndex loads an index that was built for another target sequence", "maf: wrong target", "ValueError", "an index", MID)
+    check(not r.ok, "MafIndex loads an index that was built for another target sequence", "maf: wrong target", "ValueError", "an index")
     back = list(AlignIO.parse(maf, "maf"))
     out = io.StringIO()
     AlignIO.write(back, out, "maf")
     again = list(AlignIO.parse(io.StringIO(out.getvalue()), "maf"))
     check([[str(r.seq) for r in b] for b in again] == [[str(r.seq) for r in b] for b in back] and [[r.annotations.get("start") for r in b] for b in again] == [[r.annotations.get("start") for r in b] for b in back],
-          "A MAF file written by AlignIO reads back with other rows or start positions", "maf: write and read", priority=MID)
+          "A MAF file written by AlignIO reads back with other rows or start positions", "maf: write and read")
 
 
 # --- qual -------------------------------------------------------------------------------------------------------------
@@ -289,7 +288,7 @@ def mode_qual(p):
     with open(qual) as fh:
         qual_text = fh.read()
     for line in qual_text.splitlines():
-        check(len(line) <= 60 or line.startswith(">"), "A line of a QUAL file is longer than 60 characters", "qual: line width", "<= 60", len(line), LOW)
+        check(len(line) <= 60 or line.startswith(">"), "A line of a QUAL file is longer than 60 characters", "qual: line width", "<= 60", len(line))
     paired = list(PairedFastaQualIterator(fasta, qual))
     got = [(r.id, str(r.seq), r.letter_annotations["phred_quality"]) for r in paired]
     check(got == list(zip(names, seqs, quals)), "FASTA and QUAL files read together give other reads than were written", "qual: paired files", list(zip(names, seqs, quals)), got)
@@ -299,7 +298,7 @@ def mode_qual(p):
         SeqIO.write(records[:-1] if p.bool() else list(reversed(records)), broken, "qual")
         with harness.rejects(ValueError) as r:
             list(PairedFastaQualIterator(fasta, broken))
-        check(not r.ok, "FASTA and QUAL files with different reads are accepted as a pair", "qual: unmatched pair", "ValueError", "reads", MID)
+        check(not r.ok, "FASTA and QUAL files with different reads are accepted as a pair", "qual: unmatched pair", "ValueError", "reads")
     src, dst = p.pick(FASTQ), p.pick(FASTQ + ["qual", "fasta", "tab", "fastq", "phd", "fasta-2line"])
     harness.note("conversion", (src, dst))
     low, high = {"fastq-sanger": (0, 93), "fastq-solexa": (0, 62), "fastq-illumina": (0, 62)}[src]
@@ -320,7 +319,7 @@ def mode_qual(p):
         n1 = SeqIO.convert(io.StringIO(text), src, converted, dst)
     with harness.rejects(strict=True) as r2:
         n2 = SeqIO.write(list(SeqIO.parse(io.StringIO(text), src)), direct, dst)
-    check(r1.ok == r2.ok, "SeqIO.convert accepts a FASTQ file that reading and writing refuses, or the reverse", "qual: convert accepted", r2.ok, r1.ok, MID)
+    check(r1.ok == r2.ok, "SeqIO.convert accepts a FASTQ file that reading and writing refuses, or the reverse", "qual: convert accepted", r2.ok, r1.ok)
     if r1.ok and r2.ok:
         check(n1 == n2 == len(usable), "SeqIO.convert reports another number of records than the file holds", "qual: convert count", len(usable), (n1, n2))
         if dst == "qual":  # the two ways wrap the lines of a QUAL file at different widths; the values must still agree
@@ -329,7 +328,7 @@ def mode_qual(p):
             check(same, "SeqIO.convert to QUAL writes other quality values than reading the records and writing them", "qual: convert values", direct.getvalue()[:300], converted.getvalue()[:300],
                   why="convert takes a shortcut that works on the text of the file; it must not change any base or quality.")
             check(converted.getvalue() == direct.getvalue(), "SeqIO.convert to QUAL wraps the lines at another width than SeqIO.write", "qual: convert line width", direct.getvalue()[:300],
-                  converted.getvalue()[:300], LOW, "Two files that should be identical differ, which breaks comparisons by checksum.")
+                  converted.getvalue()[:300], "Two files that should be identical differ, which breaks comparisons by checksum.")
         else:
             check(converted.getvalue() == direct.getvalue(), "SeqIO.convert writes another file than reading the records and writing them", "qual: convert equals read and write",
                   direct.getvalue()[:300], converted.getvalue()[:300], why="convert takes a shortcut that works on the text of the file; it must not change any base or quality.")
@@ -390,7 +389,7 @@ def mode_raw(p):
         index = SeqIO.index(path, fmt)
     if not r.ok:
         check(len({rec.id for rec in parsed}) < len(parsed), "SeqIO.index refuses a file that SeqIO.parse reads, with a different id for every record", "raw: index accepted",
-              "an index", f"refused: {r.error}", MID)
+              "an index", f"refused: {r.error}")
         return
     check(sorted(index) == sorted(rec.id for rec in parsed) and len(index) == len(parsed), "SeqIO.index has other keys than the ids that SeqIO.parse returns", "raw: keys",
           sorted(rec.id for rec in parsed), sorted(index))
@@ -408,7 +407,7 @@ def mode_raw(p):
               why="get_raw is used to copy selected records to a new file; a cut record corrupts that file.")
     if [rec.id for rec in parsed] == sorted(rec.id for rec in parsed) or True:
         joined = b"".join(pieces)
-        check(joined == data or data.endswith(joined) or joined in data, "The raw records of an indexed file, joined in file order, are not the file", "raw: joined records", len(data), len(joined), MID)
+        check(joined == data or data.endswith(joined) or joined in data, "The raw records of an indexed file, joined in file order, are not the file", "raw: joined records", len(data), len(joined))
     index.close()
 
 
@@ -494,10 +493,10 @@ def mode_annot(p):
     if not r.ok:
         return
     for line in text.splitlines():
-        check(len(line) <= 80 or " " not in line.strip()[40:] or fmt != "genbank", "A line of a GenBank file is longer than 80 characters although it could be wrapped", "annot: line width", "<= 80", line, LOW)
+        check(len(line) <= 80 or " " not in line.strip()[40:] or fmt != "genbank", "A line of a GenBank file is longer than 80 characters although it could be wrapped", "annot: line width", "<= 80", line)
     with harness.rejects(strict=True) as r:
         back = SeqIO.read(io.StringIO(text), fmt)
-    check(r.ok, f"A record written by Biopython in {fmt} format cannot be read by Biopython", "annot: readable", "a record", f"refused: {r.error}" if not r.ok else "", MID,
+    check(r.ok, f"A record written by Biopython in {fmt} format cannot be read by Biopython", "annot: readable", "a record", f"refused: {r.error}" if not r.ok else "",
           "A file that Biopython wrote must be readable by Biopython.")
     if "contig" not in ann:  # a record with a CONTIG line is written without its sequence
         check(str(back.seq).upper() == str(rec.seq).upper(), "An annotated record reads back with another sequence", "annot: sequence", str(rec.seq), str(back.seq))
@@ -529,7 +528,7 @@ def mode_annot(p):
         if "topology" in ann:
             check(got.get("topology") == ann["topology"], "A GenBank record reads back with another topology", "annot: topology", ann["topology"], got.get("topology"))
         if rec.dbxrefs:
-            check(sorted(set(back.dbxrefs)) == sorted(set(rec.dbxrefs)), "A GenBank record reads back with other database links", "annot: database links", rec.dbxrefs, back.dbxrefs, MID)
+            check(sorted(set(back.dbxrefs)) == sorted(set(rec.dbxrefs)), "A GenBank record reads back with other database links", "annot: database links", rec.dbxrefs, back.dbxrefs)
     if rec.features:
         check(len(back.features) == 1 and back.features[0].location.start == rec.features[0].location.start and back.features[0].location.end == rec.features[0].location.end,
               "The feature of an annotated record reads back at another position", "annot: feature", str(rec.features[0].location), [str(f.location) for f in back.features])
@@ -539,7 +538,7 @@ def mode_annot(p):
                       "A qualifier of a feature reads back with another value", "annot: qualifier", rec.features[0].qualifiers[key], back.features[0].qualifiers.get(key))
     again = back.format(fmt)
     third = SeqIO.read(io.StringIO(again), fmt).format(fmt)
-    check(again == third, f"A record read and written twice gives a different file the second time", "annot: stable file", again[:400], third[:400], MID)
+    check(again == third, f"A record read and written twice gives a different file the second time", "annot: stable file", again[:400], third[:400])
 
 
 # --- text -------------------------------------------------------------------------------------------------------------
@@ -584,13 +583,13 @@ def mode_text(p):
             got = [str(x) for x in (getattr(s, name)(a, limit) if a is not None else getattr(s, name)(maxsplit=limit))]
             check(got == getattr(text, name)(arg, limit), f"Seq.{name} gives other pieces than str.{name}", f"text: {name}", getattr(text, name)(arg, limit), got)
         check(str(s.upper()) == text.upper() and str(s.lower()) == text.lower() and s.isupper() == text.isupper() and s.islower() == text.islower(),
-              "upper(), lower(), isupper() or islower() of a Seq differ from str", "text: case", priority=MID)
+              "upper(), lower(), isupper() or islower() of a Seq differ from str", "text: case")
         k = p.pick([0, 1, 2, 3])
         check(str(s * k) == text * k and str(k * s) == text * k and str(s + f) == text + fixed and str(f + s) == fixed + text, "Repeating or joining a Seq differs from str", "text: repeat and join")
         joined = Seq(fixed).join([s, Seq(text[:3]), text[:2]])
         check(str(joined) == fixed.join([text, text[:3], text[:2]]), "Seq.join gives another result than str.join", "text: join", fixed.join([text, text[:3], text[:2]]), str(joined))
         check((f in s) == (fixed in text) and (s == text) and (s != text + "A") and (hash(Seq(text)) == hash(text)) and (s < text + "A") == (text < text + "A"),
-              "Membership, equality, order or hash of a Seq differ from str", "text: comparisons", priority=MID)
+              "Membership, equality, order or hash of a Seq differ from str", "text: comparisons")
         return
     if kind == "rna":
         text = dna(p, 0, 30, "ACGUacguNRYKMBVDHSW")
@@ -611,7 +610,7 @@ def mode_text(p):
               (str(back_transcribe(wrap(text))), str(transcribe(wrap(as_dna)))))
         s = Seq(text)
         check(str(s.complement_rna()) == want and str(s.reverse_complement_rna()) == want[::-1] and str(s.back_transcribe()) == as_dna, "The Seq methods disagree with the functions of the same name",
-              "text: methods", priority=MID)
+              "text: methods")
         m = MutableSeq(text)
         with harness.rejects(strict=True) as r:
             m.reverse_complement_rna(inplace=True)
@@ -662,23 +661,23 @@ def mode_text(p):
         if len(parts) == 1 and loc.strand is not None:  # the text form has no way to say "no strand"
             check(back == loc, "A location printed as text and parsed back is not equal to the original", "text: location equal", repr(loc), repr(back))
     elif not unknown:
-        check(False, "Location.fromstring refuses the text that str(location) gives", "text: location readable", text, f"refused: {r.error}", MID)
+        check(False, "Location.fromstring refuses the text that str(location) gives", "text: location readable", text, f"refused: {r.error}")
     exact = [SimpleLocation(p.int(0, 10), p.int(11, 20), strand=1) for _ in range(p.int(2, 3))]
     compound = CompoundLocation(exact)
     total = exact[0] + exact[1]
     check(total == CompoundLocation(exact[:2]) and (compound == CompoundLocation(list(exact))) and compound != CompoundLocation(exact[::-1] if exact[::-1] != exact else exact[:1] + exact),
-          "Adding two locations, or comparing compound locations, gives a wrong result", "text: compound equality", priority=MID)
+          "Adding two locations, or comparing compound locations, gives a wrong result", "text: compound equality")
     shift = p.int(-5, 30)
     with harness.rejects(strict=True) as r:
         moved = compound + shift
     if r.ok:
         check([int(x.start) for x in moved.parts] == [int(x.start) + shift for x in exact], "Adding an integer to a compound location does not shift every part", "text: shift",
-              [int(x.start) + shift for x in exact], [int(x.start) for x in moved.parts], MID)
+              [int(x.start) + shift for x in exact], [int(x.start) for x in moved.parts])
     probe = p.int(0, 25)
     check((probe in compound) == any(int(x.start) <= probe < int(x.end) for x in exact), "'in' of a compound location disagrees with its parts", "text: contains",
-          any(int(x.start) <= probe < int(x.end) for x in exact), probe in compound, MID)
+          any(int(x.start) <= probe < int(x.end) for x in exact), probe in compound)
     extra = exact[0] + compound
-    check(len(extra.parts) == len(exact) + 1 and len(compound + exact[0]) == len(compound) + len(exact[0]), "Joining a location and a compound location loses a part", "text: join locations", priority=MID)
+    check(len(extra.parts) == len(exact) + 1 and len(compound + exact[0]) == len(compound) + len(exact[0]), "Joining a location and a compound location loses a part", "text: join locations")
     parent = Seq(dna(p, 25, 40))
     want = "".join(str(parent[int(x.start): int(x.end)]) for x in exact)
     check(str(compound.extract(parent)) == want, "extract() of a compound location is not its parts in order", "text: extract", want, str(compound.extract(parent)))
@@ -789,22 +788,22 @@ def mode_firstline(p):
     if bad:
         return
     why = "The first line carries the name, the topology and the kind of molecule. A reader that takes them from the wrong columns stores wrong facts for every later step."
-    check(r.ok, "A reader refuses a first line in a layout that it documents", f"first line: {layout} is read", "a record", repr(r.error)[:200], MID, why)
+    check(r.ok, "A reader refuses a first line in a layout that it documents", f"first line: {layout} is read", "a record", repr(r.error)[:200], why)
     if not r.ok:
         return
-    check(str(record.seq).upper() == seq, "The sequence of a record changes with the layout of its first line", "first line: sequence", seq, str(record.seq), HIGH, why)
+    check(str(record.seq).upper() == seq, "The sequence of a record changes with the layout of its first line", "first line: sequence", seq, str(record.seq), why)
     if want["name"] is not None:
-        check(record.name == want["name"], "The reader takes the record name from the wrong part of the first line", f"first line: name ({layout})", want["name"], record.name, HIGH, why)
+        check(record.name == want["name"], "The reader takes the record name from the wrong part of the first line", f"first line: name ({layout})", want["name"], record.name, why)
     ann = record.annotations
     if layout in ("genbank old", "genbank new", "genbank spaces", "embl new", "embl old", "imgt"):
-        check(ann.get("topology") == want["topology"], "The reader stores another topology than the first line gives", f"first line: topology ({layout})", want["topology"], ann.get("topology"), HIGH, why)
+        check(ann.get("topology") == want["topology"], "The reader stores another topology than the first line gives", f"first line: topology ({layout})", want["topology"], ann.get("topology"), why)
         check(ann.get("data_file_division") == want["division"], "The reader stores another division than the first line gives", f"first line: division ({layout})", want["division"],
-              ann.get("data_file_division"), MID, why)
+              ann.get("data_file_division"), why)
     if layout in ("genbank old", "genbank new", "embl new", "embl old", "imgt") and want["molecule"]:
         check(ann.get("molecule_type") == want["molecule"], "The reader stores another kind of molecule than the first line gives", f"first line: molecule ({layout})", want["molecule"],
-              ann.get("molecule_type"), HIGH, why)
+              ann.get("molecule_type"), why)
     if want["date"] and layout in ("genbank old", "genbank new", "genbank spaces", "genbank no topology"):
-        check(ann.get("date") == want["date"], "The reader stores another date than the first line gives", f"first line: date ({layout})", want["date"], ann.get("date"), MID, why)
+        check(ann.get("date") == want["date"], "The reader stores another date than the first line gives", f"first line: date ({layout})", want["date"], ann.get("date"), why)
     if fmt == "genbank" and ann.get("molecule_type"):
         with harness.rejects(strict=True) as w:
             out = io.StringIO()
@@ -813,7 +812,7 @@ def mode_firstline(p):
             back = SeqIO.read(io.StringIO(out.getvalue()), "genbank")
             same = (back.name, str(back.seq), back.annotations.get("topology"), back.annotations.get("molecule_type")) == (record.name, str(record.seq), ann.get("topology"), ann.get("molecule_type"))
             check(same, "A GenBank record changes its name, sequence, topology or molecule when it is written and read again", "first line: write and read again",
-                  (record.name, ann.get("topology"), ann.get("molecule_type")), (back.name, back.annotations.get("topology"), back.annotations.get("molecule_type")), HIGH, why)
+                  (record.name, ann.get("topology"), ann.get("molecule_type")), (back.name, back.annotations.get("topology"), back.annotations.get("molecule_type")), why)
 
 
 def mode_direct(p):
@@ -850,7 +849,7 @@ def mode_direct(p):
     with harness.rejects(strict=True) as direct:
         texts = [rec.format(fmt) for rec in records]
     check(written.ok == direct.ok, "record.format and SeqIO.write disagree on whether a record can be written", "direct: same refusals",
-          f"SeqIO.write: {'written' if written.ok else written.error}", f"format: {'text' if direct.ok else direct.error}", MID,
+          f"SeqIO.write: {'written' if written.ok else written.error}", f"format: {'text' if direct.ok else direct.error}",
           "Both are documented as the same output, so a record that one refuses and the other writes gives files that depend on the call used.")
     if not (written.ok and direct.ok):
         return
@@ -861,14 +860,14 @@ def mode_direct(p):
                 [(part.splitlines()[0], " ".join(part.splitlines()[1:]).split()) for part in text.split(">")[1:]]
 
         check(tokens(out.getvalue()) == tokens("".join(texts)), "record.format('qual') gives other titles or quality values than SeqIO.write", "direct: same values",
-              tokens(out.getvalue()), tokens("".join(texts)), HIGH, why)
+              tokens(out.getvalue()), tokens("".join(texts)), why)
         check(all(len(line) <= 60 for text in texts for line in text.splitlines()[1:]), "record.format('qual') writes a line of quality values longer than 60 characters",
-              "direct: line length", "<= 60", max((len(line) for text in texts for line in text.splitlines()[1:]), default=0), LOW, why)
+              "direct: line length", "<= 60", max((len(line) for text in texts for line in text.splitlines()[1:]), default=0), why)
     else:
-        check(out.getvalue() == "".join(texts), f"record.format({fmt!r}) gives another text than SeqIO.write", "direct: same text", out.getvalue()[:600], "".join(texts)[:600], HIGH, why)
+        check(out.getvalue() == "".join(texts), f"record.format({fmt!r}) gives another text than SeqIO.write", "direct: same text", out.getvalue()[:600], "".join(texts)[:600], why)
     check(format(records[0], fmt) == texts[0] and f"{records[0]:{fmt}}" == texts[0], "format(record, fmt) gives another text than record.format(fmt)", "direct: format protocol",
-          texts[0][:300], format(records[0], fmt)[:300], MID, why)
-    check(format(records[0], "") == str(records[0]), "format(record, '') is not str(record)", "direct: empty format", str(records[0])[:200], format(records[0], "")[:200], LOW, why)
+          texts[0][:300], format(records[0], fmt)[:300], why)
+    check(format(records[0], "") == str(records[0]), "format(record, '') is not str(record)", "direct: empty format", str(records[0])[:200], format(records[0], "")[:200], why)
 
 
 MODES = [mode_sff, mode_maf, mode_qual, mode_raw, mode_annot, mode_text, mode_firstline, mode_direct]

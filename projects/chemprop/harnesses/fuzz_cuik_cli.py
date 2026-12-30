@@ -298,7 +298,7 @@ def flow_refused(p, out):
         outcome = None if exc.code == 2 else f"exit code {exc.code}"
     harness.check(outcome is None, f"chemprop accepts a flag combination that it documents as unsupported with {CUIK}",
                   check="cuik unsupported flags refused", expected="a usage error", got=f"{shown(argv)}: {outcome}",
-                  why="chemprop's own checks name this combination as an error, so the command must not run.", priority=harness.LOW)
+                  why="chemprop's own checks name this combination as an error, so the command must not run.")
 
 
 FLOWS = [flow_predict, flow_train, flow_fingerprint, flow_refused]

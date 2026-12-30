@@ -77,11 +77,11 @@ def test_one_input(data: bytes) -> None:
     same = len(alpha) == size and all(a is not None and np.allclose(a, row[1], atol=2e-3) for a, row in zip(alpha, want))
     got = [(letter, None if a is None else a.round(3).tolist()) for letter, a in zip(chain.sequence, alpha)]
     harness.check(same, SUMMARY[reader] if places else f"{reader} gives other alpha carbons than the file", check=f"modified residues: {reader}" if places else f"modified residues: plain {reader}", expected=[(row[0], row[1]) for row in want], got=got,
-                  why=WHY[reader] if places else "Every use of the structure starts from these coordinates.", priority=harness.HIGH)
+                  why=WHY[reader] if places else "Every use of the structure starts from these coordinates.")
     for k, row in enumerate(want):
         if row[2]:
             harness.check(bool(chain.atom37_mask[k, 18]) and np.allclose(np.asarray(chain.atom37_positions[k, 18], dtype=float), row[2], atol=2e-3), "The selenium atom is not in the place of the sulfur atom", check="modified residues: selenium", expected=row[2],
-                          got=np.asarray(chain.atom37_positions[k, 18]).tolist(), priority=harness.MID)
+                          got=np.asarray(chain.atom37_positions[k, 18]).tolist())
 
 
 if __name__ == "__main__":

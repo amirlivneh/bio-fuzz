@@ -66,16 +66,16 @@ def test_one_input(data: bytes) -> None:
     try:
         exec("\n".join(lines), space)  # noqa: S102 -- source from the lines above
     except Exception as e:  # noqa: BLE001 -- the file is valid, so any error is a finding
-        harness.check(False, f"sc.read cannot read a GEO data set ({layout})", check=check, expected="the values of the file", got=repr(e)[:200], why=WHY, priority=harness.HIGH)
+        harness.check(False, f"sc.read cannot read a GEO data set ({layout})", check=check, expected="the values of the file", got=repr(e)[:200], why=WHY)
     finally:
         os.chdir(here)
     found, adata = space["found"], space["adata"]
     if layout == "equals sign":
-        harness.check(found == groups, "sc.read cuts the description of a GEO group at the equals sign", check=check, expected=groups, got=found, why="Groups with other doses get the same name.", priority=harness.MID)
+        harness.check(found == groups, "sc.read cuts the description of a GEO group at the equals sign", check=check, expected=groups, got=found, why="Groups with other doses get the same name.")
         return
-    harness.check(np.allclose(found, want[1], atol=1e-4, equal_nan=True), "sc.read gives other values than the GEO data set holds", check=check, expected=want[1], got=found.tolist(), why=WHY, priority=harness.HIGH)
+    harness.check(np.allclose(found, want[1], atol=1e-4, equal_nan=True), "sc.read gives other values than the GEO data set holds", check=check, expected=want[1], got=found.tolist(), why=WHY)
     harness.check(adata.obs["groups"].tolist() == groups and adata.obs_names.tolist() == names, "sc.read gives a sample another group than the GEO data set", check="geo files: groups", expected=dict(zip(names, groups)),
-                  got=adata.obs["groups"].to_dict(), why=WHY, priority=harness.HIGH)
+                  got=adata.obs["groups"].to_dict(), why=WHY)
 
 
 if __name__ == "__main__":

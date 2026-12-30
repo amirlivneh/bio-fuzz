@@ -55,8 +55,8 @@ def test_one_input(data: bytes) -> None:
     try:
         exec("\n".join(code), space)  # noqa: S102 -- source from the lines above
     except Exception as e:  # noqa: BLE001 -- the file is valid, so any error is a finding
-        harness.check(False, f"scikit-bio cannot read a GFF3 file ({layout})", check=check, expected=expected, got=repr(e)[:200], why=WHY, priority=harness.HIGH)
-    harness.check(space["features"] == expected, f"scikit-bio reads other features from a GFF3 file ({layout})", check=check, expected=expected, got=space["features"], why=WHY, priority=harness.HIGH)
+        harness.check(False, f"scikit-bio cannot read a GFF3 file ({layout})", check=check, expected=expected, got=repr(e)[:200], why=WHY)
+    harness.check(space["features"] == expected, f"scikit-bio reads other features from a GFF3 file ({layout})", check=check, expected=expected, got=space["features"], why=WHY)
 
 
 if __name__ == "__main__":

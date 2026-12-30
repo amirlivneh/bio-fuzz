@@ -743,7 +743,7 @@ def mode_pretrained(p):
         if tail:  # a known finding that fires for every network, so only some inputs ask for it
             stale = sorted(k for k in flat if "running" in k and k.startswith(("layer", "bn0")) and not torch.equal(deep[re.sub(r"downsample\.1\.", "downsample.2.", k)], flat[k]))
             harness.check(not stale, "AHNet with pretrained weights does not take over the running mean and variance of the batch norm layers", check="pretrained: ahnet norm statistics",
-                          expected="the statistics of the 2-D network", got={"not copied": len(stale), "first": stale[:4]}, priority=harness.LOW,
+                          expected="the statistics of the 2-D network", got={"not copied": len(stale), "first": stale[:4]},
                           why=why + " `copy_bn_param` copies parameters only, so every norm layer keeps mean 0 and variance 1 until the network is trained again.")
     elif family == "efficientnet":
         adv = p.bool()
@@ -955,7 +955,7 @@ def mode_embeddings(p):
         except RuntimeError as exc:
             ok, result = False, f"RuntimeError: {str(exc)[:160]}"
     harness.check(ok, "add_decomposed_rel_pos in 3-D fails or differs from the definition of decomposed relative positions", check="embeddings: relative 3-D", expected="the definition",
-                  got=result, priority=harness.MID,
+                  got=result,
                   why=why + " The 3-D branch looks the depth table up with the width index, and it adds the width and depth terms on other axes than the key width and key depth.")
 
 

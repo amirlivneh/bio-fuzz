@@ -75,7 +75,7 @@ def mode_batch(p):
             want = {n: getattr(Restriction, n).search(seq) for n in sorted(model)}
             harness.code("cuts = dict(sorted(cuts.items()))\nprint(cuts)")
             harness.check(cuts == want, "RestrictionBatch.search gives the results of an earlier search after enzymes were added or removed", check="search after a change",
-                          expected=want, got=dict(sorted(cuts.items())), priority=harness.HIGH, why="The batch remembers the last sequence but not the enzymes. A new enzyme is reported as missing, without an error, although it cuts the sequence.")
+                          expected=want, got=dict(sorted(cuts.items())), why="The batch remembers the last sequence but not the enzymes. A new enzyme is reported as missing, without an error, although it cuts the sequence.")
         elif step == "add":
             name = p.pick(ENZYMES)
             harness.code(f"batch.add({name!r})")
@@ -93,7 +93,7 @@ def mode_batch(p):
             call = f"batch.split(Restriction.{kind})" if step == "split" else f"batch.lambdasplit(lambda enzyme: issubclass(enzyme, Restriction.{kind}))"
             harness.code(f"from Bio.Restriction import Restriction\n\nfound = sorted(str(enzyme) for enzyme in {call})\nprint(found)")
             part = batch.split(klass) if step == "split" else batch.lambdasplit(lambda e: issubclass(e, klass))
-            harness.check(names(part) == want, "RestrictionBatch.split and lambdasplit always return an empty batch", check="split of a batch", expected=want, got=names(part), priority=harness.HIGH,
+            harness.check(names(part) == want, "RestrictionBatch.split and lambdasplit always return an empty batch", check="split of a batch", expected=want, got=names(part),
                           why="Both methods are documented to return the enzymes that fit. They store the result in an attribute that the set does not read.")
     harness.check(names(batch) == sorted(model), "A RestrictionBatch holds other enzymes than were added", check="enzymes of a batch", expected=sorted(model), got=names(batch), why="A batch is a set of enzymes.")
 
@@ -135,10 +135,10 @@ def mode_filters(p):
     text1, text2 = arguments(one), arguments(two)
     harness.code(f"first = analysis.{one}({text1})\nboth = sorted(str(enzyme) for enzyme in analysis.{two}({text2}{', ' if text2 else ''}dct=first))\nprint(both)")
     if two == "do_not_cut" and first:
-        harness.check(names(both) == want, "Analysis.do_not_cut(dct=) adds enzymes that are not in the results it was given", check="do_not_cut of a result", expected=want, got=names(both), priority=harness.MID,
+        harness.check(names(both) == want, "Analysis.do_not_cut(dct=) adds enzymes that are not in the results it was given", check="do_not_cut of a result", expected=want, got=names(both),
                       why="With `dct`, a filter works on earlier results. The enzymes without a site are taken from the whole analysis instead.")
         return
-    harness.check(names(both) == want, "A filter of Analysis that gets an empty result returns enzymes of the whole analysis", check="filter of an empty result", expected=want, got=names(both), priority=harness.MID,
+    harness.check(names(both) == want, "A filter of Analysis that gets an empty result returns enzymes of the whole analysis", check="filter of an empty result", expected=want, got=names(both),
                   why="Filters are combined by passing the result of one to the next. When no enzyme passes the first filter, the second one starts again from all enzymes.")
 
 
@@ -183,7 +183,7 @@ def mode_nexus(p):
         harness.code("written = tree.to_string(plain=False, ignore_comments=False)\nprint(written)")
         written = tree.to_string(plain=False, ignore_comments=False)
         missing = [f"[&c={n[0]}]" for n in inner(shape) if n[0] and f"[&c={n[0]}]" not in written]
-        harness.check(not missing, "Tree.to_string(ignore_comments=False) never writes the comments of the nodes", check="nexus tree: comments written", expected="every comment", got=written, priority=harness.MID,
+        harness.check(not missing, "Tree.to_string(ignore_comments=False) never writes the comments of the nodes", check="nexus tree: comments written", expected="every comment", got=written,
                       why="The option exists to keep the comments. The writer reads another attribute than the parser fills, so annotations are lost on saving.")
         return
     for node in inner(shape):
@@ -204,7 +204,7 @@ def mode_nexus(p):
         got = tree.is_preterminal(number)
         if want != got:
             harness.code(f"node = next(i for i in tree.all_ids() if sorted(tree.get_taxa(i)) == {list(tips)})\nfound = tree.is_preterminal(node)\nprint(found)")
-        harness.check(want == got, "Nexus Tree.is_preterminal is wrong for every node: tips count as preterminal, and nodes with only tips below do not", check="nexus tree: preterminal", expected=want, got=got, priority=harness.MID,
+        harness.check(want == got, "Nexus Tree.is_preterminal is wrong for every node: tips count as preterminal, and nodes with only tips below do not", check="nexus tree: preterminal", expected=want, got=got,
                       why="The documentation says: true if all successors of a node are terminal ones. The test for a terminal node is the wrong way round.")
 
 
@@ -252,8 +252,7 @@ def mode_scores(p):
         try:
             ScoreDistribution(motif, precision=20)
         except AttributeError as error:
-            harness.check(False, "ScoreDistribution(motif) always fails: it calls methods that motifs do not have", check="score distribution of a motif", expected="a distribution", got=f"AttributeError: {error}",
-                          priority=harness.MID, why="The motif is the first argument of the class. Only the form with a scoring matrix works.")
+            harness.check(False, "ScoreDistribution(motif) always fails: it calls methods that motifs do not have", check="score distribution of a motif", expected="a distribution", got=f"AttributeError: {error}", why="The motif is the first argument of the class. Only the form with a scoring matrix works.")
         return
     distribution = pssm.distribution(background=background, precision=precision)
     table = []

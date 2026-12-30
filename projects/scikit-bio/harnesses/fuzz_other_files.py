@@ -41,7 +41,7 @@ def embeddings(p, gen):
     back = list(skbio.io.read(file, format="embed", constructor=cls))
     for a, v in zip(back, values):
         equal(np.asarray(a.embedding, dtype=float), v.reshape(np.shape(a.embedding)).astype(float), "An embedding has other values after writing and reading", "embed: values", WHY)
-    exact([str(a) for a in back], names, "A file of embeddings does not give back the proteins that were written", "embed: proteins", WHY, priority=harness.HIGH)
+    exact([str(a) for a in back], names, "A file of embeddings does not give back the proteins that were written", "embed: proteins", WHY)
 
 
 def one_embedding(p, gen):
@@ -176,14 +176,14 @@ def blast_columns(p, gen):
     except (ValueError, BLAST7FormatError) as error:
         # One name for each cause, because the error depends on the other columns.
         if seven and any("#" in t for t in titles):
-            exact(f"{type(error).__name__}: {error}", titles, "The title of a hit is cut at a number sign", "blast columns: title", WHY, priority=harness.MID)
+            exact(f"{type(error).__name__}: {error}", titles, "The title of a hit is cut at a number sign", "blast columns: title", WHY)
         elif "btop" in chosen:
-            exact(f"{type(error).__name__}: {error}", [r[chosen.index("btop")] for r in rows], "The BTOP column of a BLAST table is read as a number", "blast columns: BTOP", WHY, priority=harness.MID)
+            exact(f"{type(error).__name__}: {error}", [r[chosen.index("btop")] for r in rows], "The BTOP column of a BLAST table is read as a number", "blast columns: BTOP", WHY)
         raise
     if titles:
-        exact([str(x) for x in table["stitle"]], titles, "The title of a hit is cut at a number sign", "blast columns: title", WHY, priority=harness.MID)
+        exact([str(x) for x in table["stitle"]], titles, "The title of a hit is cut at a number sign", "blast columns: title", WHY)
     if "btop" in chosen:
-        exact([str(x) for x in table["btop"]], [r[chosen.index("btop")] for r in rows], "The BTOP column of a BLAST table is read as a number", "blast columns: BTOP", WHY, priority=harness.MID)
+        exact([str(x) for x in table["btop"]], [r[chosen.index("btop")] for r in rows], "The BTOP column of a BLAST table is read as a number", "blast columns: BTOP", WHY)
     exact(list(table.columns), chosen, "A BLAST table is read with other columns", "blast columns: names", WHY)
     for i, name in enumerate(chosen):
         want = [r[i] for r in rows]

@@ -1,4 +1,4 @@
-"""Issue filing: one readable issue per signature, priority labels, never duplicated."""
+"""Issue filing: one readable issue per signature, never duplicated."""
 
 import copy
 
@@ -8,7 +8,7 @@ from biofuzz.issues import LABEL, STALE_LABEL, file_issues, mark_reproduction, o
 
 
 def _finding(**kw):
-    f = {"target": "spatial", "kind": "wrong-result", "signature": "wrong result: lazy voxels", "priority": "high",
+    f = {"target": "spatial", "kind": "wrong-result", "signature": "wrong result: lazy voxels",
          "summary": "Lazy resampling gives different voxels than eager execution",
          "why": "Lazy mode should not change results.", "expected": "[1, 2]", "got": "[1, 3]",
          "input_b64": "AAEC", "input_len": 3, "notes": [["transforms", "Flip(spatial_axis=0)"]],
@@ -59,13 +59,14 @@ def quiet(*_):
     pass
 
 
-def test_opens_one_readable_issue_with_priority_then_only_updates():
+def test_opens_one_readable_issue_then_only_updates():
     gh = FakeGitHub()
     done = file_issues(_report(), gh, run_url="https://ci/1", log=quiet)
     assert len(done["new"]) == 1 and len(gh.issues) == 1
     issue = gh.issues[0]
-    assert issue["labels"] == [LABEL, "project: monai", "priority: high", "triage: unverified", "found: cannot tell"]
-    assert {"priority: high", "priority: mid", "priority: low"} <= gh.labels
+    assert issue["labels"] == [LABEL, "project: monai", "triage: unverified", "found: cannot tell"]
+    assert {"priority: high", "priority: mid", "priority: low"} <= gh.labels  # for the review to set
+    assert "priority" not in issue["body"]
     assert issue["title"] == "[monai/spatial] Lazy resampling gives different voxels than eager execution"
     body = issue["body"]
     for text in ("### What goes wrong", "**Why it matters:**", "### Input", "Flip(spatial_axis=0)",
@@ -79,7 +80,7 @@ def test_opens_one_readable_issue_with_priority_then_only_updates():
     body = gh.issues[0]["body"]
     assert "Last seen: [run](https://ci/2)" in body and "First seen: [run](https://ci/1)" in body
     assert "- Hits: 8" in body
-    assert gh.issues[0]["labels"] == [LABEL, "project: monai", "priority: high", "triage: unverified", "found: cannot tell"]
+    assert gh.issues[0]["labels"] == [LABEL, "project: monai", "triage: unverified", "found: cannot tell"]
 
 
 def test_reopens_completed_and_skips_not_planned():
@@ -147,14 +148,10 @@ def test_title_finds_function_in_fine_crash_signature():
     assert title("monai", f) == "[monai/spatial] `sliding_window_inference` raises IndexError: index 3 is out of bounds"
 
 
-def test_priority_follows_the_evidence():
-    from biofuzz.issues import evidence_labels, priority
+def test_validation_errors_are_labelled_and_worded_as_rejections():
+    from biofuzz.issues import evidence_labels
 
-    crash = {"kind": "crash", "priority": "mid"}
-    assert priority(crash) == "mid"
-    assert priority(crash | {"validation": True}) == "low"
-    assert priority(crash | {"settings": [["mode", "'a'", "'a'"]], "non_default": []}) == "high"
-    assert priority(crash | {"settings": [["mode", "'b'", "'a'"]], "non_default": ["mode"]}) == "mid"
+    crash = {"kind": "crash"}
     assert evidence_labels(crash | {"validation": True}) == ["validation-error"]
     assert title("monai", crash | {"target": "spatial", "validation": True, "exception": "ValueError",
                                    "signature": "ValueError in monai/x.py:f: bad", "message": "bad"}) == \
@@ -186,14 +183,14 @@ def test_an_old_issue_keeps_its_upstream_status_and_regression_label():
 
 def test_a_crash_inside_the_harness_itself_is_not_filed():
     gh = FakeGitHub()
-    done = file_issues(_report(kind="crash", priority="mid", signature="TypeError in harnesses/fuzz_x.py:_check: bad"),
+    done = file_issues(_report(kind="crash", signature="TypeError in harnesses/fuzz_x.py:_check: bad"),
                        gh, log=quiet)
     assert not gh.issues and len(done["harness"]) == 1
 
 
 def test_an_error_the_project_raises_on_purpose_is_not_filed():
     gh = FakeGitHub()
-    done = file_issues(_report(kind="crash", priority="low", validation=True,
+    done = file_issues(_report(kind="crash", validation=True,
                                signature="ValueError in proj/x.py:f: size should be positive"), gh, log=quiet)
     assert not gh.issues and len(done["rejected"]) == 1
 
@@ -219,7 +216,7 @@ def test_hang_moves_to_its_stable_frame_and_duplicates_close():
 
     gh = FakeGitHub()
     for func in ("_find_gap_open", "_recover_alignments"):
-        file_issues(_report(kind="hang", signature=f"hang in Bio/pairwise2.py:{func}", priority="low"), gh, log=quiet)
+        file_issues(_report(kind="hang", signature=f"hang in Bio/pairwise2.py:{func}"), gh, log=quiet)
     first, second = gh.issues
     stable = _finding(kind="hang", signature="hang in Bio/pairwise2.py:_recover_alignments")
     assert resign(gh, first, "monai", stable, log=quiet)
@@ -304,7 +301,7 @@ def test_the_duplicate_cleanup_leaves_an_issue_that_looks_fixed():
 
     gh = FakeGitHub()
     for func in ("_find_gap_open", "_recover_alignments"):
-        file_issues(_report(kind="hang", signature=f"hang in Bio/pairwise2.py:{func}", priority="low"), gh, log=quiet)
+        file_issues(_report(kind="hang", signature=f"hang in Bio/pairwise2.py:{func}"), gh, log=quiet)
     gh.issues[1]["body"] = gh.issues[1]["body"].replace("_recover_alignments", "_find_gap_open")
     gh.issues[1]["labels"].append(STALE_LABEL)
     assert close_duplicates(gh, log=quiet) == []

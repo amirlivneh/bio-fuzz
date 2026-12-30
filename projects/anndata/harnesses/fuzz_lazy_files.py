@@ -60,11 +60,11 @@ def test_one_input(data: bytes) -> None:
         finally:
             os.chdir(before)
     found, want = space["found"], space["expected"]
-    harness.check(sorted(found) == sorted(want), "read_lazy drops a column that has the name of the index", check="lazy files: columns", expected=want, got=found, why=WHY, priority=harness.MID)
+    harness.check(sorted(found) == sorted(want), "read_lazy drops a column that has the name of the index", check="lazy files: columns", expected=want, got=found, why=WHY)
     frame = getattr(space["adata"], axis)
     if sorted(memory.columns) == sorted(frame.columns):
         same = list(memory.index) == list(frame.index) and memory.index.name == frame.index.name and all(memory[c].tolist() == frame[c].tolist() for c in frame)
-        harness.check(same, "read_lazy and to_memory give other values than the table that was written", check="lazy files: values", expected=frame.to_dict(), got=memory.to_dict(), priority=harness.HIGH)
+        harness.check(same, "read_lazy and to_memory give other values than the table that was written", check="lazy files: values", expected=frame.to_dict(), got=memory.to_dict())
 
 
 if __name__ == "__main__":

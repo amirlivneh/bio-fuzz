@@ -66,7 +66,7 @@ def test_one_input(data: bytes) -> None:
     space = {}
     exec("\n".join(IMPORTS + lines), space)  # noqa: S102 -- source from the lines above
     found, expected = space["found"], space["expected"]
-    harness.check(np.allclose(found, expected, rtol=1e-3, atol=1e-6), summary, check=check, expected=np.round(expected, 5).tolist(), got=np.round(found, 5).tolist(), why=why, priority=harness.HIGH)
+    harness.check(np.allclose(found, expected, rtol=1e-3, atol=1e-6), summary, check=check, expected=np.round(expected, 5).tolist(), got=np.round(found, 5).tolist(), why=why)
 
 
 if __name__ == "__main__":

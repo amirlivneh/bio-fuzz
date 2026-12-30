@@ -50,7 +50,7 @@ def test_one_input(data: bytes) -> None:
     result, expected = np.asarray(space["result"], dtype=float), np.asarray(space["expected"])
     harness.check(
         result.shape == expected.shape and np.allclose(result, expected, rtol=tolerance, atol=0), f"{name} is wrong for {'a stack of large models' if stack else 'a large model'}",
-        check=f"large structures: {name} of {'a stack' if stack else 'one model'}", expected=expected.tolist(), got=result.tolist(), why=WHY, priority=harness.HIGH,
+        check=f"large structures: {name} of {'a stack' if stack else 'one model'}", expected=expected.tolist(), got=result.tolist(), why=WHY,
     )
 
 

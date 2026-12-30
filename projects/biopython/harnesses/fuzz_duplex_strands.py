@@ -46,7 +46,7 @@ def test_one_input(data: bytes) -> None:
     second = MeltingTemp.Tm_NN(lower[::-1], c_seq=upper[::-1], shift=tail, saltcorr=salt)
     dangling = kind.endswith("end")
     harness.check(abs(first - second) < 0.3, "Tm_NN gives one duplex two melting temperatures" + (" if it has a dangling end" if dangling else ""),
-                  check="duplex strands: dangling end" if dangling else "duplex strands: paired", expected=round(first, 2), got=round(second, 2), why=WHY, priority=harness.MID)
+                  check="duplex strands: dangling end" if dangling else "duplex strands: paired", expected=round(first, 2), got=round(second, 2), why=WHY)
 
 
 if __name__ == "__main__":

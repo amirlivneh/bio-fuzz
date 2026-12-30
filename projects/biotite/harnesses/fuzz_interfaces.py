@@ -54,8 +54,8 @@ _schema = harness.upstream("tests", "interface", "data", "molviewspec.schema.jso
 SCHEMA = jsonschema.Draft202012Validator(json.loads(_schema.read_text())) if _schema is not None else None
 
 
-def check(cond, summary, name, expected=None, got=None, priority=harness.HIGH):
-    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=WHY, priority=priority)
+def check(cond, summary, name, expected=None, got=None):
+    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=WHY)
 
 
 def test_one_input(data: bytes) -> None:
@@ -151,7 +151,7 @@ def mode_molview(p):
                         mvs.Color(value, cmask)
                     except ValueError:
                         return
-                    check(False, "mvs.Color accepts a color that is no name, no hexadecimal code and no RGB value from 0 to 1", "molview: color accepted", priority=harness.LOW)
+                    check(False, "mvs.Color accepts a color that is no name, no hexadecimal code and no RGB value from 0 to 1", "molview: color accepted")
                     return
                 colors.append(mvs.Color(value, cmask))
                 if cmask is None:
@@ -167,10 +167,10 @@ def mode_molview(p):
                 representation = cls(mask, colors, opacity, size, **extra)
                 snapshot.add_representation(representation)
             except ValueError as e:
-                check(not valid and harness.is_refusal(e), "A valid representation is refused", "molview: representation refused", "a representation", repr(e), harness.MID)
+                check(not valid and harness.is_refusal(e), "A valid representation is refused", "molview: representation refused", "a representation", repr(e))
                 return
             check(valid, "A representation is accepted with an opacity outside of 0 to 1, a size factor that is not positive, or a color for atoms outside of its mask",
-                  "molview: representation accepted", priority=harness.LOW)
+                  "molview: representation accepted")
             plan["reps"].append((mask, cls, opacity, size, extra, base, final))
         for _ in range(p.int(0, 2)):
             mask, mask_text = random_mask(p, n)
@@ -186,9 +186,9 @@ def mode_molview(p):
                 try:
                     snapshot.add_label(mvs.AtomLabels(texts, mask))
                 except ValueError as e:
-                    check(wrong and harness.is_refusal(e), "Atom labels with one text per atom are refused", "molview: atom labels refused", "labels", repr(e), harness.MID)
+                    check(wrong and harness.is_refusal(e), "Atom labels with one text per atom are refused", "molview: atom labels refused", "labels", repr(e))
                     return
-                check(not wrong, "Atom labels are accepted with more texts than atoms", "molview: atom labels accepted", priority=harness.LOW)
+                check(not wrong, "Atom labels are accepted with more texts than atoms", "molview: atom labels accepted")
                 plan["labels"].append(("atoms", mask, texts))
             elif kind == "label":
                 snapshot.add_label(mvs.Label(text, mask))
@@ -247,7 +247,7 @@ def mode_molview(p):
     if SCHEMA is not None:
         errors = [e.message[:300] for e in SCHEMA.iter_errors(state)][:3]
         check(not errors, "The serialized view does not follow the JSON schema of MolViewSpec", "molview: schema", [], errors)
-    check(state["kind"] == ("single" if count == 1 else "multiple"), "A view is not 'single' for one snapshot and 'multiple' for several", "molview: kind", priority=harness.MID)
+    check(state["kind"] == ("single" if count == 1 else "multiple"), "A view is not 'single' for one snapshot and 'multiple' for several", "molview: kind")
     meta = state["metadata"]
     if count == 1:
         want_meta = (view_title if view_title is not None else plans[0]["title"], view_description if view_description is not None else plans[0]["description"])
@@ -259,9 +259,9 @@ def mode_molview(p):
             m = entry["metadata"]
             want = (plan["title"], plan["description"], None if plan["duration"] is None else plan["duration"] * 1000, f"snapshot_{i + 1}")
             got = (m.get("title"), m.get("description"), m.get("duration_ms"), m.get("key"))
-            check(got == want, "A snapshot of a view does not carry its own title, description, duration and key", "molview: snapshot metadata", want, got, harness.MID)
+            check(got == want, "A snapshot of a view does not carry its own title, description, duration and key", "molview: snapshot metadata", want, got)
     check((meta.get("title"), meta.get("description")) == want_meta, "A view does not carry its title and description (those of its only snapshot if it has none)", "molview: metadata",
-          want_meta, (meta.get("title"), meta.get("description")), harness.MID)
+          want_meta, (meta.get("title"), meta.get("description")))
     for root, other_root, plan in zip(roots, other_roots, plans):
         file = embedded(root)
         back = pdbx.get_structure(file, model=1, data_block=plan["name"])
@@ -281,7 +281,7 @@ def mode_molview(p):
             want_params = {"type": node["params"].get("type"), "size_factor": size, **extra}
             got_params = {k: v for k, v in node["params"].items() if k == "type" or v != DEFAULTS.get(k, object())}
             check(node["kind"] == "representation" and got_params == want_params and isinstance(node["params"]["type"], str), "A representation does not carry its type and options",
-                  "molview: representation options", want_params, node["params"], harness.MID)
+                  "molview: representation options", want_params, node["params"])
             got_base = [c["params"]["color"] for c in node["children"] if c["kind"] == "color"]
             table = [c["params"]["category_name"] for c in node["children"] if c["kind"] == "color_from_source"]
             got_final = [None] * n
@@ -293,7 +293,7 @@ def mode_molview(p):
                   "An atom of a representation does not get the last color that was given for it", "molview: colors", effective(base, final),
                   effective(got_base[0] if got_base else None, got_final))
             got_opacity = [c["params"]["opacity"] for c in node["children"] if c["kind"] == "opacity"]
-            check(got_opacity == ([] if opacity == 1 else [opacity]), "A representation does not carry its opacity", "molview: opacity", opacity, got_opacity, harness.MID)
+            check(got_opacity == ([] if opacity == 1 else [opacity]), "A representation does not carry its opacity", "molview: opacity", opacity, got_opacity)
         for kind, mask, value in plan["labels"]:
             if mask is not None and not mask.any():
                 continue
@@ -318,18 +318,18 @@ def mode_molview(p):
         if plan["focus"] is not None:
             mask, params = plan["focus"]
             if mask is not None and not mask.any():
-                check(not focus, "A focus on no atom is written", "molview: empty focus", priority=harness.LOW)
+                check(not focus, "A focus on no atom is written", "molview: empty focus")
             else:
-                check(len(focus) == 1 and focus[0]["params"] == params, "A focus does not carry its direction and radius", "molview: focus", params, focus, harness.MID)
+                check(len(focus) == 1 and focus[0]["params"] == params, "A focus does not carry its direction and radius", "molview: focus", params, focus)
                 if mask is not None:
                     node = children.pop(0)
                     check((selected(file, node, n) == mask).all(), "A focus does not select the atoms of its mask", "molview: focus atoms", np.where(mask)[0].tolist(), node["params"])
-        check(not children, "The view holds more components than were added", "molview: extra components", [], [c["kind"] for c in children], harness.MID)
+        check(not children, "The view holds more components than were added", "molview: extra components", [], [c["kind"] for c in children])
         if "camera" in plan:
             cameras = nodes_of(root, "camera")
-            check(len(cameras) == 1 and cameras[0]["params"] == plan["camera"], "A camera does not carry its vectors", "molview: camera", plan["camera"], cameras, harness.MID)
+            check(len(cameras) == 1 and cameras[0]["params"] == plan["camera"], "A camera does not carry its vectors", "molview: camera", plan["camera"], cameras)
         canvases = [c["params"]["background_color"] for c in nodes_of(root, "canvas")]
-        check(canvases == ([] if plan["canvas"] is None else [plan["canvas"]]), "The canvas does not carry its background color", "molview: canvas", plan["canvas"], canvases, harness.MID)
+        check(canvases == ([] if plan["canvas"] is None else [plan["canvas"]]), "The canvas does not carry its background color", "molview: canvas", plan["canvas"], canvases)
         got_primitives = [(g["params"]["opacity"], prim["params"]) for g in nodes_of(root, "primitives") for prim in g["children"]]
         want_primitives = [(q["opacity"], {k: v for k, v in q.items() if k != "opacity"}) for q in plan["primitives"]]
         key = lambda item: json.dumps(item, sort_keys=True)  # noqa: E731
@@ -337,7 +337,7 @@ def mode_molview(p):
               "molview: primitives", want_primitives, got_primitives)
         # The compressed and the plain form hold the same content.
         strip = lambda node: {"kind": node["kind"], "params": {k: v for k, v in node["params"].items() if k != "url"}, "children": [strip(c) for c in node.get("children", [])]}  # noqa: E731
-        check(strip(root) == strip(other_root), "The compressed and the plain form of a view differ in more than the embedded file", "molview: compress tree", priority=harness.MID)
+        check(strip(root) == strip(other_root), "The compressed and the plain form of a view differ in more than the embedded file", "molview: compress tree")
         other_file = embedded(other_root)
         for name in file.block.keys():
             for column in file.block[name].keys():
@@ -398,7 +398,7 @@ def random_primitive(p):
                 if harness.is_refusal(e):
                     return None, "", None
                 raise
-            check(False, "A line or mesh primitive accepts indices with the wrong number of columns", "molview: primitive indices accepted", priority=harness.LOW)
+            check(False, "A line or mesh primitive accepts indices with the wrong number of columns", "molview: primitive indices accepted")
             return None, "", None
     text = f"mvs.{cls.__name__}({', '.join(f'{k}={np.asarray(v).tolist() if isinstance(v, np.ndarray) else v!r}' for k, v in (args | common).items())})"
     primitive = cls(**args, **common)
@@ -443,9 +443,9 @@ def mode_openmm(p):
         topology = bopenmm.to_topology(given)
         system = bopenmm.to_system(given)
     except struc.BadStructureError as e:
-        check(box_kind == "upper", "A structure with a box that OpenMM supports is refused", "openmm: refused", "a topology", repr(e), harness.MID)
+        check(box_kind == "upper", "A structure with a box that OpenMM supports is refused", "openmm: refused", "a topology", repr(e))
         return
-    check(box_kind != "upper", "A box whose first vector is not along x is accepted, which OpenMM does not support", "openmm: box accepted", priority=harness.LOW)
+    check(box_kind != "upper", "A box whose first vector is not along x is accepted, which OpenMM does not support", "openmm: box accepted")
     got = [(a.residue.chain.id, a.residue.id, a.residue.insertionCode, a.residue.name, a.name, a.element.symbol.upper(), a.id) for a in topology.atoms()]
     ids = atoms.atom_id if with_ids else np.arange(n) + 1
     want = [(atoms.chain_id[i], str(atoms.res_id[i]), atoms.ins_code[i], atoms.res_name[i], atoms.atom_name[i], atoms.element[i].upper(), str(ids[i])) for i in range(n)]
@@ -469,13 +469,13 @@ def mode_openmm(p):
         check(np.allclose(vectors, atoms.box, atol=1e-4) and np.allclose(system_vectors, atoms.box, atol=1e-4), "The OpenMM topology or system does not have the box of the structure, in angstrom",
               "openmm: box", atoms.box.tolist(), (vectors.tolist(), system_vectors.tolist()))
     else:
-        check(topology.getPeriodicBoxVectors() is None, "The OpenMM topology has a box although the structure has none", "openmm: no box", priority=harness.MID)
+        check(topology.getPeriodicBoxVectors() is None, "The OpenMM topology has a box although the structure has none", "openmm: no box")
     back = bopenmm.from_topology(topology)
     back.coord = atoms.coord
     diff = btgen.differences(atoms, back, with_bonds=False, skip=("hetero",))
     check(not diff, "A structure does not come back from its OpenMM topology", "openmm: round trip", [], diff)
     check(back.atom_id.tolist() == [int(i) for i in ids], "The atom numbers do not come back from the OpenMM topology", "openmm: atom numbers", [int(i) for i in ids][:8],
-          back.atom_id.tolist()[:8], harness.MID)
+          back.atom_id.tolist()[:8])
     got_back = sorted((int(min(i, j)), int(max(i, j)), int(t)) for i, j, t in back.bonds.as_array())
     want_back = sorted((i, j, struc.BondType.ANY if o is None else o) for i, j, o in want_bonds)
     check(got_back == [(i, j, int(o)) for i, j, o in want_back], "The bonds do not come back from the OpenMM topology with their order", "openmm: bonds back", want_back[:10], got_back[:10])
@@ -494,7 +494,7 @@ def mode_openmm(p):
     if box_kind is not None:
         check(np.allclose(from_context.box, atoms.box, atol=1e-3) and np.allclose(from_states.box[0], atoms.box, atol=1e-3), "The box of an OpenMM state does not come back in angstrom",
               "openmm: state box", atoms.box.tolist(), from_context.box.tolist())
-    check(from_context.atom_name.tolist() == atoms.atom_name.tolist(), "from_context does not keep the annotations of the template", "openmm: template", priority=harness.MID)
+    check(from_context.atom_name.tolist() == atoms.atom_name.tolist(), "from_context does not keep the annotations of the template", "openmm: template")
     del context, integrator
 
 
@@ -535,7 +535,7 @@ def mode_pymol(p):
         bad.coord[0, 0] = np.nan
         try:
             bpymol.to_model(bad)
-            check(False, "to_model accepts a coordinate that is not a number", "pymol: nan accepted", priority=harness.LOW)
+            check(False, "to_model accepts a coordinate that is not a number", "pymol: nan accepted")
         except ValueError:
             pass
         return
@@ -561,7 +561,7 @@ def mode_pymol(p):
             if altloc == "nope" and harness.is_refusal(e):
                 return
             raise
-        check(altloc != "nope", "to_structure accepts an unknown altloc option", "pymol: altloc accepted", priority=harness.LOW)
+        check(altloc != "nope", "to_structure accepts an unknown altloc option", "pymol: altloc accepted")
         check(isinstance(back, struc.AtomArrayStack) == (state is None) and (state is not None or back.stack_depth() == max(depth, 1)),
               "to_structure does not return all models without a state, and one model with a state", "pymol: models", max(depth, 1), type(back).__name__)
         models = np.asarray(given.coord).reshape(-1, n, 3)
@@ -584,9 +584,9 @@ def mode_pymol(p):
         got_bonds = sorted((int(min(i, j)), int(max(i, j)), code_of[struc.BondType(t)]) for i, j, t in one.bonds.as_array())
         check([b[:2] for b in got_bonds] == [b[:2] for b in want_bonds], "The bonds do not come back from PyMOL between the same atoms", "pymol: bonds back", want_bonds[:10], got_bonds[:10])
         check(got_bonds == want_bonds or (depth >= 1 and delocalize), "The bond orders do not come back from PyMOL (aromatic bonds as aromatic when delocalize_bonds is set)", "pymol: bond orders",
-              want_bonds[:10], got_bonds[:10], harness.MID)
+              want_bonds[:10], got_bonds[:10])
         check(got_bonds == want_bonds, "delocalize_bonds is ignored when the structure is given as a stack of models", "pymol: delocalize in a stack", want_bonds[:10],
-              got_bonds[:10], harness.LOW)
+              got_bonds[:10])
         return
     if what == "select":
         kind = p.pick(["int", "int", "slice", "mask", "indices", "none", "numpy int", "wrong mask"])
@@ -612,7 +612,7 @@ def mode_pymol(p):
             if want is None and harness.is_refusal(e):
                 return
             raise
-        check(want is not None, "where() accepts a mask of the wrong length", "pymol: mask accepted", priority=harness.LOW)
+        check(want is not None, "where() accepts a mask of the wrong length", "pymol: mask accepted")
         got = [i - 1 for i in in_pymol(selection)]
         check(got == want, "The selection that where() gives for an index does not select that atom in PyMOL: PyMOL counts atoms from 1, Biotite from 0", "pymol: where", want, (selection, got))
         return
@@ -662,7 +662,7 @@ def mode_pymol(p):
             elif command == "distance":
                 other = ~mask
                 obj.distance("dist", mask, other, cutoff=4.0, mode=0, show_label=p.bool(), width=1.0)
-                check(not want or not other.any() or "dist" in bpymol.cmd.get_names("all"), "distance() does not create the measurement object", "pymol: distance", priority=harness.MID)
+                check(not want or not other.any() or "dist" in bpymol.cmd.get_names("all"), "distance() does not create the measurement object", "pymol: distance")
             elif command == "smooth":
                 before = bpymol.cmd.get_coords(f"%{name}")
                 obj.smooth(mask, passes=1, window=3)
@@ -680,8 +680,8 @@ def mode_pymol(p):
                 obj.origin(mask)
                 got = np.array(bpymol.cmd.get_view()[12:15])
                 check(not np.isfinite(middle).all() or np.allclose(got, middle, rtol=1e-3, atol=1e-2), "origin() does not put the center of rotation in the middle of the selected atoms",
-                      "pymol: origin", middle.tolist(), got.tolist(), harness.MID)
-                check(len(bpymol.cmd.get_view()) == len(view), "The view of PyMOL is broken after zoom()", "pymol: view", priority=harness.LOW)
+                      "pymol: origin", middle.tolist(), got.tolist())
+                check(len(bpymol.cmd.get_view()) == len(view), "The view of PyMOL is broken after zoom()", "pymol: view")
             else:
                 obj.disable()
                 hidden = name not in bpymol.cmd.get_names("objects", enabled_only=1)
@@ -697,7 +697,7 @@ def mode_pymol(p):
                 check(got == want, "surface_color() does not color exactly the selected atoms", "pymol: surface color", want, got)
                 obj.show("lines", mask)
         except ValueError as e:
-            check(not want and harness.is_refusal(e), "A command with a selection of atoms is refused", "pymol: command refused", "the command", repr(e), harness.MID)
+            check(not want and harness.is_refusal(e), "A command with a selection of atoms is refused", "pymol: command refused", "the command", repr(e))
         check(bpymol.cmd.count_atoms(f"%{name}") == n, "A display command changes the number of atoms of the object", "pymol: atoms after a command", n, bpymol.cmd.count_atoms(f"%{name}"))
         return
     # lifetime
@@ -705,31 +705,31 @@ def mode_pymol(p):
     harness.note("event", event)
     if event == "deleted in PyMOL":
         bpymol.cmd.delete(name)
-        check(not obj.exists(), "exists() is true for an object that PyMOL deleted", "pymol: exists", priority=harness.MID)
+        check(not obj.exists(), "exists() is true for an object that PyMOL deleted", "pymol: exists")
         for call in (lambda: obj.where(0), lambda: obj.zoom(), lambda: obj.color("red")):
             try:
                 call()
-                check(False, "A method works on an object that PyMOL deleted", "pymol: deleted object", "NonexistentObjectError", priority=harness.MID)
+                check(False, "A method works on an object that PyMOL deleted", "pymol: deleted object", "NonexistentObjectError")
             except bpymol.NonexistentObjectError:
                 pass
     elif event == "atom removed" and n > 1:
         bpymol.cmd.remove(f"%{name} and index 1")
         try:
             obj.where(0)
-            check(False, "where() works although the number of atoms changed in PyMOL, so indices no longer fit", "pymol: changed object", "ModifiedObjectError", priority=harness.MID)
+            check(False, "where() works although the number of atoms changed in PyMOL, so indices no longer fit", "pymol: changed object", "ModifiedObjectError")
         except bpymol.ModifiedObjectError:
             pass
     elif event == "collected":
         del obj
         gc.collect()
-        check(name not in bpymol.cmd.get_names("all"), "An object is still in PyMOL after its PyMOLObject is gone", "pymol: object removed", priority=harness.LOW)
+        check(name not in bpymol.cmd.get_names("all"), "An object is still in PyMOL after its PyMOLObject is gone", "pymol: object removed")
     else:
         kept = bpymol.PyMOLObject.from_structure(atoms, name="keep_me", delete=False)
         del kept
         gc.collect()
-        check("keep_me" in bpymol.cmd.get_names("all"), "An object with delete=False is removed from PyMOL with its PyMOLObject", "pymol: object kept", priority=harness.MID)
+        check("keep_me" in bpymol.cmd.get_names("all"), "An object with delete=False is removed from PyMOL with its PyMOLObject", "pymol: object kept")
         again = bpymol.PyMOLObject("keep_me")
-        check(again.exists() and bpymol.cmd.count_atoms("%keep_me") == n, "An existing PyMOL object cannot be wrapped by its name", "pymol: wrap by name", priority=harness.MID)
+        check(again.exists() and bpymol.cmd.count_atoms("%keep_me") == n, "An existing PyMOL object cannot be wrapped by its name", "pymol: wrap by name")
 
 
 def mode_shapes(p):
@@ -780,7 +780,7 @@ def mode_shapes(p):
         check(obj.exists() and obj.object_type == bpymol.PyMOLObject.Type.CGO, "A drawn shape is not a graphics object in PyMOL", "shapes: object", "object:cgo", obj.object_type)
         try:
             obj.where(0)
-            check(False, "where() gives an atom selection for a graphics object", "shapes: where accepted", priority=harness.LOW)
+            check(False, "where() gives an atom selection for a graphics object", "shapes: where accepted")
         except TypeError:
             pass
         return
@@ -800,13 +800,13 @@ def mode_shapes(p):
             if harness.is_refusal(e):
                 return
             raise
-        check(bad != "color range", "A graphics object accepts a color outside of 0 to 1: the check of the range can never fail", "shapes: color range accepted", priority=harness.LOW)
-        check(False, f"A graphics object accepts a wrong {bad}", "shapes: accepted", priority=harness.LOW)
+        check(bad != "color range", "A graphics object accepts a color outside of 0 to 1: the check of the range can never fail", "shapes: color range accepted")
+        check(False, f"A graphics object accepts a wrong {bad}", "shapes: accepted")
         return
     got = [float(x) for x in cgo.values]
     check(len(got) == len(want) and np.allclose(got, want, atol=1e-5), "A compiled graphics object does not hold the given positions, sizes and colors in the layout of PyMOL", "shapes: values", want,
           got)
-    check(cgo == bpymol.CGO(want) and len(cgo) == len(want), "Two graphics objects with equal values do not compare as equal", "shapes: equality", priority=harness.LOW)
+    check(cgo == bpymol.CGO(want) and len(cgo) == len(want), "Two graphics objects with equal values do not compare as equal", "shapes: equality")
     obj = bpymol.draw_cgo([cgo, cgo])
     check(obj.exists() and obj.object_type == bpymol.PyMOLObject.Type.CGO, "A drawn shape is not a graphics object in PyMOL", "shapes: object", "object:cgo", obj.object_type)
 

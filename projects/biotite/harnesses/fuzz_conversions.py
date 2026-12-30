@@ -43,7 +43,7 @@ def models(p):
     harness.code(*src, f"stack = struc.stack([atoms] * {count})", f"stack.coord += 5 * np.arange({count}, dtype=np.float32)[:, None, None]  # every model lies elsewhere", "molecule = birdkit.to_mol(stack, explicit_hydrogen=True)", "found = [conformer.GetId() for conformer in molecule.GetConformers()]", "print(found)", imports=IMPORTS)
     molecule = birdkit.to_mol(stack, explicit_hydrogen=True)
     found = [c.GetId() for c in molecule.GetConformers()]
-    harness.check(found == list(range(count)), "to_mol gives every model the same conformer number", check="conformer numbers", expected=list(range(count)), got=found, why="The documentation promises numbers from 0. RDKit and from_mol(conformer_id=...) then reach only the first model.", priority=harness.MID)
+    harness.check(found == list(range(count)), "to_mol gives every model the same conformer number", check="conformer numbers", expected=list(range(count)), got=found, why="The documentation promises numbers from 0. RDKit and from_mol(conformer_id=...) then reach only the first model.")
     got = birdkit.from_mol(molecule, conformer_id=chosen, add_hydrogen=False).coord
     harness.check(np.allclose(got, stack.coord[chosen], atol=1e-3), "from_mol returns another conformer than the chosen one", check="chosen conformer", expected=stack.coord[chosen].tolist(), got=got.tolist(), why=WHY)
 

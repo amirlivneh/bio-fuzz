@@ -111,7 +111,7 @@ def matrices(p, gen):
     harness.code(f"first, second = (SymmetricMatrix({packed.tolist()}, {names!r}, diagonal=d, condensed=True) for d in {[one.tolist(), two.tolist()]})", "found = first == second", "print(found)", imports=["from skbio.stats.distance import SymmetricMatrix"])
     first, second = (SymmetricMatrix(packed, names, diagonal=d, condensed=True) for d in (one, two))
     exact(first == first.copy(), True, "A compact matrix differs from its copy", "matrix equality: copy", WHY)
-    exact(first == second, bool((one == two).all()), "Two compact matrices with other values on the diagonal count as equal", "matrix equality: diagonal", "The full form of the same matrices counts as different. A comparison then hides a real difference.", priority=harness.MID)
+    exact(first == second, bool((one == two).all()), "Two compact matrices with other values on the diagonal count as equal", "matrix equality: diagonal", "The full form of the same matrices counts as different. A comparison then hides a real difference.")
     made = randdm(n, ids=names, random_fn=p.int(0, 1000))
     values = made.redundant_form()
     exact(bool((values == values.T).all() and (np.diag(values) == 0).all() and list(made.ids) == names), True, "randdm gives an invalid matrix", "randdm", WHY)

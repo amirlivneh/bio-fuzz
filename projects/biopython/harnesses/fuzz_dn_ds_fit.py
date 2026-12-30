@@ -99,7 +99,7 @@ def test_one_input(data: bytes) -> None:
     ratios = [expected[0] / expected[1], found[0] / found[1]]
     harness.feature("ratio", round(ratios[0], 1))
     harness.check(np.allclose(found, expected, rtol=0.15) and np.isclose(*ratios[::-1], rtol=0.15), "the maximum likelihood dN/dS is far from the maximum of the likelihood", check="dn ds fit: ML",
-                  expected=f"dN {expected[0]:.4f}, dS {expected[1]:.4f}, dN/dS {ratios[0]:.2f}", got=f"dN {found[0]:.4f}, dS {found[1]:.4f}, dN/dS {ratios[1]:.2f}", why=WHY, priority=harness.MID)
+                  expected=f"dN {expected[0]:.4f}, dS {expected[1]:.4f}, dN/dS {ratios[0]:.2f}", got=f"dN {found[0]:.4f}, dS {found[1]:.4f}, dN/dS {ratios[1]:.2f}", why=WHY)
 
 
 if __name__ == "__main__":

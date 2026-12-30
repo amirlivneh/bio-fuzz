@@ -820,7 +820,7 @@ def mode_batch(p, seed, work):
             got = restored[i]["image"]
             if collate and not close(got, items[i]["image"]):
                 harness.check(False, "BatchInverseTransform after padded collation cuts real voxels off an image and keeps padding", check="batch: restored image after padded collation",
-                              expected=dict(item=i, image=items[i]["image"].tolist()), got=got.tolist(), priority=harness.MID,
+                              expected=dict(item=i, image=items[i]["image"].tolist()), got=got.tolist(),
                               why=WHY + " `PadListDataCollate.inverse` removes the padding with a centre crop. The padding is not centred when it has an odd width, so "
                                         "the crop is off by one voxel.")
             check(close(got, items[i]["image"]), "BatchInverseTransform does not give back the original image of a batch item after steps that only move voxels",

@@ -29,7 +29,7 @@ def many_nuclei(p) -> None:
     ]
     space = run(lines, "FlattenLabeld")
     harness.check(space["found"] == space["expected"], "FlattenLabeld gives several nuclei the same number if an image has more than 255", check="nuclei numbers", expected=space["expected"],
-                  got=space["found"], priority=harness.HIGH,
+                  got=space["found"],
                   why="FlattenLabeld stores the numbers of the nuclei as uint8. Nucleus 256 gets the number 0 and disappears, and nucleus 257 becomes a part of nucleus 1.")
 
 
@@ -45,9 +45,8 @@ def small_images(p) -> None:
         "found = int((np.asarray(patch) > 0).sum())",
     ]
     space = run(lines, "ExtractPatchd")
-    harness.check(tuple(space["patch"].shape) == (1, patch, patch), "ExtractPatchd returns a patch of another size", check="nuclei patch size", expected=(1, patch, patch), got=tuple(space["patch"].shape),
-                  priority=harness.MID)
-    harness.check(space["found"] == fits, "ExtractPatchd drops most of an image that is smaller than the patch", check="nuclei small image", expected=fits, got=space["found"], priority=harness.HIGH,
+    harness.check(tuple(space["patch"].shape) == (1, patch, patch), "ExtractPatchd returns a patch of another size", check="nuclei patch size", expected=(1, patch, patch), got=tuple(space["patch"].shape))
+    harness.check(space["found"] == fits, "ExtractPatchd drops most of an image that is smaller than the patch", check="nuclei small image", expected=fits, got=space["found"],
                   why="If the patch is larger than the image, the start of the patch becomes negative. Python counts a negative start from the end of the image, so only a strip at the edge is left. "
                       "The transform then fills the rest of the patch with zeros.")
 

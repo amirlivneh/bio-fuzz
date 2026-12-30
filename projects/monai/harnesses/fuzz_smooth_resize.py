@@ -43,7 +43,7 @@ def test_one_input(data: bytes) -> None:
     margin = 0.01 * abs(low) + 0.01
     harness.feature("resize", dims, mode, sigma is None)
     harness.check(least - margin <= float(found.min()) and float(found.max()) <= most + margin, "Resize with anti-aliasing changes the brightness at the edges of the image", check="anti-aliased edges",
-                  expected=space["expected"], got=[float(found.min()), float(found.max())], priority=harness.MID,
+                  expected=space["expected"], got=[float(found.min()), float(found.max())],
                   why="The blur before the resize pads the image with zeros, so the pixels at the edges are averaged with zeros. An image with one value gets edges that are about 10 percent off, "
                       "and corners that are about 20 percent off. scikit-image, which the documentation of anti_aliasing refers to, reflects the image at its edges.")
 

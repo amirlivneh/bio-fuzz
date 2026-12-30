@@ -203,7 +203,7 @@ def pad_crop_round_trip(p, values, shape):
                                   back.take(range(1, values.shape[ax] - 1), axis=ax)):
                     shift = f" (shifted by {d} voxel along spatial axis {ax - 1})"
     harness.check(ok, f"{crop} does not undo {pad}: the image comes back shifted or changed{shift}",
-                  check="pad then crop round trip", expected=values, got=back, priority=harness.LOW,
+                  check="pad then crop round trip", expected=values, got=back,
                   why="Padding an image to a network-friendly size and cropping the output back to the original "
                       "size is the standard inference pattern. If the pad puts the odd voxel on one side and the "
                       "crop takes it from the other, every prediction is off by one voxel.")
@@ -361,7 +361,7 @@ def check_chain(nd, channels, shape, affine, chain, seed, lazy):
                       why="Compose(lazy=True) is documented as an optimization that should not change results.")
         check(lo.affine.shape == out.affine.shape,
                       f"Lazy resampling returns a {tuple(lo.affine.shape)} affine where eager execution returns {tuple(out.affine.shape)}",
-                      check="lazy affine shape", expected=out_aff, got=lo.affine.numpy(), priority=harness.MID,
+                      check="lazy affine shape", expected=out_aff, got=lo.affine.numpy(),
                       why="Code that reads or saves the affine (e.g. SaveImage, Orientation) sees a different matrix "
                           "depending on whether lazy resampling was turned on.")
         check(np.allclose(lo.affine.numpy(), out_aff, atol=1e-4),

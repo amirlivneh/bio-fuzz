@@ -8,14 +8,14 @@ as the data, which reaches code that fixed-setting fuzzing never touches.
 
 Failures come in two kinds:
 
-* **wrong result** (a failed check: the code ran but returned the wrong answer), priority **high**
-  by default;
+* **wrong result** (a failed check: the code ran but returned the wrong answer);
 * **crash** (an uncaught exception on a valid input), **native crash**, **hang** or **out of
-  memory**, priority **mid** or **low**.
+  memory**.
 
-Priority follows the evidence, not only the kind: an exception that the project raises on purpose
-with a message (a *validation error*) is not filed at all, and a wrong result that
-needs unusual settings starts lower than one at default settings.
+An exception that the project raises on purpose with a message (a *validation error*) is not filed.
+
+A new issue has no priority. The review that verifies the issue also sets its priority
+([how](issue-review.md#set-the-priority)).
 
 A function that the project marks as deprecated (`warnings.deprecated`) is not tested: an input that
 calls it ends without a result. Projects remove these functions instead of fixing them.
@@ -93,7 +93,7 @@ The first such targets are `lifecycle` and `sparse_lifecycle` (anndata) and `wor
 ## Issues
 
 Each new finding opens one issue in this repository (never upstream), labelled `fuzz-finding`,
-`project: <name>` and `priority: high|mid|low`. Issues are written to be read by a person:
+`project: <name>` and `triage: unverified`. Issues are written to be read by a person:
 
 * a title that says what is wrong in plain words;
 * **What goes wrong**, and **Why it matters**;
@@ -118,7 +118,7 @@ labels issues whose input stopped failing `no-longer-reproduces` (with one comme
 such runs in a row the issue is closed as fixed; one failing run resets the count. An issue labelled
 `triage: llm-verified` or `triage: human-verified` stays open until a person or the daily review has run its script. So does fuzzing that hits the bug with another input, which then replaces the saved one: a
 changed harness can read the old bytes differently. The same replay moves an issue to a finer signature when the signature format gains
-detail (e.g. the message class) or a hang moves to a steadier frame, so the bug is not filed twice. The priority label is set once, so a priority changed by hand is kept.
+detail (e.g. the message class) or a hang moves to a steadier frame, so the bug is not filed twice. bio-fuzz never sets or changes the priority label.
 
 ### One issue per bug
 

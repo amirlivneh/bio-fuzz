@@ -57,7 +57,7 @@ def translate(p):
     starts = {"ATG"} if default else set(map(str, table.start_codons()))
     if not default:
         harness.check(starts == set(bio.start_codons), "The start codons of a codon table differ from Biopython's", check="start codons",
-                      expected=sorted(bio.start_codons), got=sorted(starts), why=WHY, priority=harness.LOW)
+                      expected=sorted(bio.start_codons), got=sorted(starts), why=WHY)
     whole = dna[: len(dna) // 3 * 3]
     harness.code(f"print(seq.NucleotideSequence({whole!r}).translate(complete=True, codon_table=table))")
     got = str(seq.NucleotideSequence(whole).translate(complete=True, codon_table=table))
@@ -122,7 +122,7 @@ def protein(p):
     for c in set(text):
         got = seq.ProteinSequence.convert_letter_1to3(c)
         harness.check(got == AA3[c] and seq.ProteinSequence.convert_letter_3to1(got) == c, "convert_letter_1to3 and convert_letter_3to1 disagree", check="letter conversion",
-                      expected=AA3[c], got=got, why=WHY, priority=harness.MID)
+                      expected=AA3[c], got=got, why=WHY)
 
 
 def text_like(p):

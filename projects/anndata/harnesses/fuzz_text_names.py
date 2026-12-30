@@ -49,11 +49,11 @@ def test_one_input(data: bytes) -> None:
     try:
         exec("\n".join(lines), space)  # noqa: S102 -- source from the lines above
     except ValueError as e:
-        harness.check(False, f"a table from pandas with {family} as genes cannot be read", check=f"text names: {family}", expected=genes, got=repr(e)[:200], why=WHY, priority=harness.MID)
+        harness.check(False, f"a table from pandas with {family} as genes cannot be read", check=f"text names: {family}", expected=genes, got=repr(e)[:200], why=WHY)
     adata = space["adata"]
     harness.code("print(adata.obs_names.tolist(), adata.var_names.tolist())")
     found = (adata.obs_names.tolist(), adata.var_names.tolist())
-    harness.check(found == (cells, genes) and np.array_equal(np.asarray(adata.X), space["values"]), f"a table from pandas with {family} as genes gives other cells or genes", check=f"text names: {family}", expected=(cells, genes), got=found, why=WHY, priority=harness.HIGH)
+    harness.check(found == (cells, genes) and np.array_equal(np.asarray(adata.X), space["values"]), f"a table from pandas with {family} as genes gives other cells or genes", check=f"text names: {family}", expected=(cells, genes), got=found, why=WHY)
 
 
 if __name__ == "__main__":

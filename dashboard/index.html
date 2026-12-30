@@ -250,7 +250,7 @@ function render(app, history, allRuns, meta, gaps, pct) {
     points: history.filter((r) => r.projects[s.name] && pct(r.projects[s.name].overall) != null).map((r) => ({ x: r.date, y: pct(r.projects[s.name].overall) })) }));
   pSeries.forEach((s) => (s.name = (meta.projects[s.name] || {}).display_name || s.name));
   const issues = meta.issues || [];
-  const nIssues = (p, pr) => issues.filter((i) => i.project === p && (!pr || i.priority === pr)).length;
+  const nIssues = (p, pr) => issues.filter((i) => i.project === p && i.priority === pr).length;
 
   const tiles = projects.map((p) => {
     const r = latest(p), d = r.projects[p], f = firstOf(p), name = d.display_name || p;
@@ -259,7 +259,7 @@ function render(app, history, allRuns, meta, gaps, pct) {
     return `<div class="tile"><div class="label">${esc(name)}: reached by fuzzing (${Object.keys(d.targets).length} targets)</div>
       <div class="value">${fmtPct(pct(o))}</div>
       <div class="delta">${pct(o) != null ? `${fmtInt(o.lines_fuzzed)} of ${fmtInt(o.lines_reachable)} lines beyond import · ` : ""}${fmtPct(o.line_pct)} with import-time lines${delta != null ? ` · ${delta >= 0 ? "+" : ""}${delta.toFixed(1)} pts since ${fmtDate(f.date)}` : ""} · corpus ${fmtInt(corpus)}</div>
-      <div class="delta">Open issues now: <b class="prio-high">${nIssues(p, "high")} high</b> · <b class="prio-mid">${nIssues(p, "mid")} mid</b> · ${nIssues(p, "low")} low</div></div>`;
+      <div class="delta">Open issues now: <b class="prio-high">${nIssues(p, "high")} high</b> · <b class="prio-mid">${nIssues(p, "mid")} mid</b> · ${nIssues(p, "low")} low${nIssues(p, "") ? ` · ${nIssues(p, "")} not reviewed yet` : ""}</div></div>`;
   }).join("");
   const totalExecs = history.reduce((a, r) => a + Object.values(r.projects).reduce((b, d) => b + Object.values(d.targets).reduce((c, s) => c + (s.execs || 0), 0), 0), 0);
   const last = history[history.length - 1];

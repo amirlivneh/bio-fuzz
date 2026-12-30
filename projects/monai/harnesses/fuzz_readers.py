@@ -510,8 +510,7 @@ def mode_fastmri(p, seed, work):
     foreign = sorted(k for k in header if k not in known and how in ("reader", "list"))
     check(not foreign, "FastMRIReader puts fields into the header that are not fastMRI fields", "fastmri: header keys", sorted(known), foreign)
     if tail:  # a known finding that fires for every file, so only some inputs ask for it
-        harness.check(reader.verify_suffix(path), "FastMRIReader.verify_suffix refuses every .h5 file", check="fastmri: suffix", expected=True, got=reader.verify_suffix(path),
-                      priority=harness.LOW, why="The reader lists its suffix as '.h5', but the comparison takes suffixes without the dot. The reader works only when it is named explicitly.")
+        harness.check(reader.verify_suffix(path), "FastMRIReader.verify_suffix refuses every .h5 file", check="fastmri: suffix", expected=True, got=reader.verify_suffix(path), why="The reader lists its suffix as '.h5', but the comparison takes suffixes without the dot. The reader works only when it is named explicitly.")
 
 
 def mode_dicom_seg(p, seed, work):

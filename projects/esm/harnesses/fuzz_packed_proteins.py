@@ -58,7 +58,7 @@ def test_one_input(data: bytes) -> None:
         space["difference"] < limit, "ESM3 lets a protein read the structure of another protein that is packed into the same row", check="packed proteins: " + ("structures" if mode == "structure tokens" else mode),  # one bug, two ways to see it
         expected="the result of the protein alone", got=f"a difference of {space['difference']:.3g}",
         why="GeometricReasoningOriginalImpl turns the comparison of the sequence ids into 1.0 and 0.0 and adds it to the attention weights, so another protein is not masked. Its comment says that "
-        "the bias masks attention across packed sequences, and the plain attention of the same block does so. The predictions for a protein then depend on its neighbors in the row.", priority=harness.MID,
+        "the bias masks attention across packed sequences, and the plain attention of the same block does so. The predictions for a protein then depend on its neighbors in the row.",
     )
 
 

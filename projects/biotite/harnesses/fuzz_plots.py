@@ -59,8 +59,8 @@ PROTEIN = seq.ProteinSequence("A").get_alphabet()
 SCHEMES = [json.loads(path.read_text()) for path in sorted(Path(graphics.__file__).parent.glob("color_schemes/*.json"))]
 
 
-def check(cond, summary, name, expected=None, got=None, priority=harness.HIGH):
-    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=WHY, priority=priority)
+def check(cond, summary, name, expected=None, got=None):
+    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=WHY)
 
 
 def axes(**kwargs):
@@ -142,10 +142,10 @@ def mode_alignment(p):
             except ValueError as e:
                 if colors is None and "scheme" in str(e):
                     check(scheme is not None, "plot_alignment_type_based fails with its default color scheme for nucleotide sequences: the default 'flower' exists for proteins only",
-                          "alignment: default scheme", "a plot", repr(e), harness.LOW)
+                          "alignment: default scheme", "a plot", repr(e))
                     return
                 raise
-            check(colors is not None, "plot_alignment_type_based accepts a color scheme that does not exist for the alphabet", "alignment: unknown scheme", priority=harness.LOW)
+            check(colors is not None, "plot_alignment_type_based accepts a color scheme that does not exist for the alphabet", "alignment: unknown scheme")
             expected_color = lambda c, j: to_rgba("white" if trace[c, j] == -1 else colors[alignment.sequences[j].code[trace[c, j]]])  # noqa: E731
         elif kind == "similarity":
             matrix = p.pick([None, None, "std"])
@@ -192,7 +192,7 @@ def mode_alignment(p):
         if not valid_block and "multiple" in str(e):
             return
         raise
-    check(valid_block, "plot_alignment accepts a block length that does not divide the line length", "alignment: block length accepted", priority=harness.LOW)
+    check(valid_block, "plot_alignment accepts a block length that does not divide the line length", "alignment: block length accepted")
     render()
 
     def symbol(c, j):
@@ -214,7 +214,7 @@ def mode_alignment(p):
     if kind == "array" and len(got) == len(want):
         wrong = [c for c in range(columns) if trace[c, 0] == -1 and got[c * n + 1][0] == "*"]
         check(not wrong, "plot_alignment_array marks a symbol of the second sequence with a star (equal to the first sequence) in a column where the first sequence has a gap: "
-              "it compares with the last symbol of the first sequence", "alignment: star at a gap", f"no star in columns {wrong}", [g[0] for g in got], harness.MID)
+              "it compares with the last symbol of the first sequence", "alignment: star at a gap", f"no star in columns {wrong}", [g[0] for g in got])
     check(len(got) == len(want) and all(g[0] == w[0] and close(g[1:], w[1:]) for g, w in zip(got, want)),
           "An alignment plot does not show each symbol in the cell of its column and sequence (lines are filled to the line length, blocks are separated by one empty cell)",
           "alignment: symbols", want, got)
@@ -246,7 +246,7 @@ def mode_alignment(p):
                     want_numbers.append((round(i * (n + spacing) + j + 0.5, 6), str(int(seen[-1]) + offset)))
     check(numbers == want_numbers, "An alignment plot does not number each line with the position of the last symbol of each sequence in that line", "alignment: numbers", want_numbers, numbers)
     limit = n * lines + spacing * (lines - 1)
-    check(close(ax.get_ylim(), (limit, 0)), "The alignment plot does not span all lines", "alignment: height", (limit, 0), ax.get_ylim(), harness.MID)
+    check(close(ax.get_ylim(), (limit, 0)), "The alignment plot does not span all lines", "alignment: height", (limit, 0), ax.get_ylim())
     if kind == "array":
         name = "viridis"
         first = next(i for i in range(columns * n) if trace[i // n, i % n] != -1)
@@ -257,7 +257,7 @@ def mode_alignment(p):
         graphics.plot_alignment_array(ax, alignment, np.ones(trace.shape), symbols_per_line=columns, cmap=name)
         got = ax.patches[first].get_facecolor()
         harness.check(close(got, plt.colormaps[name](1.0), 1e-3), "plot_alignment_array ignores the color and the colormap that the caller selects", check="alignment: array colors",
-                      expected=plt.colormaps[name](1.0), got=got, priority=harness.MID,
+                      expected=plt.colormaps[name](1.0), got=got,
                       why="The documentation describes color and cmap, but the function does not pass them on. The boxes are always orange.")
 
 
@@ -284,7 +284,7 @@ def mode_logo(p):
     except ValueError as e:
         if scheme is None and not protein and "scheme" in str(e):
             check(False, "plot_sequence_logo fails with its default color scheme for nucleotide sequences: the default 'flower' exists for proteins only", "logo: default scheme",
-                  "a plot", repr(e), harness.LOW)
+                  "a plot", repr(e))
         raise
     render()
     top = math.log2(len(alphabet))
@@ -313,7 +313,7 @@ def mode_logo(p):
     check(same, "A sequence logo does not stack the symbols of each position from rare to frequent, with the information content of the position as the height of the stack, in the "
           "colors of the scheme", "logo: stacks", [w[:4] for w in want], [g[:4] for g in got])
     check(close(ax.get_ylim(), (0, top)) and close(ax.get_xlim(), (0.5, positions + 0.5)), "The axes of a sequence logo do not span all positions and the largest information content",
-          "logo: limits", ((0.5, positions + 0.5), (0, top)), (ax.get_xlim(), ax.get_ylim()), harness.MID)
+          "logo: limits", ((0.5, positions + 0.5), (0, top)), (ax.get_xlim(), ax.get_ylim()))
 
 
 # --------------------------------------------------------------------------- dendrogram
@@ -370,7 +370,7 @@ def mode_dendrogram(p):
         if orientation == "diagonal" and harness.is_refusal(e):
             return
         raise
-    check(orientation != "diagonal", "plot_dendrogram accepts an unknown orientation", "dendrogram: orientation accepted", priority=harness.LOW)
+    check(orientation != "diagonal", "plot_dendrogram accepts an unknown orientation", "dendrogram: orientation accepted")
     render()
     root = [v for v in tree.nodes if tree.in_degree(v) == 0][0]
     depth, order = {root: 0.0}, []
@@ -414,7 +414,7 @@ def mode_dendrogram(p):
     far = max(depth.values())
     limits = ax.get_ylim() if flip else ax.get_xlim()
     want_limits = (-0.01 * far, far) if orientation in ("left", "bottom") else (far, -0.01 * far)
-    check(close(limits, want_limits), "The distance axis of a dendrogram does not span the tree, or points the wrong way for the orientation", "dendrogram: limits", want_limits, limits, harness.MID)
+    check(close(limits, want_limits), "The distance axis of a dendrogram does not span the tree, or points the wrong way for the orientation", "dendrogram: limits", want_limits, limits)
 
 
 # --------------------------------------------------------------------------- feature map and plasmid map
@@ -475,7 +475,7 @@ def mode_features(p):
     rectangles = [patch for patch in ax.patches if type(patch).__name__ == "Rectangle"]
     bars = sorted((round(r.get_y() + r.get_height() / 2, 6), round(r.get_width(), 6)) for r in rectangles if close(r.get_facecolor(), gray, 1e-3))
     want_bars = sorted((round(0.5 + i * (spacing + 1), 6), float(min(width, length - i * width))) for i in range(lines))
-    check(bars == want_bars, "A feature map does not draw one base line per line, as long as the part of the range in that line", "feature map: lines", want_bars, bars, harness.MID)
+    check(bars == want_bars, "A feature map does not draw one base line per line, as long as the part of the range in that line", "feature map: lines", want_bars, bars)
     # Features that the generic plotter draws as a box: one box per line that a location touches.
     plain = [(key, locs) for key, locs, _, qual in features if key not in ("CDS", "gene") and not (key == "regulatory" and qual.get("regulatory_class") in ("promoter", "TATA_box", "terminator", "ribosome_binding_site"))]
     want_boxes, uncut = [], []
@@ -490,13 +490,13 @@ def mode_features(p):
     boxes = sorted((int(round((r.get_y() + r.get_height() / 2 - 0.5) / (spacing + 1))), round(r.get_x(), 6), round(r.get_width(), 6)) for r in rectangles if close(r.get_facecolor(), orange, 1e-3))
     want_boxes, uncut, boxes = sorted(set(want_boxes)), sorted(set(uncut)), sorted(set(boxes))  # parts of two features that are equal after the cut are drawn once
     check(boxes == sorted(want_boxes) or boxes != sorted(uncut), "A feature map draws features after the end of the requested range, when the last line is not full",
-          "feature map: after the range", sorted(want_boxes), boxes, harness.LOW)
+          "feature map: after the range", sorted(want_boxes), boxes)
     check(boxes == sorted(want_boxes), "A feature map does not draw each feature once per line that it touches, at its position in the line and cut at the requested range",
           "feature map: boxes", sorted(want_boxes), boxes)
     ticks = [(round(float(y), 6), t.get_text()) for y, t in zip(ax.get_yticks(), ax.get_yticklabels())]
     want_ticks = [(round(0.5 + i * (spacing + 1), 6), str(hi - 1 if i == lines - 1 else lo + (i + 1) * width - 1)) for i in range(lines)] if show_numbers else []
-    check(ticks == want_ticks, "A feature map does not number each line with its last position", "feature map: numbers", want_ticks, ticks, harness.MID)
-    check(close(ax.get_xlim(), (0, width)), "The feature map is not as wide as one line", "feature map: width", (0, width), ax.get_xlim(), harness.MID)
+    check(ticks == want_ticks, "A feature map does not number each line with its last position", "feature map: numbers", want_ticks, ticks)
+    check(close(ax.get_xlim(), (0, width)), "The feature map is not as wide as one line", "feature map: width", (0, width), ax.get_xlim())
 
 
 def mode_plasmid(p):
@@ -528,11 +528,11 @@ def mode_plasmid(p):
         for b in placed[:i]:
             overlap = min(a.x1, b.x1) - max(a.x0, b.x0) > 1e-9 and min(a.y1, b.y1) - max(a.y0, b.y0) > 1e-9
             check(not overlap, "Two features of a plasmid map that overlap on the sequence are drawn in the same ring, on top of each other", "plasmid: overlap", None,
-                  (a.extents.tolist(), b.extents.tolist()), harness.MID)
+                  (a.extents.tolist(), b.extents.tolist()))
         check(a.x0 <= a.x1 <= 2 * math.pi + 1e-9 and a.x1 - a.x0 <= 2 * math.pi + 1e-9, "A feature of a plasmid map ends before it starts, or is longer than the circle", "plasmid: angles",
               None, a.extents.tolist())
     if label is not None:
-        check(any(t.get_text() == label for t in ax.texts), "The plasmid map does not show its label", "plasmid: label", priority=harness.MID)
+        check(any(t.get_text() == label for t in ax.texts), "The plasmid map does not show its label", "plasmid: label")
 
 
 # --------------------------------------------------------------------------- molecules
@@ -562,7 +562,7 @@ def mode_atoms(p):
         if (no_bonds or ax.name != "3d") and harness.is_refusal(e):
             return
         raise
-    check(not no_bonds and ax.name == "3d", "A structure plot accepts atoms without bonds, or axes that are not three-dimensional", "atoms: accepted", priority=harness.LOW)
+    check(not no_bonds and ax.name == "3d", "A structure plot accepts atoms without bonds, or axes that are not three-dimensional", "atoms: accepted")
     render()
     pairs = atoms.bonds.as_array()[:, :2]
     coord = atoms.coord
@@ -583,7 +583,7 @@ def mode_atoms(p):
     want_limits = [(middle[k] - extent / (2 * zoom), middle[k] + extent / (2 * zoom)) for k in range(3)]
     got_limits = [ax.get_xlim(), ax.get_ylim(), ax.get_zlim()]
     check(close(got_limits, want_limits, 1e-3) or extent == 0, "A structure plot does not show the box around the given center with the given size and zoom", "atoms: box", want_limits,
-          got_limits, harness.MID)
+          got_limits)
 
 
 # --------------------------------------------------------------------------- text and color schemes
@@ -604,11 +604,11 @@ def mode_text(p):
         try:
             patch = visualize.plot_scaled_text(ax, text, x, y, width=width, height=height, mode=mode)
         except (ValueError, TypeError) as e:
-            check(not valid, "plot_scaled_text refuses a valid combination of width, height and mode", "text: refused", "a text", repr(e), harness.MID)
+            check(not valid, "plot_scaled_text refuses a valid combination of width, height and mode", "text: refused", "a text", repr(e))
             check(isinstance(e, ValueError), "plot_scaled_text fails with a TypeError inside its computation, not with a clear refusal, when a size that the mode needs is missing",
-                  "text: missing size", "ValueError that names the missing size", repr(e), harness.LOW)
+                  "text: missing size", "ValueError that names the missing size", repr(e))
             return
-        check(valid, "plot_scaled_text accepts a combination of width, height and mode that cannot be scaled", "text: accepted", priority=harness.LOW)
+        check(valid, "plot_scaled_text accepts a combination of width, height and mode that cannot be scaled", "text: accepted")
         render()
         box = patch.get_path().get_extents()
         if mode == "unlocked":
@@ -633,7 +633,7 @@ def mode_text(p):
         render()
         box = arrow.get_path().get_extents() if hasattr(arrow, "get_path") else None
         check(box is None or (close(min(box.x0, box.x1), min(0, dx), 1e-3) and close(max(box.x0, box.x1), max(0, dx), 1e-3)), "An adaptive arrow does not reach from its start to its end",
-              "arrow: length", (min(0, dx), max(0, dx)), None if box is None else (box.x0, box.x1), harness.MID)
+              "arrow: length", (min(0, dx), max(0, dx)), None if box is None else (box.x0, box.x1))
         return
     alphabet, name_ = p.pick([(PROTEIN, "protein"), (seq.NucleotideSequence.alphabet_unambiguous, "dna"), (seq.NucleotideSequence.alphabet_ambiguous, "ambiguous dna"),
                               (seq.LetterAlphabet("ACGU"), "rna")])
@@ -642,19 +642,19 @@ def mode_text(p):
     names = graphics.list_color_scheme_names(alphabet, strict=strict)
     symbols = list(alphabet.get_symbols())
     want = [s["name"] for s in SCHEMES if (s["alphabet"] == symbols if strict else s["alphabet"][:len(symbols)] == symbols)]
-    check(sorted(names) == sorted(want), "list_color_scheme_names does not list the schemes that cover the alphabet", "schemes: names", sorted(want), sorted(names), harness.MID)
+    check(sorted(names) == sorted(want), "list_color_scheme_names does not list the schemes that cover the alphabet", "schemes: names", sorted(want), sorted(names))
     for name in names:
         colors = graphics.get_color_scheme(name, alphabet)
         own = scheme_colors(name, alphabet)
         check(len(colors) == len(alphabet) and [to_rgba(c) for c in colors] == [to_rgba(c) for c in own], "get_color_scheme does not give one color per symbol of the alphabet, as the scheme defines them",
-              "schemes: colors", own, colors, harness.MID)
+              "schemes: colors", own, colors)
     path = Path(graphics.__file__).parent / "color_schemes" / "flower.json"
     scheme = graphics.ColorScheme.load(path)
     try:
         fitted = scheme.fit(alphabet, default="#000000")
-        check(scheme.alphabet.extends(alphabet) and len(fitted) == len(alphabet), "ColorScheme.fit accepts an alphabet that the scheme does not cover", "schemes: fit", priority=harness.LOW)
+        check(scheme.alphabet.extends(alphabet) and len(fitted) == len(alphabet), "ColorScheme.fit accepts an alphabet that the scheme does not cover", "schemes: fit")
     except ValueError:
-        check(not scheme.alphabet.extends(alphabet), "ColorScheme.fit refuses an alphabet that the scheme covers", "schemes: fit refused", priority=harness.MID)
+        check(not scheme.alphabet.extends(alphabet), "ColorScheme.fit refuses an alphabet that the scheme covers", "schemes: fit refused")
 
 
 MODES = [mode_alignment, mode_logo, mode_dendrogram, mode_features, mode_plasmid, mode_atoms, mode_text]

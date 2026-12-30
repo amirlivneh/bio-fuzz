@@ -233,7 +233,7 @@ def genbank(p):
     if single:  # "<5" or ">5" for one base: checked apart, so that it does not hide anything else
         found = [x for f in back.annotation for x in f.locs if x.first == x.last and x.defect & Loc.Defect.BEYOND_RIGHT]
         harness.check(len(found) == len(single) or len(back.annotation) != len(set(items)), "A one-base location loses the mark that it goes on beyond the base",
-                      check="GenBank one-base location", expected=single, got=found, why=WHY, priority=harness.MID)
+                      check="GenBank one-base location", expected=single, got=found, why=WHY)
         return
     harness.check([(k, locs) for k, locs, _ in got] == where or len(got) != len(want), "The location of a feature changes when a GenBank file is written and read back",
                   check="GenBank locations", expected=want, got=got, why=WHY)
@@ -275,7 +275,7 @@ def gff_file(p):
     got = plain_features(back)
     trim = lambda items: [(k, locs, [(x, v.rstrip()) for x, v in q]) for k, locs, q in items]  # noqa: E731
     harness.check(trim(got) == trim(want), "The features of a GFF3 file change when it is written and read back", check="GFF3 features", expected=want, got=got, why=WHY)
-    harness.check(got == want, "An attribute of a GFF3 file loses its trailing spaces", check="GFF3 trailing spaces", expected=want, got=got, why=WHY, priority=harness.LOW)
+    harness.check(got == want, "An attribute of a GFF3 file loses its trailing spaces", check="GFF3 trailing spaces", expected=want, got=got, why=WHY)
     for f in items:  # the phase says how many bases to skip to reach the next codon
         if f.key != "CDS":
             continue

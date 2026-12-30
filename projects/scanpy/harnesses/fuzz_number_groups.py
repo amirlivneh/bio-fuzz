@@ -76,13 +76,13 @@ def test_one_input(data: bytes) -> None:
                 harness.code(*code, imports=IMPORTS)
                 raise
             harness.code(*code, imports=IMPORTS)
-            harness.check(False, f"{name} fails when the clusters are numbers", check=f"number groups: {name}", expected="the values for clusters named by letters", got=repr(e)[:200], why=WHY, priority=harness.MID)
+            harness.check(False, f"{name} fails when the clusters are numbers", check=f"number groups: {name}", expected="the values for clusters named by letters", got=repr(e)[:200], why=WHY)
         finally:
             plt.close("all")
         values.append(np.asarray(space["value"]).astype(float))
     harness.code(*code, "print(value)", imports=IMPORTS)
     a, b = values
-    harness.check(a.shape == b.shape and np.allclose(a, b, rtol=1e-3, atol=1e-4, equal_nan=True), f"{name} gives other values when the clusters are numbers", check=f"number groups: {name}", expected=a.ravel()[:6].tolist(), got=b.ravel()[:6].tolist(), why=WHY, priority=harness.MID)
+    harness.check(a.shape == b.shape and np.allclose(a, b, rtol=1e-3, atol=1e-4, equal_nan=True), f"{name} gives other values when the clusters are numbers", check=f"number groups: {name}", expected=a.ravel()[:6].tolist(), got=b.ravel()[:6].tolist(), why=WHY)
 
 
 if __name__ == "__main__":

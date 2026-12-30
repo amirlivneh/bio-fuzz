@@ -215,7 +215,7 @@ def constrained(p, gen):
     equal(space["found"], space["expected"], f"the biplot scores of {method} are not the correlations of the variables with the axes", f"{method}: biplot scores",
           "The biplot scores place the arrows of the explanatory variables. vegan gives the correlations in which each sample counts with its total. "
           "scikit-bio weights the table in the same way, but then subtracts the plain mean again, so the scores change when the samples have different totals.",
-          rtol=1e-3, atol=1e-3, priority=harness.MID)
+          rtol=1e-3, atol=1e-3)
 
 
 def helpers(p, gen):

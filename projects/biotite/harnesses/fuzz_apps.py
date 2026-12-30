@@ -63,8 +63,8 @@ PROTEIN_LETTERS = "ACDEFGHIKLMNPQRSTVWYBZX*"
 REFUSED: list = []  # the refusal of the current input, if any
 
 
-def check(cond, summary, name, expected=None, got=None, priority=harness.HIGH):
-    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=WHY, priority=priority)
+def check(cond, summary, name, expected=None, got=None):
+    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=WHY)
 
 
 def temp_files(run) -> list[str]:
@@ -99,8 +99,8 @@ def test_one_input(data: bytes) -> None:
                 os.unlink(path)
     if REFUSED:
         check(not rest, "A call that the wrapper refuses leaves the temporary files that it had already written", "temporary files after a refused call", "no file left",
-              (repr(REFUSED[0]), rest[:6]), harness.LOW)
-    check(not rest, "A finished run of an external program leaves temporary files behind", "temporary files removed", "no file left", rest[:6], harness.LOW)
+              (repr(REFUSED[0]), rest[:6]))
+    check(not rest, "A finished run of an external program leaves temporary files behind", "temporary files removed", "no file left", rest[:6])
 
 
 # --------------------------------------------------------------------------- multiple sequence alignment
@@ -264,7 +264,7 @@ def mode_msa(p):
     wrong_version = (which == "muscle3") != version.startswith("MUSCLE v3") if which.startswith("muscle") else False
     if which.startswith("muscle"):
         check(("application" in locals()) != wrong_version, f"{cls.__name__} accepts a MUSCLE of the wrong major version, or refuses the right one", "msa: version",
-              "refused" if wrong_version else "accepted", version, harness.MID)
+              "refused" if wrong_version else "accepted", version)
     if wrong_version or "application" not in locals():
         return
     with harness.rejects(strict=True) as r:
@@ -276,7 +276,7 @@ def mode_msa(p):
     started(future)
     if TOOLS.exit_code:
         check(isinstance(error, subprocess.SubprocessError) and "went wrong" in str(error), "A failed program is not reported with its error text", "msa: failure reported",
-              "SubprocessError with the text of standard error", repr(error), harness.MID)
+              "SubprocessError with the text of standard error", repr(error))
         return
     run = TOOLS.runs[-1]
     if texts[0] is not None and kind != "mixed":
@@ -297,7 +297,7 @@ def mode_msa(p):
     check(result.order.tolist() == order, "The row order is not the order in which the program wrote the rows", "msa: order", order, result.order.tolist())
     if which == "clustalo":
         if "guide_tree" in kwargs:
-            check(result.guide_tree is kwargs["guide_tree"], "ClustalOmegaResult does not return the given guide tree", "msa: given tree", priority=harness.LOW)
+            check(result.guide_tree is kwargs["guide_tree"], "ClustalOmegaResult does not return the given guide tree", "msa: given tree")
             check(run.after("--guidetree-in") is not None and run.after("--guidetree-out") is None, "The given guide tree is not passed to Clustal Omega", "msa: tree option",
                   "--guidetree-in", repr(run))
         else:
@@ -306,7 +306,7 @@ def mode_msa(p):
             check(np.allclose(result.distance_matrix, distances, atol=1e-9), "The distance matrix is not the one that Clustal Omega wrote", "msa: distance matrix",
                   distances.tolist(), np.asarray(result.distance_matrix).tolist())
         else:
-            check(result.distance_matrix is None, "A distance matrix is returned although none was asked for", "msa: no distance matrix", priority=harness.LOW)
+            check(result.distance_matrix is None, "A distance matrix is returned although none was asked for", "msa: no distance matrix")
         if "distance_matrix" in kwargs:
             given = seen.get("distances")
             check(given is not None and np.allclose(given, kwargs["distance_matrix"], atol=1e-5), "The given distance matrix is not what Clustal Omega gets", "msa: distance input",
@@ -315,12 +315,12 @@ def mode_msa(p):
         check_tree(result.guide_tree, depth, n, "guide tree")
     elif which == "muscle3":
         if empty_tree:
-            check(result.guide_tree_kmer is None and result.guide_tree_identity is None, "A guide tree is returned although MUSCLE wrote none", "msa: no tree", priority=harness.LOW)
+            check(result.guide_tree_kmer is None and result.guide_tree_identity is None, "A guide tree is returned although MUSCLE wrote none", "msa: no tree")
         else:
             check_tree(result.guide_tree_kmer, depth, n, "first guide tree")
             check_tree(result.guide_tree_identity, depth2, n, "second guide tree")
     left = [f for f in temp_files(run) if os.path.exists(f)]
-    check(not left, "Temporary files of a finished run still exist", "msa: files removed", [], left, harness.LOW)
+    check(not left, "Temporary files of a finished run still exist", "msa: files removed", [], left)
 
 
 # --------------------------------------------------------------------------- DSSP
@@ -368,15 +368,14 @@ def mode_dssp(p):
         future = dssp.DsspApp().run(atoms)
     amino = bool(struc.filter_amino_acids(atoms).all())
     check(r.ok == amino, "DsspApp accepts a structure with other residues than amino acids, or refuses one of amino acids only", "dssp: amino acids only",
-          amino, r.ok, harness.MID)
+          amino, r.ok)
     if not r.ok:
         REFUSED.append(r.error)
         return
     result = future.result()
     started(future)
     want_new = version is not None and int(version.split()[-1].split(".")[0]) >= 4
-    check(seen["new"] == want_new, "DsspApp uses the command line of the wrong DSSP version", "dssp: command line", "DSSP 4 arguments" if want_new else "-i and -o", repr(TOOLS.runs[-1]),
-          harness.MID)
+    check(seen["new"] == want_new, "DsspApp uses the command line of the wrong DSSP version", "dssp: command line", "DSSP 4 arguments" if want_new else "-i and -o", repr(TOOLS.runs[-1]))
     want = [SSE.index(s) if s != " " else 0 for s in symbols]
     check(result.tolist() == want, "The secondary structure of a residue is not the letter of its line in the DSSP output", "dssp: letters", want, result.tolist())
     back = pdbx.get_structure(pdbx.CIFFile.read(fakeproc.io.StringIO(seen["cif"])), model=1)
@@ -386,7 +385,7 @@ def mode_dssp(p):
     check(struc.get_residue_count(back) == n, "The structure that DSSP gets has another number of residues", "dssp: input residues", n, struc.get_residue_count(back))
     letters = dssp.DsspElement.to_symbols(result)
     check(dssp.DsspElement.from_symbols(letters).tolist() == want and [dssp.DsspElement.from_symbol(s).symbol for s in letters] == list(letters),
-          "DsspElement symbols do not convert back to the same elements", "dssp: symbols", priority=harness.MID)
+          "DsspElement symbols do not convert back to the same elements", "dssp: symbols")
 
 
 # --------------------------------------------------------------------------- tantan
@@ -434,9 +433,9 @@ def mode_tantan(p):
     if not r.ok:
         REFUSED.append(r.error)
         check("x" in kwargs or kinds == "mixed" or choice in ("other", "asymmetric") or (choice == "std" and n == 0), "TantanApp refuses sequences of one kind with a fitting matrix",
-              "tantan: accepted", "a result", repr(r.error), harness.MID)
+              "tantan: accepted", "a result", repr(r.error))
         return
-    check("x" not in kwargs, "TantanApp accepts an option that it sets itself", "tantan: option refused", priority=harness.LOW)
+    check("x" not in kwargs, "TantanApp accepts an option that it sets itself", "tantan: option refused")
     result = future.result()
     started(future)
     run = TOOLS.runs[-1]
@@ -518,16 +517,16 @@ def mode_vina(p):
         future = autodock.VinaApp().run(ligand, receptor, center, size, flexible=flexible, seed=seed, **kwargs)
     if not r.ok:
         REFUSED.append(r.error)
-        check(seed == 0 or flexible is not None, "VinaApp refuses a docking run without flexible residues", "vina: accepted", "a result", repr(r.error), harness.MID)
+        check(seed == 0 or flexible is not None, "VinaApp refuses a docking run without flexible residues", "vina: accepted", "a result", repr(r.error))
         return
-    check(seed != 0, "VinaApp accepts the seed 0, which Vina reads as a random seed", "vina: seed 0", priority=harness.LOW)
+    check(seed != 0, "VinaApp accepts the seed 0, which Vina reads as a random seed", "vina: seed 0")
     result = future.result()
     started(future)
     run = TOOLS.runs[-1]
     for axis, k in enumerate("xyz"):
         check(abs(float(run.after(f"--center_{k}")) - center[axis]) < 1e-3 and abs(float(run.after(f"--size_{k}")) - size[axis]) < 1e-3, "Vina gets another search box than given",
               "vina: box", (center.tolist(), size.tolist()), repr(run))
-    check((run.after("--seed") == str(seed)) if seed is not None else not run.has("--seed"), "Vina does not get the given seed", "vina: seed", seed, repr(run), harness.MID)
+    check((run.after("--seed") == str(seed)) if seed is not None else not run.has("--seed"), "Vina does not get the given seed", "vina: seed", seed, repr(run))
     check(np.allclose(result.energies, energies), "The energies are not those of the Vina output", "vina: energies", energies, result.energies.tolist())
     check(result.ligand_coord.shape == (models, len(ligand), 3) and result.receptor_coord.shape == (models, len(receptor), 3), "The docked coordinates have the wrong shape", "vina: shapes",
           ((models, len(ligand), 3), (models, len(receptor), 3)), (result.ligand_coord.shape, result.receptor_coord.shape))
@@ -545,7 +544,7 @@ def mode_vina(p):
                 check(np.allclose(got, where[i + 1], atol=2e-3), "A ligand atom does not get the docked position of its line in the Vina output", "vina: ligand positions",
                       (m, i, where[i + 1].tolist()), got.tolist())
             else:
-                check(np.isnan(got).all(), "A ligand atom that Vina dropped has a position", "vina: dropped ligand atoms", "NaN", (m, i, got.tolist()), harness.MID)
+                check(np.isnan(got).all(), "A ligand atom that Vina dropped has a position", "vina: dropped ligand atoms", "NaN", (m, i, got.tolist()))
         for i in range(len(receptor)):
             got = result.receptor_coord[m, i]
             serial = n_ligand + i + 1
@@ -562,7 +561,7 @@ def mode_vina(p):
     check(heavy <= rigid_serials | flex_serials, "A heavy atom of the receptor is in neither file that Vina gets", "vina: all atoms passed on", [],
           sorted(heavy - rigid_serials - flex_serials))
     check(not ((rigid_serials & flex_serials) - roots), "An atom is in the rigid and in the flexible receptor file", "vina: atoms passed once", [],
-          sorted((rigid_serials & flex_serials) - roots), harness.MID)
+          sorted((rigid_serials & flex_serials) - roots))
 
 
 # --------------------------------------------------------------------------- SRA
@@ -608,7 +607,7 @@ def mode_sra(p):
         fetched = None
         if use_prefetch:
             fetched = sra.PrefetchApp().run(accession, **({"max_size": "1G"} if p.bool() else {})).result()
-            check(Path(fetched.directory, accession).is_dir(), "PrefetchApp does not return the folder that prefetch wrote into", "sra: prefetch folder", priority=harness.MID)
+            check(Path(fetched.directory, accession).is_dir(), "PrefetchApp does not return the folder that prefetch wrote into", "sra: prefetch folder")
         application = sra.FastqDumpApp()
         prefix = os.path.join(folder, "reads") if own_folder else None
         extra = {"threads": 2} if p.bool() else {}
@@ -617,13 +616,13 @@ def mode_sra(p):
         started(future)
         if use_prefetch:
             check(seen["source"] == str(Path(fetched.directory, accession)), "fasterq-dump does not read from the folder that prefetch wrote", "sra: prefetched input",
-                  str(Path(fetched.directory, accession)), seen["source"], harness.MID)
+                  str(Path(fetched.directory, accession)), seen["source"])
         check(len(result.file_paths) == files, "The result does not list every file that fasterq-dump wrote", "sra: files", files, [str(f) for f in result.file_paths])
         want = [{f"{accession}.{j + 1} {j + 1} length={len(b)}": b for j, (b, _) in enumerate(entries)} for entries in reads]
         if fasta:
             got = [{k: str(v) for k, v in d.items()} for d in result.get_sequences()]
             check(got == want, "The sequences are not the reads that fasterq-dump wrote", "sra: FASTA reads", want, got)
-            check(len(result.get_files()) == files, "get_files does not return one file for each file written", "sra: get_files", priority=harness.MID)
+            check(len(result.get_files()) == files, "get_files does not return one file for each file written", "sra: get_files")
         else:
             got = result.get_sequences_and_scores(offset=offset)
             check([{k: str(v[0]) for k, v in d.items()} for d in got] == want, "The sequences are not the reads that fasterq-dump wrote", "sra: FASTQ reads", want,
@@ -631,8 +630,7 @@ def mode_sra(p):
             scores = [[v[1].tolist() for v in d.values()] for d in got]
             want_scores = [[[q] * len(b) for b, q in entries] for entries in reads]
             check(scores == want_scores, "The quality scores are not those that fasterq-dump wrote", "sra: scores", want_scores, scores)
-            check([{k: str(v) for k, v in d.items()} for d in result.get_sequences(offset=offset)] == want, "get_sequences and get_sequences_and_scores disagree", "sra: get_sequences",
-                  priority=harness.MID)
+            check([{k: str(v) for k, v in d.items()} for d in result.get_sequences(offset=offset)] == want, "get_sequences and get_sequences_and_scores disagree", "sra: get_sequences")
         del result, future, fetched
     finally:
         if folder:
@@ -674,17 +672,17 @@ def mode_futures(p):
         TOOLS.never_ends = False
         check([m.tolist() for m in future.result()] == want, "A run gives no result after an earlier wait ran out of time", "futures: result after timeout", want)
         check(future.done() and not future.running() and not future.cancelled(), "A finished run is not reported as done", "futures: done")
-        check(not future.cancel(), "cancel() reports success on a finished run", "futures: cancel after end", priority=harness.MID)
+        check(not future.cancel(), "cancel() reports success on a finished run", "futures: cancel after end")
     elif what in ("cancel", "late cancel"):
         TOOLS.never_ends = what == "cancel"
         future = start()
         files = [w for w in future.command.split() if w.startswith(fakeproc.own_tempdir() + os.sep)]
         if what == "late cancel":
             future.result()
-            check(not future.cancel() and not future.cancelled(), "cancel() reports success on a finished run", "futures: cancel after end", priority=harness.MID)
+            check(not future.cancel() and not future.cancelled(), "cancel() reports success on a finished run", "futures: cancel after end")
             return
         check(future.cancel() and future.cancelled() and future.done() and not future.running(), "A cancelled run is not reported as cancelled", "futures: cancelled")
-        check(future.cancel(), "A second cancel() of a cancelled run reports failure", "futures: cancel twice", priority=harness.LOW)
+        check(future.cancel(), "A second cancel() of a cancelled run reports failure", "futures: cancel twice")
         for call in (future.result, future.exception):
             try:
                 call()
@@ -692,19 +690,19 @@ def mode_futures(p):
             except CancelledError:
                 pass
         left = [f for f in files if os.path.exists(f)]
-        check(not left, "A cancelled run leaves its temporary files behind", "futures: files of cancelled run", [], left, harness.LOW)
+        check(not left, "A cancelled run leaves its temporary files behind", "futures: files of cancelled run", [], left)
     elif what == "fail":
         TOOLS.exit_code, TOOLS.stderr = p.pick([1, 2, 127, -11]), "tantan: bad\ninput é".encode()
         future = start()
         error = future.exception()
         check(isinstance(error, subprocess.SubprocessError) and str(TOOLS.exit_code) in str(error) and "bad input" in str(error), "A failed program is not reported with its exit code and error text",
-              "futures: failure", f"SubprocessError with exit code {TOOLS.exit_code}", repr(error), harness.MID)
+              "futures: failure", f"SubprocessError with exit code {TOOLS.exit_code}", repr(error))
         try:
             future.result()
             check(False, "result() of a failed run returns", "futures: result of failed run")
         except subprocess.SubprocessError:
             pass
-        check(future.stderr() == TOOLS.stderr, "stderr() of a failed run is not what the program wrote", "futures: stderr", TOOLS.stderr, future.stderr(), harness.MID)
+        check(future.stderr() == TOOLS.stderr, "stderr() of a failed run is not what the program wrote", "futures: stderr", TOOLS.stderr, future.stderr())
     elif what == "composite":
         fail = p.int(0, 3) == 0
         futures = [start(k) for k in range(len(texts))]
@@ -713,18 +711,18 @@ def mode_futures(p):
         both = app.CompositeFuture(*futures)
         if fail:
             check(isinstance(both.exception(), subprocess.SubprocessError), "A combined run does not report the failure of a part", "futures: combined failure", "SubprocessError",
-                  repr(both.exception()), harness.MID)
+                  repr(both.exception()))
             return
         got = [[m.tolist() for m in part] for part in both.result()]
         check(got == [[w] for w in want], "A combined run does not give the results of its parts in order", "futures: combined", [[w] for w in want], got)
-        check(both.done() and all(f.done() for f in futures), "A finished combined run is not done", "futures: combined done", priority=harness.MID)
+        check(both.done() and all(f.done() for f in futures), "A finished combined run is not done", "futures: combined done")
     elif what == "postprocess":
         future = app.PostprocessFuture(start(), lambda masks: sum(int(m.sum()) for m in masks))
         check(future.result() == sum(len(t) for t in texts), "A post-processed run does not apply the function to the result", "futures: postprocess", sum(len(t) for t in texts), future.result())
         inner = start()
         outer = app.PostprocessFuture(inner, lambda masks: 1 / 0)
         check(isinstance(outer.exception(), ZeroDivisionError), "An error in the post-processing function is not the exception of the run", "futures: postprocess error", "ZeroDivisionError",
-              repr(outer.exception()), harness.MID)
+              repr(outer.exception()))
     elif what == "version":
         text = p.pick(["tantan 49", "tantan 51", "tantan 13", "tantan 0.5", "tantan"])
         TOOLS.versions["tantan"] = text
@@ -734,16 +732,16 @@ def mode_futures(p):
             version = application.version
         except subprocess.SubprocessError as e:
             check(not any(c.isdigit() for c in text), "LocalApp.version cannot read the version that tantan prints: tantan versions are a single number", "version: tantan",
-                  text, repr(e), harness.LOW)
+                  text, repr(e))
             return
-        check(str(version) in text, "LocalApp.version is not the version that the program printed", "version: parsed", text, str(version), harness.MID)
+        check(str(version) in text, "LocalApp.version is not the version that the program printed", "version: parsed", text, str(version))
     else:
         try:
             tantan.TantanApp("no-such-program")
             check(False, "LocalApp accepts a program that is not installed", "futures: missing program")
         except FileNotFoundError:
             pass
-        check(str(application.path).endswith("tantan") and application.path.is_absolute(), "LocalApp.path is not the absolute path of the program", "futures: path", priority=harness.LOW)
+        check(str(application.path).endswith("tantan") and application.path.is_absolute(), "LocalApp.path is not the absolute path of the program", "futures: path")
 
 
 MODES = [mode_msa, mode_dssp, mode_tantan, mode_vina, mode_sra, mode_futures]

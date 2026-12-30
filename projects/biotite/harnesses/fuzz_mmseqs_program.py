@@ -100,7 +100,7 @@ def test_one_input(data: bytes) -> None:
         if "hits" not in space:
             raise
         space["found"], space["expected"] = f"{type(error).__name__}: {error}", "a result"
-    harness.check(space["found"] == space["expected"], SUMMARY[part], check=f"mmseqs program: {part}", expected=space["expected"], got=space["found"], why=WHY[part], priority=harness.MID)
+    harness.check(space["found"] == space["expected"], SUMMARY[part], check=f"mmseqs program: {part}", expected=space["expected"], got=space["found"], why=WHY[part])
 
 
 if __name__ == "__main__":

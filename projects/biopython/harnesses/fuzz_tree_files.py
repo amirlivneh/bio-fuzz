@@ -66,7 +66,7 @@ def mode_nexml(p, gen):
     back = Phylo.read(io.StringIO(out.getvalue()), "nexml")
     harness.check(splits(back) == splits(tree), "A tree written as NeXML reads back changed", check="nexml: branches", expected=splits(tree), got=splits(back), why=WHY)
     want, got = dict(sorted(tips(tree).items())), dict(sorted(tips(back).items()))
-    harness.check(got == want, "Every tip of a tree from a NeXML file is 1 further from the root", check="nexml: depths", expected=want, got=got, why=WHY, priority=harness.MID)
+    harness.check(got == want, "Every tip of a tree from a NeXML file is 1 further from the root", check="nexml: depths", expected=want, got=got, why=WHY)
 
 
 def mode_cdao(p, gen):
@@ -80,7 +80,7 @@ def mode_cdao(p, gen):
         back = Phylo.read(path, "cdao")
     except Exception as error:  # rdflib has its own error for a file that is not Turtle
         found = type(error).__name__
-        harness.check(False, "Biopython cannot read the CDAO file that it wrote with an address for the tree", check="cdao: tree address", expected="the same tree", got=found, why=WHY, priority=harness.LOW)
+        harness.check(False, "Biopython cannot read the CDAO file that it wrote with an address for the tree", check="cdao: tree address", expected="the same tree", got=found, why=WHY)
     harness.check(splits(back) == splits(tree), "A tree written as CDAO reads back changed", check="cdao: branches", expected=splits(tree), got=splits(back), why=WHY)
 
 

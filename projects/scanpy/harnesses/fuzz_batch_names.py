@@ -50,7 +50,7 @@ def mode_regress(p):
         return
     want, got = space["expected"].round(3), space["found"].round(3)
     harness.check(abs(space["expected"] - space["found"]).max() < 0.02, "regress_out treats categories with the names 0, 1, 2 as numbers if a numeric covariate comes first",
-                  check="numbered categories", expected=want[:6].tolist(), got=got[:6].tolist(), priority=harness.HIGH,
+                  check="numbered categories", expected=want[:6].tolist(), got=got[:6].tolist(),
                   why="Only the first covariate is checked for a category. The others become numbers, so a batch with the name 2 counts as twice the batch 1. The batch effect "
                       "stays in the data, without a warning. With the category first, the function refuses the call.")
 
@@ -79,7 +79,7 @@ def mode_residuals(p):
     want, got = space["expected"], space["found"]
     harness.feature("residuals", small, large, clip)
     harness.check(abs(want - got).max() < 1e-3 * (1 + abs(want).max()), "The variable genes from Pearson residuals depend on the names of the batches", check="clip of the first batch",
-                  expected=want[:8].round(3).tolist(), got=got[:8].round(3).tolist(), priority=harness.HIGH,
+                  expected=want[:8].round(3).tolist(), got=got[:8].round(3).tolist(),
                   why="Without a clip value, the limit is the square root of the number of cells. With batches, the function takes the number of cells of the batch whose name sorts "
                       "first, and uses it for all batches. If that batch is small, the limit cuts the signal of rare cell types in the large batches.")
 

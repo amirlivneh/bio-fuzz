@@ -210,7 +210,7 @@ def options(p, adata):
         same(dense, back, "read_h5ad(as_sparse=...)")
         if "X" in names:
             harness.check(isinstance(back.X, fmt), "read_h5ad(as_sparse=['X']) does not return X in the requested sparse format",
-                          check="as_sparse format", expected=fmt.__name__, got=type(back.X).__name__, priority=harness.LOW)
+                          check="as_sparse format", expected=fmt.__name__, got=type(back.X).__name__)
     else:
         sparse = adata.copy()
         try:
@@ -230,7 +230,7 @@ def options(p, adata):
         same(sparse, back, "write_h5ad(as_dense=...)")
         if "X" in as_dense and X.size:
             harness.check(isinstance(back.X, np.ndarray), "write_h5ad(as_dense='X') stores X as a sparse matrix", check="as_dense format",
-                          expected="ndarray", got=type(back.X).__name__, priority=harness.LOW)
+                          expected="ndarray", got=type(back.X).__name__)
 
 
 # ------------------------------------------------------------------ files in old layouts
@@ -369,10 +369,10 @@ def other_readers(p, adata):
         if names:
             got = [list(back.obs_names), list(back.var_names)]
             harness.check(got == [rows, cols], "read_hdf does not give the stored row and column names as text", check="read_hdf names",
-                          expected=[rows, cols], got=got, priority=harness.LOW)
+                          expected=[rows, cols], got=got)
         with harness.rejects(ValueError) as r:
             adio.read_hdf(path, "")
-        harness.check(not r.ok, "read_hdf with an empty key returns an object", check="read_hdf empty key", priority=harness.LOW)
+        harness.check(not r.ok, "read_hdf with an empty key returns an object", check="read_hdf empty key")
     elif which == "excel":
         path = fresh("matrix.xlsx")
         sheet = p.pick(["Sheet1", "counts"])
@@ -441,12 +441,12 @@ def dispatched(p, adata):
     harness.check(isinstance(back, ad.AnnData), "read_dispatched of an AnnData file does not return an AnnData", check="read_dispatched type", got=type(back).__name__)
     same(adata, back, f"read_dispatched from {fmt}", strict_dtypes=True)
     harness.check(len(seen_r) == len(set(seen_r)), "read_dispatched calls the callback twice for one element", check="read_dispatched once",
-                  got=sorted(x for x in seen_r if seen_r.count(x) > 1), priority=harness.LOW)
+                  got=sorted(x for x in seen_r if seen_r.count(x) > 1))
     for slot in ("layers", "obsm", "varm", "obsp", "varp"):
         for k in getattr(adata, slot).keys():
             if k is not None:
                 harness.check(any(str(x).rstrip("/").endswith(f"{slot}/{k}") for x in seen_r), "read_dispatched skips an element",
-                              check="read_dispatched visits all", got=f"{slot}/{k} was not passed to the callback", priority=harness.LOW)
+                              check="read_dispatched visits all", got=f"{slot}/{k} was not passed to the callback")
 
 
 # ------------------------------------------------------------------ damaged files
@@ -562,7 +562,7 @@ def damaged(p, adata):
             repr(back)
         harness.check(not bad or any(d.startswith(("delete", "rename", "replace")) for d in done), "A damaged file is read into an object whose parts do not fit its shape and names", check="damaged file gives aligned object",
                       expected="an error, or an object whose parts all match", got=", ".join(bad),
-                      why="A truncated download would load without error and then give wrong results.", priority=harness.MID)
+                      why="A truncated download would load without error and then give wrong results.")
     finally:
         if r.ok and getattr(back, "isbacked", False):
             back.file.close()
@@ -704,7 +704,7 @@ def writeable(p, adata):
                       expected="a failed write", got="written without error", why=why)
     else:
         harness.check(not errors, "unwriteable says that an object can be written, but a writer refuses it", check="unwriteable: no missed failure",
-                      expected="a written file", got=errors, why=why, priority=harness.LOW)
+                      expected="a written file", got=errors, why=why)
 
 
 MODES = [partial, partial, options, legacy, other_readers, dispatched, damaged, damaged, nested, writeable]

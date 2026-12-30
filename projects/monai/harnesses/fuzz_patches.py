@@ -134,7 +134,7 @@ def test_one_input(data: bytes) -> None:
         stride = max(1, int(round(patch[ax] * (1 - ov[ax]))))
         if num_patches is None and threshold is None and sort_fn is None and len(steps):
             harness.check(set(steps.tolist()) <= {stride}, f"GridPatch patches along axis {ax} are not {stride} apart",
-                          check="patch stride", expected=stride, got=steps.tolist(), priority=harness.MID)
+                          check="patch stride", expected=stride, got=steps.tolist())
     if pad_mode is not None and offset is None and num_patches is None and threshold is None:
         harness.check(covered.all(), "GridPatch with padding leaves part of the image out of every patch",
                       check="patches cover the image", got=f"{int((~covered).sum())} of {covered.size} voxels uncovered",

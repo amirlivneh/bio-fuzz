@@ -56,7 +56,7 @@ def test_one_input(data: bytes) -> None:
         b = {k: v for k, v in found.items() if score in k}
         harness.check(a == b, f"COCOMetric's mean {name} ({score}) includes IoU thresholds that are outside iou_range", check=f"mean {name}", expected=a, got=b,
                       why=f"The name of the score gives the range of the thresholds, for example {score}_IoU_0.10_0.50. With the default settings, iou_list adds the threshold 0.75, "
-                          f"and the mean includes it. The mean precision uses only the range, and the COCO evaluation tool does the same for both scores.", priority=harness.HIGH)
+                          f"and the mean includes it. The mean precision uses only the range, and the COCO evaluation tool does the same for both scores.")
 
 
 if __name__ == "__main__":

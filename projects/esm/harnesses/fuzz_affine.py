@@ -109,7 +109,7 @@ def conversion(p, f, line, shape):
         harness.check(esmgen.close(identity, np.broadcast_to(np.eye(3), identity.shape), rtol=1e-3, atol=1e-3)
                       or not esmgen.close(matrix, matrix),  # all-zero rotations are the documented empty case
                       "a rotation matrix is not orthonormal", check="rotation orthonormal",
-                      expected="R R^T = I", got=identity, priority=harness.MID,
+                      expected="R R^T = I", got=identity,
                       why="A matrix that is not orthonormal stretches the structure it is applied to.")
 
 

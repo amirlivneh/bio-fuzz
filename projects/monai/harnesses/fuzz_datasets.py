@@ -134,7 +134,7 @@ def smart_cache(p):
             if op in ("update_cache", "shutdown"):
                 returned, exc = _call_returns(ds, op)
                 harness.check(returned, f"SmartCacheDataset.{op}() never returns after loading an item failed",
-                              check=f"{op} returns", priority=harness.MID,
+                              check=f"{op} returns",
                               got=f"still waiting after {WAIT_SECONDS:.0f} s (call {i + 1} of the sequence)",
                               why="A corrupt file or failing transform should raise an error. Instead training "
                                   "hangs forever with no message, and a scheduled job burns its whole time limit.")
@@ -150,7 +150,6 @@ def smart_cache(p):
             harness.check(len(set(items)) == len(items) and set(items) <= set(data),
                           "SmartCacheDataset serves the same item twice in one epoch (and skips others)",
                           check="cache items distinct", expected=f"{len(ds)} distinct items of {data}", got=items,
-                          priority=harness.MID,
                           why="The epoch silently trains on duplicated samples and never sees others, biasing the "
                               "model without any error.")
     finally:

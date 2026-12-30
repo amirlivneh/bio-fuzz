@@ -207,8 +207,7 @@ class Folder:
             script(self, command)
             harness.code("value = done.returncode", "print(value, done.stderr)")
             harness.check(False, f"{command[0]} stops with an internal error", check=f"{command[0]} stops: {harness.message_class(Exception(done.stderr.strip()))}",
-                          expected=0, got=done.returncode, why="The search has valid sequences and documented options, but the program gives no result.",
-                          priority=harness.MID)
+                          expected=0, got=done.returncode, why="The search has valid sequences and documented options, but the program gives no result.")
         return done.stdout if done.returncode == 0 else None
 
 

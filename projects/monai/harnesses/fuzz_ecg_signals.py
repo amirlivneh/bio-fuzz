@@ -47,7 +47,7 @@ def mode_shift(p):
         "got = np.asarray(shift(signal)).round(3).tolist()",
     ])
     harness.check(got == want, "SignalRandShift also shifts across the channels, so channels are copied over each other or erased", check="signal shift across channels",
-                  expected=want, got=got, priority=harness.HIGH,
+                  expected=want, got=got,
                   why="SciPy's shift gets one number for an array with two axes and applies it to both, so channels move along with time. "
                       "With the default mode, leads of an ECG are replaced by other leads. With mode='constant' the whole signal becomes the filling value.")
 
@@ -69,7 +69,7 @@ def mode_partial(p):
         f"got = expected if change <= {size} + 1e-5 else f'largest change {{change:.3f}}'",
     ])
     harness.check(got == want, "SignalRandAddSinePartial and SignalRandAddSquarePulsePartial overwrite the signal instead of adding to it", check="partial wave replaces the signal",
-                  expected=want, got=got, priority=harness.HIGH,
+                  expected=want, got=got,
                   why="The documentation says that a partial wave is added to the signal. The code pastes the wave over it, "
                       "so that part of the recording is lost. The transforms for the whole signal add the wave correctly.")
 
@@ -83,7 +83,7 @@ def mode_chain(p):
         "got = list(first(signal.copy()).shape)",
     ])
     harness.check(got == want, "SignalRandDrop and the partial-wave transforms drop the channel axis of a signal with one channel", check="one channel loses its axis",
-                  expected=want, got=got, priority=harness.MID,
+                  expected=want, got=got,
                   why="A signal of shape (1, length) comes back as (length,). The next signal transform, for example SignalRandShift, then fails, "
                       "and a network gets an input without a channel axis. Signals with two or more channels keep their shape.")
 
@@ -105,7 +105,7 @@ def mode_notch(p):
         "got = round(float(filtered[0, 700:1300].max()), 2)",
     ])
     harness.check(abs(got - want) <= 0.03, "SignalRemoveFrequency cuts off every value above 1 and below -1", check="notch filter clips the signal",
-                  expected=want, got=got, priority=harness.HIGH,
+                  expected=want, got=got,
                   why="torchaudio's filtfilt clamps its output to [-1, 1] by default, which fits sound but not an ECG in millivolts. "
                       "MONAI does not turn this off, so the peaks of the heartbeats are cut off without a warning.")
 

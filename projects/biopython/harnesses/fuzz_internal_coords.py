@@ -64,8 +64,8 @@ IMPORTS = ["import copy, io", "import numpy as np", "from Bio.PDB import PDBIO, 
            "from Bio.SeqRecord import SeqRecord"]
 
 
-def check(cond, summary, name, expected=None, got=None, priority=harness.HIGH):
-    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=WHY, priority=priority)
+def check(cond, summary, name, expected=None, got=None):
+    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=WHY)
 
 
 def coords_of(structure):
@@ -178,8 +178,7 @@ def mode_peptide(p):
     with harness.rejects(strict=True) as r:
         report = structure_rebuild_test(structure)
     if r.ok:
-        check(report["pass"], "structure_rebuild_test fails for a peptide that Biopython built itself", "peptide: rebuild test", "ALL OK", report["report"],
-              priority=harness.MID)
+        check(report["pass"], "structure_rebuild_test fails for a peptide that Biopython built itself", "peptide: rebuild test", "ALL OK", report["report"])
     step = p.pick(["pic", "pic", "pdb", "duplicate", "deepcopy", "distances", "scad", "report"])
     harness.feature("peptide step", step)
     reference = coords_of(structure)
@@ -198,7 +197,7 @@ def mode_peptide(p):
             handle.seek(0)
             again = read_PIC(handle, defaults=defaults or not complete)  # a file that leaves values out needs the default values
         if not r.ok or again is None:
-            check(r.ok is False or again is not None, "A PIC file written by Biopython is not read back", "peptide: PIC file is read", priority=harness.MID)
+            check(r.ok is False or again is not None, "A PIC file written by Biopython is not read back", "peptide: PIC file is read")
             return
         check([x.get_resname() for x in again.get_residues()] == [x.get_resname() for x in residues], "The residues change when a structure is written as a PIC file and read back",
               "peptide: PIC keeps residues", [x.get_resname() for x in residues], [x.get_resname() for x in again.get_residues()])
@@ -226,7 +225,7 @@ def mode_peptide(p):
             return
         other = coords_of(again)
         check(other.shape == reference.shape and np.abs(other - reference).max() < 2e-3, "The atoms move when a rebuilt structure is written as a PDB file and read back",
-              "peptide: PDB keeps atoms", priority=harness.MID)
+              "peptide: PDB keeps atoms")
         for a, b in zip(residues, again.get_residues()):
             for key in ("phi", "psi", "omega", "chi1"):
                 x, y = a.internal_coord.get_angle(key), b.internal_coord.get_angle(key)
@@ -257,7 +256,7 @@ def mode_peptide(p):
             structure.internal_to_atom_coordinates()
         if r.ok:
             check(np.allclose(plot, plot.T) and (np.diag(plot) == 0).all(), "The distance plot of a chain is not a symmetric matrix with a zero diagonal",
-                  "peptide: distance plot", priority=harness.MID)
+                  "peptide: distance plot")
             gap = shape_distance(reference, coords_of(structure))
             check(gap < 0.01, "A chain rebuilt from its own distance matrix and dihedral signs has another shape", "peptide: rebuilt from distances",
                   "RMSD below 0.01", gap)
@@ -269,7 +268,7 @@ def mode_peptide(p):
             write_SCAD(structure, handle, scale, pdbid="1abc" if p.bool() else None, backboneOnly=p.bool(), includeCode=p.bool(),
                        maxPeptideBond=p.pick([None, 1.4]), start=p.pick([None, 1]), fin=p.pick([None, 3]), handle=p.pick(["protein", "x"]))
         if r.ok:
-            check(len(handle.getvalue()) > 0, "write_SCAD writes an empty file", "peptide: SCAD file is written", priority=harness.LOW)
+            check(len(handle.getvalue()) > 0, "write_SCAD writes an empty file", "peptide: SCAD file is written")
     else:
         harness.code("print([r.internal_coord.pdb_residue_string() for r in residues])",
                      "print([sorted(r.internal_coord.dihedra.values()) for r in residues])")
@@ -445,8 +444,7 @@ def half_turn(p):
         angle, back = vectors.m2rotaxis(m)
         again = vectors.rotaxis2m(angle, back)
         harness.check(np.allclose(m, again, atol=1e-4), "m2rotaxis returns a wrong axis for a rotation by 180 degrees", check="vectors: m2rotaxis of a half turn",
-                      expected=m.round(4).tolist(), got=again.round(4).tolist(), why="A two-fold symmetry axis is the most common one in protein crystals. The axis that comes back points elsewhere.",
-                      priority=harness.HIGH)
+                      expected=m.round(4).tolist(), got=again.round(4).tolist(), why="A two-fold symmetry axis is the most common one in protein crystals. The axis that comes back points elsewhere.")
     else:
         harness.code(*start, "m = vectors.rotmat(line, -line)", "size = round(float(np.linalg.det(m)), 6)  # 1 for a rotation, -1 for a mirror", imports=imports)
         m = vectors.rotmat(v, -v)
@@ -454,8 +452,7 @@ def half_turn(p):
               (-axis).tolist(), (m @ axis).tolist())
         size = round(float(np.linalg.det(m)), 6)
         harness.check(size == 1.0, "rotmat(p, q) returns a mirror, not a rotation, when p and q are opposite", check="vectors: rotmat is a rotation (opposite vectors)",
-                      expected=1.0, got=size, why="A mirror turns every amino acid into its mirror image, which does not occur in proteins.",
-                      priority=harness.MID)
+                      expected=1.0, got=size, why="A mirror turns every amino acid into its mirror image, which does not occur in proteins.")
 
 
 def _parsed_peptide(seq):
@@ -639,19 +636,19 @@ def mode_settings(p):
         if head:
             check(text[0].startswith("HEADER    " + head.upper()) and len(text[0]) <= 80 and (not code or text[0][62:66] == code),
                   "write_PDB does not write the HEADER line in the PDB layout (classification from column 11, entry code in columns 63 to 66)", "settings: header line",
-                  f"HEADER    {head.upper()} ... {code}", text[0], priority=harness.MID)
+                  f"HEADER    {head.upper()} ... {code}", text[0])
             if code:
                 check(back.header.get("head") == head and back.header.get("idcode", "") == code, "The header that write_PDB wrote reads back with another classification or code",
-                      "settings: header reads back", dict(head=head, idcode=code), {k: back.header.get(k) for k in ("head", "idcode", "deposition_date")}, priority=harness.MID)
+                      "settings: header reads back", dict(head=head, idcode=code), {k: back.header.get(k) for k in ("head", "idcode", "deposition_date")})
             else:
                 check(back.header.get("head") == head, "A HEADER line without an entry code reads back with the date inside the classification",
-                      "settings: header without a code reads back", head, back.header.get("head"), priority=harness.LOW)
+                      "settings: header without a code reads back", head, back.header.get("head"))
             if date:  # the parser reads the date only from a line that also holds a code
                 check(not code or back.header.get("deposition_date") == date, "The deposition date that write_PDB wrote reads back as another date", "settings: header date", date,
-                      back.header.get("deposition_date"), priority=harness.MID)
+                      back.header.get("deposition_date"))
         if name:
             check(any(line.startswith("TITLE     " + name.upper()) for line in text[:3]) and back.header.get("name") == name, "write_PDB does not write the TITLE line, or it reads back changed",
-                  "settings: title line", name, [text[:3], back.header.get("name")], priority=harness.MID)
+                  "settings: title line", name, [text[:3], back.header.get("name")])
         a, b = _atom_map(chain), _atom_map(back[0]["A"])
         check(sorted(a) == sorted(b) and all(np.abs(a[k] - b[k]).max() < 2e-3 for k in a), "The atoms that write_PDB wrote read back at other places", "settings: header file atoms",
               len(a), len(b))
@@ -676,30 +673,29 @@ def mode_settings(p):
         if not r.ok:
             return
         if not pairs:
-            check(written is None, "pcb_vectors_pymol writes a script though there is nothing to draw", "settings: half sphere script without vectors", "no file", written, priority=harness.LOW)
+            check(written is None, "pcb_vectors_pymol writes a script though there is nothing to draw", "settings: half sphere script without vectors", "no file", written)
             return
         want = [f"VERTEX, {x:.2f}, {y:.2f}, {z:.2f}," for ca, cb in pairs for x, y, z in (ca.get_array(), cb.get_array())]
         got = [line for line in (written or []) if line.startswith("VERTEX")]
         check(got == want and written[0] == "from pymol.cgo import *" and written[-1] == "cmd.load_cgo(obj, 'HS')", "The PyMOL script of the half sphere vectors does not hold one line pair per residue",
-              "settings: half sphere script", want[:6], got[:6], priority=harness.LOW)
+              "settings: half sphere script", want[:6], got[:6])
     else:
         keys = sorted(chain.internal_coord.atomArrayIndex)
         harness.code(*start, "chain.atom_to_internal_coordinates()", "keys = sorted(chain.internal_coord.atomArrayIndex)", imports=IMPORTS)
         order = {"N": 0, "CA": 1, "C": 2, "O": 3}
         positions = [int(k.akl[0]) for k in keys]
-        check(positions == sorted(positions), "Sorted atom keys are not in residue order", "settings: atom keys by residue", sorted(positions), positions, priority=harness.MID)
+        check(positions == sorted(positions), "Sorted atom keys are not in residue order", "settings: atom keys by residue", sorted(positions), positions)
         for pos in set(positions):
             names = [k.akl[3] for k in keys if int(k.akl[0]) == pos]
             main = [nm for nm in names if nm in order]
             check(main == sorted(main, key=order.get) and names[: len(main)] == main, "Sorted atom keys of a residue do not start with N, CA, C, O", "settings: atom keys backbone first",
-                  sorted(main, key=order.get), names, priority=harness.MID)
+                  sorted(main, key=order.get), names)
         for _ in range(8):
             a, b = keys[p.int(0, len(keys) - 1)], keys[p.int(0, len(keys) - 1)]
             twin = AtomKey(str(a))
             check((a < b) + (a > b) + (a == b) == 1 and (a <= b) == (not a > b) and (a >= b) == (not a < b) and (a != b) == (not a == b),
-                  "Two atom keys do not compare in exactly one way", "settings: atom key comparisons", "one of <, ==, >", [str(a), str(b), a < b, a == b, a > b], priority=harness.MID)
-            check(twin == a and hash(twin) == hash(a) and str(twin) == str(a), "An atom key built from its text is another key", "settings: atom key from text", str(a), str(twin),
-                  priority=harness.MID)
+                  "Two atom keys do not compare in exactly one way", "settings: atom key comparisons", "one of <, ==, >", [str(a), str(b), a < b, a == b, a > b])
+            check(twin == a and hash(twin) == hash(a) and str(twin) == str(a), "An atom key built from its text is another key", "settings: atom key from text", str(a), str(twin))
 
 
 def test_one_input(data: bytes) -> None:

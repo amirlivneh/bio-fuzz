@@ -68,8 +68,8 @@ PIECES = ["CC.O", "[Na+].[Cl-]", "C.C", "CCO.Cl"]
 _LOADED = {}
 
 
-def check(cond, summary, name, expected=None, got=None, priority=harness.HIGH):
-    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=WHY, priority=priority)
+def check(cond, summary, name, expected=None, got=None):
+    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=WHY)
 
 
 def model(name):
@@ -135,7 +135,7 @@ def test_one_input(data: bytes) -> None:
             with harness.rejects(NotImplementedError):
                 run_cli(argv)
                 check(False, "chemprop predict --callback myerson accepts a model type its documentation lists as "
-                      "unsupported", "unsupported model refused", "NotImplementedError", files[0], priority=harness.MID)
+                      "unsupported", "unsupported model refused", "NotImplementedError", files[0])
             return
         run_cli(argv)
 

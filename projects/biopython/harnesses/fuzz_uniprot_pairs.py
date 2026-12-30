@@ -62,10 +62,10 @@ def test_one_input(data: bytes) -> None:
     opened = f"io.StringIO({text!r})" if form == "swiss" else f"io.BytesIO({xml!r}.encode())"
     harness.code(f"record = SeqIO.read({opened}, {form!r})", "found = [(f.location.ref, str(f.location.start), str(f.location.end)) for f in record.features]", f"expected = {want!r}  # isoform, start, end", imports=["import io", "from Bio import SeqIO"])
     record = SeqIO.read(io.StringIO(text) if form == "swiss" else io.BytesIO(xml.encode()), form)
-    harness.check(str(record.seq) == sequence and record.id == "P12345", f"The {form} reader gives another sequence than the entry holds", check=f"uniprot pairs: {form} sequence", expected=sequence, got=str(record.seq), why=WHY, priority=harness.HIGH)
+    harness.check(str(record.seq) == sequence and record.id == "P12345", f"The {form} reader gives another sequence than the entry holds", check=f"uniprot pairs: {form} sequence", expected=sequence, got=str(record.seq), why=WHY)
     got = [(f.location.ref, str(f.location.start), str(f.location.end)) for f in record.features]
-    harness.check([g[1:] for g in got] == [w[1:] for w in want], f"The {form} reader gives a feature another place than the entry", check=f"uniprot pairs: {form} places", expected=want, got=got, why=WHY, priority=harness.HIGH)
-    harness.check(got == want, f"The {form} reader puts a feature of another isoform on the canonical sequence", check=f"uniprot pairs: {form} isoform", expected=want, got=got, why=WHY, priority=harness.MID)
+    harness.check([g[1:] for g in got] == [w[1:] for w in want], f"The {form} reader gives a feature another place than the entry", check=f"uniprot pairs: {form} places", expected=want, got=got, why=WHY)
+    harness.check(got == want, f"The {form} reader puts a feature of another isoform on the canonical sequence", check=f"uniprot pairs: {form} isoform", expected=want, got=got, why=WHY)
 
 
 if __name__ == "__main__":

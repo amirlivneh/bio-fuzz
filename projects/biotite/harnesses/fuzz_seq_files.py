@@ -124,7 +124,7 @@ def test_one_input(data: bytes) -> None:
                 want = items[i]
                 with harness.rejects() as r:
                     got = file[i]
-                harness.check(r.ok, "A GFF3 record cannot be read any more after it is written", check="GFF3 record can be read again", expected=want, got=str(r.error), priority=harness.LOW,
+                harness.check(r.ok, "A GFF3 record cannot be read any more after it is written", check="GFF3 record can be read again", expected=want, got=str(r.error),
                               why="The type of a feature is decoded when a file is read, but not encoded when it is written.")
                 clean = lambda x: None if x is None or x.strip() == "." else x.strip()  # noqa: E731 - the writer strips the names, and "." means none
                 harness.check((clean(want.seqid), clean(want.source), want.type.strip(), want.start, want.end, want.strand, want.phase, want.attributes)

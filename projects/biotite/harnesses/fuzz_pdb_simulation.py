@@ -47,15 +47,15 @@ def test_one_input(data: bytes) -> None:
     try:
         atoms = PDBFile.read(io.StringIO(text)).get_structure(**options)
     except ValueError as error:
-        harness.check(False, "PDBFile cannot read a file without the element column with altloc=\"all\"", check="pdb simulation: altloc without elements", expected="the atoms of the file", got=f"ValueError: {error}", why=WHY, priority=harness.MID)
+        harness.check(False, "PDBFile cannot read a file without the element column with altloc=\"all\"", check="pdb simulation: altloc without elements", expected="the atoms of the file", got=f"ValueError: {error}", why=WHY)
         return
     first = atoms if model else atoms[0]
     found = [(int(first.res_id[k]), str(first.res_name[k]), str(first.atom_name[k]), str(first.element[k])) for k in range(first.array_length())]
     size = sum(len(RESIDUES[name]) for name in names)
-    harness.check(found == [row[:4] for row in want[:size]], "PDBFile gives other residues, names or elements than the file", check="pdb simulation: atoms", expected=[row[:4] for row in want[:size]], got=found, priority=harness.HIGH)
+    harness.check(found == [row[:4] for row in want[:size]], "PDBFile gives other residues, names or elements than the file", check="pdb simulation: atoms", expected=[row[:4] for row in want[:size]], got=found)
     places = atoms.coord.reshape(-1, 3).round(3).tolist()
     good = len(places) == len(want) and all(abs(x - y) < 2e-3 for place, row in zip(places, want) for x, y in zip(place, row[4]))
-    harness.check(good, "PDBFile gives other coordinates than the file", check="pdb simulation: coordinates", expected=[row[4] for row in want], got=places, priority=harness.HIGH)
+    harness.check(good, "PDBFile gives other coordinates than the file", check="pdb simulation: coordinates", expected=[row[4] for row in want], got=places)
 
 
 if __name__ == "__main__":

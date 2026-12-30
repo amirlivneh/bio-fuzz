@@ -14,9 +14,9 @@ def _raise(exc):
         return e
 
 
-def test_wrong_result_signature_uses_check_id_and_priority():
-    e = _raise(harness.WrongResult("Flip moved a voxel", check="world position", priority=harness.MID))
-    assert harness.classify(e) == ("wrong-result", "wrong result: world position", "mid")
+def test_wrong_result_signature_uses_check_id():
+    e = _raise(harness.WrongResult("Flip moved a voxel", check="world position"))
+    assert harness.classify(e) == ("wrong-result", "wrong result: world position")
 
 
 def test_rust_panic_is_a_finding_and_not_the_end_of_the_process(tmp_path):
@@ -38,8 +38,8 @@ def test_wrapped_exception_uses_innermost_cause():
             raise RuntimeError("applying transform <X object at 0x7f>") from inner
     except RuntimeError as e:
         err = e
-    kind, sig, prio = harness.classify(err)
-    assert kind == "crash" and sig.startswith("KeyError in ") and prio == "mid"
+    kind, sig = harness.classify(err)
+    assert kind == "crash" and sig.startswith("KeyError in ")
     rec = harness.finding_record(err, b"abc")
     assert rec["exception"] == "KeyError"
 
@@ -110,12 +110,12 @@ def test_assertion_raised_by_a_library_the_target_called_is_a_target_crash(tmp_p
         except Exception as exc:  # noqa: BLE001
             return harness.classify(exc), harness.is_validation(exc)
 
-    (kind, sig, prio), validation = outcome(proj.split, 0.7, 0.2)
+    (kind, sig), validation = outcome(proj.split, 0.7, 0.2)
     assert kind == "crash" and sig.startswith("AssertionError in proj/__init__.py:split") and not validation
-    (kind, sig, prio), validation = outcome(proj.strict, 2)
-    assert kind == "crash" and validation and prio == harness.LOW
-    (kind, sig, prio), validation = outcome(proj.broken, 3)
-    assert kind == "crash" and not validation and prio == harness.MID
+    (kind, sig), validation = outcome(proj.strict, 2)
+    assert kind == "crash" and validation
+    (kind, sig), validation = outcome(proj.broken, 3)
+    assert kind == "crash" and not validation
 
 
 def test_a_library_called_with_wrong_arguments_is_not_a_refusal(tmp_path, monkeypatch):

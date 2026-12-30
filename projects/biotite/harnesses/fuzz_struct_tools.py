@@ -272,7 +272,7 @@ def homologs(p):
         kinds = len(set(struc.get_residues(atoms)[1].tolist()))
         # The structural search is a heuristic for whole proteins: on a peptide it can end with one or two pairs, which do not fix a rotation.
         if kinds >= 6 and (not structural or struc.get_residue_count(moved) >= 30):  # a varied sequence has only one good alignment
-            harness.check(share > 0.9 and error < 0.1, f"{name} does not put a structure on its moved copy", check=f"{name}: moved copy", expected=(1.0, 0.0), got=(share, error), why=WHY, priority=harness.MID)
+            harness.check(share > 0.9 and error < 0.1, f"{name} does not put a structure on its moved copy", check=f"{name}: moved copy", expected=(1.0, 0.0), got=(share, error), why=WHY)
 
 
 

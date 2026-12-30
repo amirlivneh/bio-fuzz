@@ -227,7 +227,7 @@ def fuzz_molecules(flags: int, mode_byte: int, smis: list[str]) -> None:
         with harness.rejects():
             bmg = CuikmolmakerMolGraphFeaturizer(mode, add_h=add_h)(smis)
             harness.check(False, "cuik-molmaker featurizes a batch that holds a SMILES which make_mol refuses, with no error",
-                          check="cuik refuses an invalid SMILES", priority=harness.MID,
+                          check="cuik refuses an invalid SMILES",
                           expected=f"an error for {refused[0]!r}", got=f"a batch of {len(bmg)} graphs with {len(bmg.V)} atoms",
                           why="With --use-cuikmolmaker-featurization a typo in a SMILES column gives a prediction for an "
                               "empty or different molecule instead of the error that chemprop gives without the flag.")
@@ -269,7 +269,7 @@ def fuzz_molecules(flags: int, mode_byte: int, smis: list[str]) -> None:
     _compare_graph("molecule", want, got, atom_blocks, bond_blocks, len(smis))
     moved = got.to("cpu")
     harness.check(moved is None or moved is got, "BatchCuikMolGraph.to() returns something else than BatchMolGraph.to()",
-                  check="cuik batch to()", got=type(moved).__name__, priority=harness.LOW)
+                  check="cuik batch to()", got=type(moved).__name__)
 
     # one molecule alone is its part of the batch
     k = (mode_byte >> 2) % len(smis)
@@ -293,7 +293,7 @@ def fuzz_molecules(flags: int, mode_byte: int, smis: list[str]) -> None:
     cuik_ds = CuikmolmakerDataset(lazy, cuik)
     plain_ds = MoleculeDataset(eager, plain)
     harness.check(cuik_ds.smiles == smis and len(cuik_ds) == len(smis), "CuikmolmakerDataset.smiles is not the SMILES it was given",
-                  check="cuik dataset smiles", expected=smis, got=cuik_ds.smiles, priority=harness.LOW)
+                  check="cuik dataset smiles", expected=smis, got=cuik_ds.smiles)
     if flags >> 6 & 1:  # scale targets and descriptors the same way in both
         for ds in (cuik_ds, plain_ds):
             ds.normalize_targets()
@@ -319,7 +319,7 @@ def fuzz_molecules(flags: int, mode_byte: int, smis: list[str]) -> None:
     with harness.rejects(NotImplementedError):
         cuik_ds.cache = True
         harness.check(False, "CuikmolmakerDataset accepts cache=True although it is documented to work without a cache",
-                      check="cuik dataset refuses a cache", priority=harness.LOW)
+                      check="cuik dataset refuses a cache")
 
 
 # --------------------------------------------------------------------------- reactions
@@ -384,7 +384,7 @@ def fuzz_reactions(flags: int, mode_byte: int, rxns: list[str]) -> None:
     cuik_ds = CuikmolmakerReactionDataset(lazy, cuik)
     plain_ds = ReactionDataset(eager, plain)
     harness.check(cuik_ds.smiles == pairs, "CuikmolmakerReactionDataset.smiles is not the reactions it was given",
-                  check="cuik reaction dataset smiles", expected=pairs, got=cuik_ds.smiles, priority=harness.LOW)
+                  check="cuik reaction dataset smiles", expected=pairs, got=cuik_ds.smiles)
     if flags >> 6 & 1:
         for ds in (cuik_ds, plain_ds):
             ds.normalize_targets()
@@ -412,7 +412,7 @@ def fuzz_reactions(flags: int, mode_byte: int, rxns: list[str]) -> None:
     with harness.rejects(NotImplementedError):
         cuik_ds.cache = True
         harness.check(False, "CuikmolmakerReactionDataset accepts cache=True although it is documented to work without a cache",
-                      check="cuik reaction dataset refuses a cache", priority=harness.LOW)
+                      check="cuik reaction dataset refuses a cache")
 
 
 def _repeated_map(mol) -> bool:

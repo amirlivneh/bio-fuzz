@@ -95,7 +95,7 @@ def neighbours(p):
     harness.check(np.array_equal(got > 0, counts > 0), f"CellList.get_atoms finds other atoms than a search over all pairs ({'periodic' if periodic else 'not periodic'})",
                   check=f"get_atoms equals all pairs (periodic={periodic})", expected=[np.flatnonzero(c).tolist() for c in counts], got=[np.flatnonzero(c).tolist() for c in got], why=WHY)
     harness.check(np.array_equal(got, counts), "CellList.get_atoms lists an atom another number of times than it has images within the radius", check=f"get_atoms: number of images (periodic={periodic})",
-                  expected=counts.tolist(), got=got.tolist(), why=WHY, priority=harness.MID)
+                  expected=counts.tolist(), got=got.tolist(), why=WHY)
     mask = cells.get_atoms(query, arg, result_format=Result.MASK)
     harness.check(np.array_equal(mask, counts > 0), "CellList.get_atoms as a mask differs from the list of atoms", check="get_atoms: MASK", expected=(counts > 0).tolist(), got=mask.tolist(), why=WHY)
     pairs = cells.get_atoms(query, arg, result_format=Result.PAIRS)

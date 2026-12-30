@@ -52,8 +52,8 @@ WHY = ("These helpers read what the user typed. A wrong value is used for traini
 WORK = Path(tempfile.mkdtemp(prefix="fuzz_cli_helpers_"))
 
 
-def check(cond, summary, name, expected=None, got=None, priority=harness.HIGH):
-    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=WHY, priority=priority)
+def check(cond, summary, name, expected=None, got=None):
+    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=WHY)
 
 
 def mode_indices(p):
@@ -128,7 +128,7 @@ def mode_activation(p):
           "parse_activation builds an activation whose parameters differ from the --activation-args values",
           "activation parameters", expected, got_values)
     check(uppercase("ReLu") == "RELU" and lowercase("ReLu") == "relu", "The case helpers change letters",
-          "case helpers", ("RELU", "relu"), (uppercase("ReLu"), lowercase("ReLu")), priority=harness.LOW)
+          "case helpers", ("RELU", "relu"), (uppercase("ReLu"), lowercase("ReLu")))
 
 
 def mode_bounded(p):
@@ -142,12 +142,11 @@ def mode_bounded(p):
     if lo is None and hi is None:
         with harness.rejects(ValueError):
             bounded(lo, hi)
-            check(False, "bounded() with no bounds does not raise", "bounded without bounds", "ValueError", None,
-                  priority=harness.LOW)
+            check(False, "bounded() with no bounds does not raise", "bounded without bounds", "ValueError", None)
         return
     parse = bounded(lo, hi)(float)
     check(parse.__name__ == "float", "bounded() hides the name of the wrapped parser, which argparse shows in its "
-          "error messages", "bounded keeps the parser name", "float", parse.__name__, priority=harness.LOW)
+          "error messages", "bounded keeps the parser name", "float", parse.__name__)
     inside = (lo is None or x >= lo) and (hi is None or x <= hi)
     try:
         got = parse(str(x))
@@ -213,7 +212,7 @@ def mode_search(p):
             with harness.rejects(ValueError):
                 hpopt.process_hpopt_args(args)
                 check(False, "chemprop hpopt accepts a search parameter keyword that does not exist",
-                      "unknown search keyword refused", "ValueError", keywords, priority=harness.MID)
+                      "unknown search keyword refused", "ValueError", keywords)
             return
         out = hpopt.process_hpopt_args(args)
     finally:
@@ -233,12 +232,10 @@ def mode_search(p):
           "search parameters", sorted(want), sorted(got))
     want_dir = WORK / "chemprop_hpopt" / "data" if cwd_default else save_dir
     check((WORK / out.hpopt_save_dir) == want_dir and want_dir.is_dir(),
-          "chemprop hpopt does not create its save folder", "hpopt save folder", str(want_dir), str(out.hpopt_save_dir),
-          priority=harness.LOW)
+          "chemprop hpopt does not create its save folder", "hpopt save folder", str(want_dir), str(out.hpopt_save_dir))
     want_initial = initial if initial else samples // 2
     check(out.hyperopt_n_initial_points == want_initial, "chemprop hpopt does not default the number of initial "
-          "points to half the number of samples", "hpopt initial points", want_initial, out.hyperopt_n_initial_points,
-          priority=harness.MID)
+          "points to half the number of samples", "hpopt initial points", want_initial, out.hyperopt_n_initial_points)
 
     searched = [k for k in got if k != "warmup_epochs"]
     space = hpopt.build_search_space(searched, 50)
@@ -253,7 +250,7 @@ def mode_search(p):
     before = copy.deepcopy(out)
     new = hpopt.update_args_with_config(out, config)
     check(vars(before) == vars(out), "update_args_with_config changes the arguments it was given instead of a copy",
-          "configuration leaves the base arguments unchanged", vars(before), vars(out), priority=harness.MID)
+          "configuration leaves the base arguments unchanged", vars(before), vars(out))
     max_lr = config.get("max_lr", out.max_lr)
     for key, value in config.items():
         if key == "init_lr_ratio":
@@ -308,7 +305,7 @@ def mode_datapoints(p):
               "extra atom features instead of the zero that MoleculeDatapoint stores", "lazy datapoint NaN features",
               0.0, lazy.V_f)
         check(lazy._mol_cache is None, "LazyMoleculeDatapoint parses its SMILES before the molecule is used",
-              "lazy datapoint is lazy", None, lazy._mol_cache, priority=harness.LOW)
+              "lazy datapoint is lazy", None, lazy._mol_cache)
         check(smiles(lazy.mol) == smiles(want) and lazy.mol is lazy.mol and len(lazy) == 1,
               "LazyMoleculeDatapoint gives a different molecule than MoleculeDatapoint for the same SMILES and "
               "options", "lazy molecule", smiles(want), smiles(lazy.mol))
@@ -334,7 +331,7 @@ def mode_datapoints(p):
             with harness.rejects(TypeError):
                 cls.from_smi([rct, pdt], **flags)
                 check(False, f"{cls.__name__}.from_smi accepts a list although it documents text or a pair",
-                      "reaction input type refused", "TypeError", "accepted", priority=harness.LOW)
+                      "reaction input type refused", "TypeError", "accepted")
         return
     given = text if form == "text" else (rct, pdt)
     want_rct = make_mol(f"{rct}.{agent}" if agent and form == "text" else rct, **flags)
@@ -346,18 +343,18 @@ def mode_datapoints(p):
           "reaction (agents join the reactants)", "reaction from_smi molecules",
           (smiles(want_rct), smiles(want_pdt)), (smiles(eager.rct), smiles(eager.pdt)))
     check(eager.name == want_name and len(eager) == 2, "ReactionDatapoint.from_smi does not name the datapoint after "
-          "its reaction", "reaction from_smi name", want_name, eager.name, priority=harness.MID)
+          "its reaction", "reaction from_smi name", want_name, eager.name)
     reorder = p.bool()
     lazy = LazyReactionDatapoint.from_smi(given, **flags, reorder_atoms=reorder)
     check(lazy._rct_cache is None and lazy._pdt_cache is None, "LazyReactionDatapoint parses its SMILES before the "
-          "molecules are used", "lazy reaction is lazy", None, (lazy._rct_cache, lazy._pdt_cache), priority=harness.LOW)
+          "molecules are used", "lazy reaction is lazy", None, (lazy._rct_cache, lazy._pdt_cache))
     lazy_rct = make_mol(f"{rct}.{agent}" if agent and form == "text" else rct, **flags, reorder_atoms=reorder)
     lazy_pdt = make_mol(pdt, **flags, reorder_atoms=reorder)
     check(smiles(lazy.rct) == smiles(lazy_rct) and smiles(lazy.pdt) == smiles(lazy_pdt) and lazy.rct is lazy.rct,
           "LazyReactionDatapoint gives different reactants or products than make_mol with the same options",
           "lazy reaction molecules", (smiles(lazy_rct), smiles(lazy_pdt)), (smiles(lazy.rct), smiles(lazy.pdt)))
     check(lazy.name == want_name and len(lazy) == 2, "LazyReactionDatapoint.from_smi does not name the datapoint after "
-          "its reaction", "lazy reaction name", want_name, lazy.name, priority=harness.MID)
+          "its reaction", "lazy reaction name", want_name, lazy.name)
 
 
 MODES = {"indices": mode_indices, "activation": mode_activation, "bounded": mode_bounded, "search": mode_search,

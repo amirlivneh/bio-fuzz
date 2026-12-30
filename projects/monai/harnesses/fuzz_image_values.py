@@ -47,7 +47,7 @@ def mode_masked_stats(p):
         f"got = [round(float(v), 3) for v in found['image_{op}']]",
     ])
     harness.check(got == want, "IntensityStats with a mask and channel_wise=True returns every voxel instead of one value per channel", check="masked statistics per channel",
-                  expected=want, got=got, priority=harness.MID,
+                  expected=want, got=got,
                   why="The mask turns the image into one long list of voxels, and channel_wise=True then computes the statistic of each voxel alone. "
                       "The documentation promises one value for every channel.")
 
@@ -61,7 +61,7 @@ def mode_coordinates(p):
         "got = result[1, :, 0].astype(float).round(3).tolist()",
     ])
     harness.check(got == want, "AddCoordinateChannels adds channels full of zeros to an image of whole numbers", check="coordinates of whole-number images",
-                  expected=want, got=got, priority=harness.MID,
+                  expected=want, got=got,
                   why="The coordinates run from -0.5 to 0.5 and are converted to the data type of the image, which rounds all of them to 0. "
                       "A network then gets no position at all, without a warning.")
 
@@ -80,7 +80,7 @@ def mode_hole_sizes(p):
         f"expected = [{(low + high) / 2}] * {holes}",
     ])
     harness.check(all(abs(g - w) <= 2.5 for g, w in zip(got, want)), "RandCoarseDropout and RandCoarseShuffle make each hole at least as large as the hole before it", check="growing holes",
-                  expected=want, got=got, priority=harness.HIGH,
+                  expected=want, got=got,
                   why="The size of a hole becomes the smallest allowed size of the next hole. After a few holes nearly all of them have the largest size, "
                       "so the augmentation removes far more of the image than the settings say.")
 
@@ -93,7 +93,7 @@ def mode_inverted(p):
         "got = np.asarray(adjust(image)).round(1).ravel().tolist()",
     ])
     harness.check(all(abs(g - w) <= 0.5 for g, w in zip(got, want)), "AdjustContrast with invert_image=True gives wrong values for an 8-bit image", check="inverted 8-bit image",
-                  expected=want, got=got, priority=harness.MID,
+                  expected=want, got=got,
                   why="The image is negated in its own data type. An unsigned number has no negative value, so 50 becomes 206 and 0 stays 0. "
                       "The result has another order of brightness and negative values.")
 
@@ -109,7 +109,7 @@ def mode_pad_channels(p):
         "got = [list(padded.shape), list(pad.inverse(padded).shape)]",
     ])
     harness.check(got == want, "Pad ignores the padding of the channel axis, and its inverse then removes real channels", check="padding of channels",
-                  expected=want, got=got, priority=harness.MID,
+                  expected=want, got=got,
                   why="The documentation says that the widths include the channel axis. The PyTorch modes skip the first pair of widths without a warning. "
                       "The inverse believes that the channels were added and cuts them off.")
 
@@ -126,7 +126,7 @@ def mode_nested_classes(p):
         "got = [int(channel.sum()) for channel in remove(label)]",
     ])
     harness.check(got == want, "RemoveSmallObjects keeps a small object when another channel has a larger object at the same place", check="small objects in nested classes",
-                  expected=want, got=got, priority=harness.HIGH,
+                  expected=want, got=got,
                   why="With independent_channels=True each channel should be judged alone. The channel axis is treated as one more direction in space, "
                       "so objects of neighboring channels that overlap count as one large object.")
 
@@ -142,7 +142,7 @@ def mode_large_weights(p):
         f"got = float(np.mean([center[0] >= {depth} * 0.75 for center in crop.centers]))",
     ])
     harness.check(abs(got - want) <= 0.15, "RandWeightedCrop never chooses the last slices of a volume with more than 16.7 million voxels", check="weighted crops of a large volume",
-                  expected=want, got=got, priority=harness.MID,
+                  expected=want, got=got,
                   why="The running sum of the weights is computed in float32 for a NumPy array. At 16,777,216 the sum stops growing, because adding 1 no longer changes it. "
                       "All voxels after this point have no chance to be chosen. A CT scan of 512 x 512 x 100 voxels is already larger.")
 
@@ -155,14 +155,14 @@ def mode_wide_images(p):
         lines += ["expected = [1, 4, 100]", "try:", "    got = list(transforms.CropForeground()(torch.from_numpy(label)).shape)",
                   "except OverflowError as error:", "    got = f'{type(error).__name__}: {error}'"]
         want, got = run(lines)
-        harness.check(got == want, "CropForeground fails when the foreground lies beyond pixel 32,767", check="foreground of a wide image", expected=want, got=got, priority=harness.MID,
+        harness.check(got == want, "CropForeground fails when the foreground lies beyond pixel 32,767", check="foreground of a wide image", expected=want, got=got,
                       why="The corners of the box are stored as 16-bit numbers. Pathology slides are often wider than 32,767 pixels.")
         return
     lines += [f"crop = transforms.RandCropByPosNegLabel(spatial_size=(4, 32), pos=1, neg=0, num_samples=10).set_random_state({p.int(0, 99)})",
               "# With neg=0 the center of every crop lies on the foreground.", "expected = 10", "got = sum(int(patch.max() > 0) for patch in crop(label, label))"]
     want, got = run(lines)
     harness.check(got == want, "RandCropByPosNegLabel returns crops without foreground from an image wider than 65,535 pixels", check="foreground crops of a wide image",
-                  expected=want, got=got, priority=harness.MID,
+                  expected=want, got=got,
                   why="The last allowed center is stored as an unsigned 16-bit number, so it starts again at 0 after 65,535. All centers move to the left part of the image without a warning.")
 
 
@@ -176,7 +176,7 @@ def mode_copies(p):
         "got = {name: str(copies[name][0]) for name in expected}",
     ])
     harness.check(got == want, "CopyItemsd stores the copy of one item under the name of another item", check="names of copied items",
-                  expected=want, got=got, priority=harness.HIGH,
+                  expected=want, got=got,
                   why="Without own names, the names are built item by item (image_0, image_1, label_0, label_1), but the copies are made round by round (image, label, image, label). "
                       "A label then replaces an image without a warning.")
 

@@ -98,8 +98,8 @@ def test_one_input(data: bytes) -> None:
     try:
         exec("\n".join(lines), space)  # noqa: S102 -- source from the lines above
     except Exception as e:  # noqa: BLE001 -- the table is valid, so any error is a finding
-        harness.check(False, f"Bio.{module} cannot read a BLAST+ table ({layout})", check=check, expected=want, got=repr(e)[:200], why=WHY, priority=harness.HIGH)
-    harness.check(space["found"] == want, f"Bio.{module} reads other positions than a BLAST+ table gives ({layout})", check=check, expected=want, got=space["found"], why=WHY, priority=harness.HIGH)
+        harness.check(False, f"Bio.{module} cannot read a BLAST+ table ({layout})", check=check, expected=want, got=repr(e)[:200], why=WHY)
+    harness.check(space["found"] == want, f"Bio.{module} reads other positions than a BLAST+ table gives ({layout})", check=check, expected=want, got=space["found"], why=WHY)
 
 
 if __name__ == "__main__":

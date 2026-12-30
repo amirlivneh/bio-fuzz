@@ -63,7 +63,7 @@ def test_one_input(data: bytes) -> None:
     right = got["size"] == want["size"] and abs(got["ratio"] - want["ratio"]) < 0.01 and all(
         g is not None and abs(g - w) <= scale + 1 for g, w in zip(got["center of the patch"], want["center of the patch"]))
     harness.check(right, f"The {backend} slide reader takes the thumbnail of an Aperio slide for level 1" if backend == "tifffile" else "The OpenSlide reader gives a wrong place or size in an Aperio slide",
-                  check="aperio thumbnail as level" if backend == "tifffile" else "aperio openslide", expected=want, got=got, priority=harness.HIGH,
+                  check="aperio thumbnail as level" if backend == "tifffile" else "aperio openslide", expected=want, got=got,
                   why="The reader gets the size and the ratio of a level from slide.pages[level], and page 1 of an SVS file is the thumbnail. It gets the pixels from the real level. "
                       "With the wrong ratio, the patch comes from another place in the slide, without a warning." if backend == "tifffile" else "")
 

@@ -100,7 +100,6 @@ def regression_conformal(p) -> None:
                   f"RegressionConformalCalibrator(alpha={alpha}) does not use the ceil((n+1)(1-alpha))-th smallest "
                   "score as its threshold, the rank its documentation gives",
                   check="regression conformal threshold rank", expected=np.array(want_q), got=got_q,
-                  priority=harness.MID,
                   why="A threshold one rank too high makes every interval wider than the guarantee needs, so the "
                       "model looks less certain than it is; one rank too low breaks the coverage guarantee.")
 

@@ -423,7 +423,7 @@ def categories(p, adata):
         repeated = len(set(before)) < len(before)
         is_cat = isinstance(obj.obs["label"].dtype, pd.CategoricalDtype)
         harness.check(is_cat == repeated, "strings_to_categoricals converts the wrong columns", check="strings_to_categoricals kind",
-                      expected="categorical" if repeated else "strings (every value is unique)", got=str(obj.obs["label"].dtype), priority=harness.LOW)
+                      expected="categorical" if repeated else "strings (every value is unique)", got=str(obj.obs["label"].dtype))
     elif action == "rename":
         cats = ["a", "b", "c"][: p.int(1, 3)]
         dim = p.pick(["obs", "var"])
@@ -463,7 +463,7 @@ def categories(p, adata):
         sub = adata[keep].copy() if as_copy else adata[keep]
         left = [c for c in cats if c in {vals[i] for i in keep}]
         harness.check(list(sub.obs["grp"].cat.categories) == left, "A subset keeps categories that none of its cells has", check="subset categories",
-                      expected=left, got=list(sub.obs["grp"].cat.categories), priority=harness.LOW)
+                      expected=left, got=list(sub.obs["grp"].cat.categories))
         if style in ("array", "list") or (style == "short" and len(colors) - 1 == len(cats)):
             want = [colors[cats.index(c)] for c in left]
             got = list(np.asarray(sub.uns["grp_colors"]).tolist()) if "grp_colors" in sub.uns else None
@@ -525,18 +525,18 @@ def writeable(p, adata):
         return  # not writeable to every store, but to this one
     harness.check(bool(verdict) != r.ok, f"unwriteable() says {bool(verdict)} but write_{fmt} {'accepts' if r.ok else 'refuses'} the object",
                   check=f"unwriteable agrees with write ({'accepted' if r.ok else 'refused'})", expected=f"unwriteable() == {not r.ok}", got=verdict,
-                  why="Code that checks before a long computation whether its result can be saved gets the wrong answer.", priority=harness.MID)
+                  why="Code that checks before a long computation whether its result can be saved gets the wrong answer.")
 
 
 def inspect(p, adata):
     n, m = adata.shape
     harness.check(adata.obs_keys() == list(adata.obs.columns) and adata.var_keys() == list(adata.var.columns)
                   and adata.obsm_keys() == list(adata.obsm.keys()) and adata.varm_keys() == list(adata.varm.keys())
-                  and adata.uns_keys() == sorted(adata.uns.keys()), "A *_keys() method does not list the keys", check="keys", priority=harness.LOW)
+                  and adata.uns_keys() == sorted(adata.uns.keys()), "A *_keys() method does not list the keys", check="keys")
     harness.check(len(adata) == n and adata.n_obs == n and adata.n_vars == m, "len(adata) is not the number of cells", check="len")
     size = adata.__sizeof__()
     data_bytes = 0 if adata.X is None else (adata.X.data.nbytes if sp.issparse(adata.X) else adata.X.nbytes)
-    harness.check(size >= data_bytes, "__sizeof__ is smaller than the bytes of X", check="sizeof", expected=f">= {data_bytes}", got=size, priority=harness.LOW)
+    harness.check(size >= data_bytes, "__sizeof__ is smaller than the bytes of X", check="sizeof", expected=f">= {data_bytes}", got=size)
     repr(adata)
     for col in adata.obs.columns:
         harness.check(A.obs[col] in adata, "A reference to an existing obs column is not `in` the object", check="contains")
@@ -579,7 +579,7 @@ def inspect(p, adata):
             want = (X[keep] + 1).astype(np.float64)
             harness.check(np.array_equal(got, want, equal_nan=True), "Arithmetic on a view's X differs from NumPy", check="view arithmetic",
                           expected=want.tolist(), got=got.tolist(), why=WHY)
-            harness.check(view.is_view, "Reading a view's X turns the view into a copy", check="read keeps view", priority=harness.LOW)
+            harness.check(view.is_view, "Reading a view's X turns the view into a copy", check="read keeps view")
 
 
 def generated(p, adata):
@@ -598,8 +598,7 @@ def generated(p, adata):
     if not r.ok:
         return
     aligned(made, "gen_adata")
-    harness.check(made.shape == (n, m), "gen_adata returns another shape than asked", check="gen_adata shape", expected=(n, m), got=made.shape,
-                  priority=harness.LOW)
+    harness.check(made.shape == (n, m), "gen_adata returns another shape than asked", check="gen_adata shape", expected=(n, m), got=made.shape)
     action = p.pick(["copy", "subset", "h5ad", "zarr", "changed"])
     harness.feature("generated", action)
     exact = p.bool()
@@ -631,7 +630,7 @@ def generated(p, adata):
             return
         harness.check(False, "assert_equal accepts two objects that differ", check="assert_equal sees a change", expected="AssertionError",
                       got=f"no error after a change in {spot}",
-                      why="Packages that build on anndata use this function in their tests; a blind spot hides their bugs.", priority=harness.MID)
+                      why="Packages that build on anndata use this function in their tests; a blind spot hides their bugs.")
         return
     if action == "copy":
         other = made.copy()
@@ -685,9 +684,9 @@ def helper_tools(p, adata):
         rows = view.n_obs
         low = 1 if single else 2
         harness.check(low <= rows <= adata.n_obs and (rows == 1 or not single), "An index maker of anndata's test helpers selects fewer rows than its minimum, or more than exist",
-                      check=f"helper tools: index maker size ({maker.__name__})", expected=f"{low} to {adata.n_obs} rows", got=rows, why=why, priority=harness.LOW)
+                      check=f"helper tools: index maker size ({maker.__name__})", expected=f"{low} to {adata.n_obs} rows", got=rows, why=why)
         harness.check(set(view.obs_names) <= set(adata.obs_names) and view.obs_names.is_unique, "An index maker selects a row twice, or a row that does not exist",
-                      check="helper tools: index maker rows", expected="rows of the object, each once", got=list(view.obs_names)[:8], why=why, priority=harness.LOW)
+                      check="helper tools: index maker rows", expected="rows of the object, each once", got=list(view.obs_names)[:8], why=why)
     elif part == "dask":
         rng = np.random.default_rng(seed)
         dense = rng.integers(0, 3, (p.int(1, 6), p.int(1, 5))).astype(np.float32)
@@ -704,10 +703,10 @@ def helper_tools(p, adata):
         if not r.ok:
             return
         harness.check(lazy.shape == dense.shape and adgen.same_array(dense, adgen._dense(got)), "A Dask converter of anndata's test helpers changes the values or the shape",
-                      check=f"helper tools: {convert} keeps the values", expected=dense.tolist(), got=adgen._dense(got).tolist(), why=why, priority=harness.LOW)
+                      check=f"helper tools: {convert} keeps the values", expected=dense.tolist(), got=adgen._dense(got).tolist(), why=why)
         harness.check(all(size <= (extent + 1) // 2 for sizes, extent in zip(lazy.chunks, dense.shape) for size in sizes) or twice,
                       "A Dask converter does not split each axis into chunks of half its length", check="helper tools: chunks are half an axis", expected="half of each axis",
-                      got=lazy.chunks, why=why, priority=harness.LOW)
+                      got=lazy.chunks, why=why)
     else:
         import zarr
         from zarr.storage import MemoryStore
@@ -739,19 +738,18 @@ def helper_tools(p, adata):
         counts = {key: tracked.get_access_count(key) for key in keys}
         others = [key for key in ("obs", "var", "X") if key != read]
         harness.check(counts[read] > 0 and len(tracked.get_subkeys_accessed(read)) > 0 and len(tracked.get_accessed_keys(read)) == counts[read],
-                      "The counting store reports no read for the element that was read", check="helper tools: the read element is counted", expected="at least one read", got=counts, why=why,
-                      priority=harness.LOW)
+                      "The counting store reports no read for the element that was read", check="helper tools: the read element is counted", expected="at least one read", got=counts, why=why)
         # "var" is part of the path of X only through names such as "varm": compare exact prefixes
         strays = {key: [k for k in tracked.get_accessed_keys(key) if k.split("/")[0] == key] for key in others}
         harness.check(not any(strays.values()), "Reading one element also reads another element of the store", check="helper tools: other elements are not read", expected="no read",
                       got={k: v[:3] for k, v in strays.items() if v}, why="A partial read that touches other elements downloads data that the user did not ask for.")
         tracked.reset_key_trackers()
         harness.check(all(tracked.get_access_count(key) == 0 for key in keys), "reset_key_trackers keeps old counts", check="helper tools: reset clears the counts", expected=0,
-                      got={key: tracked.get_access_count(key) for key in keys}, why=why, priority=harness.LOW)
+                      got={key: tracked.get_access_count(key) for key in keys}, why=why)
         with harness.rejects(KeyError, strict=True) as r:
             tracked.get_access_count("never tracked")
         harness.check(not r.ok, "The counting store returns a count for a key that it does not track", check="helper tools: an unknown key is refused", expected="KeyError", got="a count",
-                      why=why, priority=harness.LOW)
+                      why=why)
 
 
 def _axis_pick(p, names):
@@ -782,7 +780,7 @@ def _axis_pick(p, names):
 def view_parents(p, adata):
     """A view of a view still points at the first object, and `parent_indices` says which of its cells and genes the view holds."""
     harness.check(adata.parent is None and adata.parent_indices is None, "An object that is not a view reports a parent", check="parent of an actual object",
-                  got=(adata.parent, adata.parent_indices), priority=harness.LOW)
+                  got=(adata.parent, adata.parent_indices))
     if len(set(adata.obs_names)) < adata.n_obs or len(set(adata.var_names)) < adata.n_vars:
         return
     view, rows, cols = adata, np.arange(adata.n_obs), np.arange(adata.n_vars)
@@ -813,7 +811,7 @@ def view_parents(p, adata):
         if isinstance(idx, np.ndarray) and idx.size:
             with harness.rejects(ValueError) as refusal:
                 idx[0] = idx[0]
-            harness.check(not refusal.ok, "An index array from parent_indices can be written, which would move the view", check="parent_indices is read-only", priority=harness.LOW)
+            harness.check(not refusal.ok, "An index array from parent_indices can be written, which would move the view", check="parent_indices is read-only")
     target = view.copy()
     harness.check(target.parent is None and not target.is_view and (list(target.obs_names), list(target.var_names)) == names,
                   "A copy of a view is still a view or holds other cells", check="copy of a view", got=repr(target))
@@ -1073,7 +1071,7 @@ def documented_refusals(p):
                     pass
         shutil.rmtree(work, ignore_errors=True)
     harness.check(not accepted, f"anndata accepts a call that it documents as refused: {name}", check=f"refusal: {name}", expected=f"an error that names {phrase!r}", got="accepted",
-                  why="A documented refusal protects the user from a wrong data set. A call that passes hides the mistake.", priority=harness.LOW)
+                  why="A documented refusal protects the user from a wrong data set. A call that passes hides the mistake.")
 
 
 MODES = [constructors, assignments, assignments, raw_access, categories, writeable, inspect, generated, helper_tools, view_parents, other_library]

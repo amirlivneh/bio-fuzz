@@ -64,11 +64,11 @@ def test_one_input(data: bytes) -> None:
     exec("\n".join(lines), space)  # noqa: S102 -- source from the lines above
     one, two = space["one"], space["two"]
     want = ["".join(letter for letter in row if not letter.islower()) for row in a3m]
-    harness.check(one.sequences == want, "from_a3m gives other sequences than the file has", check="msa formats: a3m sequences", expected=want, got=one.sequences, priority=harness.HIGH)
-    harness.check([row.upper() for row in two.sequences] == want, "from_stockholm gives other sequences than the file has", check="msa formats: stockholm sequences", expected=want, got=two.sequences, priority=harness.HIGH)
-    harness.check(np.array_equal(space["expected"], counts), "from_a3m gives other deletion counts than the file has", check="msa formats: a3m deletions", expected=counts, got=space["expected"], priority=harness.HIGH)
+    harness.check(one.sequences == want, "from_a3m gives other sequences than the file has", check="msa formats: a3m sequences", expected=want, got=one.sequences)
+    harness.check([row.upper() for row in two.sequences] == want, "from_stockholm gives other sequences than the file has", check="msa formats: stockholm sequences", expected=want, got=two.sequences)
+    harness.check(np.array_equal(space["expected"], counts), "from_a3m gives other deletion counts than the file has", check="msa formats: a3m deletions", expected=counts, got=space["expected"])
     if any(map(any, counts)):
-        harness.check(space["found"] == space["expected"], "from_stockholm loses the deletion counts that from_a3m gives for the same alignment", check="msa formats: stockholm deletions", expected=space["expected"], got=space["found"], why=WHY, priority=harness.HIGH)
+        harness.check(space["found"] == space["expected"], "from_stockholm loses the deletion counts that from_a3m gives for the same alignment", check="msa formats: stockholm deletions", expected=space["expected"], got=space["found"], why=WHY)
 
 
 if __name__ == "__main__":

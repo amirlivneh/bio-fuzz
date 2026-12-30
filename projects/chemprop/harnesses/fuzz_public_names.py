@@ -34,7 +34,7 @@ def test_one_input(data: bytes) -> None:
         problem = f"AttributeError: {error}"
         harness.note("missing names", missing)
     harness.check(not problem, "`from package import *` fails for a package of chemprop, because its __all__ has names that do not exist", check="public names",
-                  expected=f"every name in {name}.__all__ exists", got=problem, priority=harness.MID,
+                  expected=f"every name in {name}.__all__ exists", got=problem,
                   why="chemprop.nn, chemprop.featurizers and chemprop.uncertainty list classes in __all__ that were removed or renamed. A star import of these packages always fails.")
 
 

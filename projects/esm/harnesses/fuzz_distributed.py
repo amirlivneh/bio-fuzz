@@ -487,7 +487,7 @@ def settings(p):
         return
     harness.check(error is None, f"a fold with the distributed wrapper ({kind}) fails on the CPU device type",
                   check=f"distributed fold runs: {kind}", expected="a fold",
-                  got=f"{type(error).__name__}: {str(error)[:300]}", why=WHY_RUNS, priority=harness.MID)
+                  got=f"{type(error).__name__}: {str(error)[:300]}", why=WHY_RUNS)
     harness.check(out.get("sample_atom_coords") is not None, "the distributed fold returns no coordinates",
                   check="distributed fold returns coordinates", expected="coordinates", got=sorted(out.keys())[:20],
                   why=WHY)

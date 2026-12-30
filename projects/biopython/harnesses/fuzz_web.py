@@ -162,8 +162,8 @@ def not_found(call):
     raise urllib.error.HTTPError(call.url, 404, "Not Found", email.message.Message(), io.BytesIO(b""))
 
 
-def check(cond, summary, name, expected=None, got=None, priority=harness.HIGH):
-    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=WHY, priority=priority)
+def check(cond, summary, name, expected=None, got=None):
+    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=WHY)
 
 
 def word(p, max_len, letters=NAME, min_len=1):
@@ -311,16 +311,16 @@ def entrez_call(p, step, single_try):
         return
     calls = NET.calls[first:]
     check(len(calls) == tries, f"Entrez.{name} sends another number of requests than its retry rule gives", "entrez: number of tries",
-          f"{tries} requests for the answers {outcomes}", f"{len(calls)} requests", harness.MID)
+          f"{tries} requests for the answers {outcomes}", f"{len(calls)} requests")
     check((error is not None) == fails, f"Entrez.{name} does not pass on the error of its last try, or raises after an answer", "entrez: error passed on",
-          "an error" if fails else "a result", repr(error) if error else "a result", harness.MID)
+          "an error" if fails else "a result", repr(error) if error else "a result")
     for call in calls:
         base = call.url.split("?")[0]
         check(base == EUTILS + ENTREZ[name], f"Entrez.{name} asks another address than its E-utility", "entrez: address", EUTILS + ENTREZ[name], base)
         got = query_of(call)
         check(got == want, f"Entrez.{name} does not send the parameters it was given", "entrez: parameters sent", want, got)
         check((call.method == "POST") == want_post, f"Entrez.{name} uses {call.method} where NCBI's rule gives {'POST' if want_post else 'GET'}",
-              "entrez: GET or POST", "POST" if want_post else "GET", call.method, harness.MID)
+              "entrez: GET or POST", "POST" if want_post else "GET", call.method)
     delay = 0.1 if "api_key" in want else 0.37
     if step and single_try[0]:  # after a call that was retried, the gap is the retry's, checked below
         gap = calls[0].when - NET.calls[first - 1].when
@@ -335,12 +335,12 @@ def entrez_call(p, step, single_try):
               body.decode() if plain else body, data)
         if plain:
             check(result.url == calls[-1].url, "The text result of an Entrez call does not carry the address it came from", "entrez: url kept",
-                  calls[-1].url, result.url, harness.LOW)
+                  calls[-1].url, result.url)
     for i, (before, after) in enumerate(zip(calls, calls[1:])):
         if outcomes[i] == 429:
             gap = after.when - before.when
             check(gap >= delay - 1e-6, "After NCBI answers 'too many requests' (429), Entrez repeats the request at once, without a pause",
-                  "entrez: pause after too many requests", f"at least {delay} s before the next try", f"{gap:.3f} s", harness.LOW)
+                  "entrez: pause after too many requests", f"at least {delay} s before the next try", f"{gap:.3f} s")
 
 
 # --------------------------------------------------------------------------- TogoWS
@@ -410,7 +410,7 @@ def mode_togows(p):
             supported = db in server.dbs and (not field or field in server.fields or (db == "pubmed" and field == "ti" and "title" in server.fields)) \
                 and (not fmt or fmt in server.formats)
             check(r.ok == supported, "TogoWS.entry accepts a database, field or format that the server does not list, or refuses a listed one",
-                  "togows: entry support", "accepted" if supported else "refused", "accepted" if r.ok else f"refused: {r.error}", harness.MID)
+                  "togows: entry support", "accepted" if supported else "refused", "accepted" if r.ok else f"refused: {r.error}")
             if not r.ok:
                 continue
             joined = ",".join(ident) if isinstance(ident, list) else ident
@@ -438,7 +438,7 @@ def mode_togows(p):
             sent()
             valid = (offset is None and limit is None) or (offset not in (None, 0, "x") and limit not in (None, 0))
             check(r.ok == valid, "TogoWS.search accepts an offset and limit that its documentation rules out, or refuses a valid pair",
-                  "togows: search arguments", "accepted" if valid else "refused", "accepted" if r.ok else f"refused: {r.error}", harness.MID)
+                  "togows: search arguments", "accepted" if valid else "refused", "accepted" if r.ok else f"refused: {r.error}")
             if r.ok:
                 want = server.ids if offset is None else server.ids[int(offset) - 1:int(offset) - 1 + int(limit)]
                 got = handle.read().split()
@@ -461,7 +461,7 @@ def mode_togows(p):
                 TogoWS.convert(source, a, b)
             sent()
             check(r.ok == ((a, b) in server.pairs), "TogoWS.convert accepts a conversion that the server does not list, or refuses a listed one",
-                  "togows: convert support", "accepted" if (a, b) in server.pairs else "refused", "accepted" if r.ok else "refused", harness.MID)
+                  "togows: convert support", "accepted" if (a, b) in server.pairs else "refused", "accepted" if r.ok else "refused")
             if r.ok:
                 check(NET.calls[-1].url == TOGO + f"/convert/{a}.{b}", "TogoWS.convert asks another address than the documented one",
                       "togows: convert address", TOGO + f"/convert/{a}.{b}", NET.calls[-1].url)
@@ -542,7 +542,7 @@ def mode_kegg(p):
             handle = call_()
         sent()
         check(r.ok == (want is not None), f"KEGG {op}: a call that the documentation rules out is sent, or a documented call is refused",
-              f"kegg: {op} accepted", "sent" if want is not None else "refused", "sent" if r.ok else f"refused: {r.error}", harness.MID)
+              f"kegg: {op} accepted", "sent" if want is not None else "refused", "sent" if r.ok else f"refused: {r.error}")
         if not r.ok:
             continue
         check(NET.calls[-1].url == KEGG + want, f"KEGG {op} asks another address than the documented one", f"kegg: {op} address", KEGG + want,
@@ -598,12 +598,12 @@ def mode_expasy(p):
         missing = outcome == 404 or (op == "sprot_raw" and outcome == 400) or (op == "prosite_raw" and outcome == "redirect")
         if missing:
             check(isinstance(error, ValueError), f"get_{op} does not report a missing entry as the documented ValueError", f"expasy: {op} missing entry",
-                  "ValueError", repr(error), harness.MID)
+                  "ValueError", repr(error))
         elif outcome in ("ok", "redirect"):
             check(error is None and handle.read() in ("ID   TEST\n//\n", "<html>home</html>"), f"get_{op} does not return the text that the server sent",
                   f"expasy: {op} text", None, repr(error))
         else:
-            check(isinstance(error, urllib.error.HTTPError), f"get_{op} hides a server error", f"expasy: {op} server error", outcome, repr(error), harness.MID)
+            check(isinstance(error, urllib.error.HTTPError), f"get_{op} hides a server error", f"expasy: {op} server error", outcome, repr(error))
         return
     matches = [{"sequence_ac": word(p, 6), "start": p.int(1, 500), "stop": p.int(1, 900), "signature_ac": "PS" + str(p.int(10000, 99999)),
                 "score": str(p.int(0, 99)), "level": p.pick(["0", "-1"]), "level_tag": p.pick(["(0)", "a<b&c"])} for _ in range(p.int(0, 4))]
@@ -667,7 +667,7 @@ def mode_uniprot(p):
     check(query_of(start_urls[0]) == want, "UniProt.search does not send the query, fields and page size it was given", "uniprot: parameters sent", want,
           query_of(start_urls[0]))
     if not count_header:
-        check(len(results) == 0, "A UniProt search without a result count does not report zero results", "uniprot: no count", 0, len(results), harness.LOW)
+        check(len(results) == 0, "A UniProt search without a result count does not report zero results", "uniprot: no count", 0, len(results))
         return
     check(len(results) == total, "len() of a UniProt search is not the number of results that the server reports", "uniprot: length", total, len(results))
     model = list(everything)
@@ -697,7 +697,7 @@ def mode_uniprot(p):
             try:
                 got = results[s]
             except AssertionError:
-                check(False, "A UniProt search result refuses a slice that a list accepts", "uniprot: slice accepted", model[s], "AssertionError", harness.MID)
+                check(False, "A UniProt search result refuses a slice that a list accepts", "uniprot: slice accepted", model[s], "AssertionError")
             check(got == model[s], "Slicing a UniProt search result gives other items than the same slice of the list of all results",
                   "uniprot: slice", model[s], got)
         elif op == "next":
@@ -834,19 +834,18 @@ def pdb_steps(p, server, root):
             sent()
             if had is not None and not overwrite:
                 check(got == want_path and read(want_path) == had and len(NET.calls) == first,
-                      "retrieve_pdb_file downloads again, or changes a file that exists, without overwrite=True", "pdb: existing file kept", want_path, got,
-                      harness.MID)
+                      "retrieve_pdb_file downloads again, or changes a file that exists, without overwrite=True", "pdb: existing file kept", want_path, got)
             elif code in held:
                 check(got == want_path, "retrieve_pdb_file saves a structure in another place than the documented one", "pdb: file path", want_path, got)
                 check(os.path.exists(want_path) and read(want_path) == server.content(final_name),
                       "The file that retrieve_pdb_file saves does not hold what the server sent", "pdb: file content", server.content(final_name),
                       read(want_path) if os.path.exists(want_path) else "no file")
                 left = [f for f in os.listdir(os.path.dirname(want_path)) if f.endswith(".gz")]
-                check(not left, "retrieve_pdb_file leaves the compressed download next to the structure", "pdb: download removed", [], left, harness.LOW)
+                check(not left, "retrieve_pdb_file leaves the compressed download next to the structure", "pdb: download removed", [], left)
             else:
                 check(got is None, "retrieve_pdb_file returns a path for an entry that the server does not have", "pdb: missing entry", None, got)
                 check(had is not None or not os.path.exists(want_path), "retrieve_pdb_file leaves a file for an entry that the server does not have",
-                      "pdb: no file for a missing entry", priority=harness.MID)
+                      "pdb: no file for a missing entry")
         elif op == "many":
             codes = [c for c in CODES if p.bool()]
             use = fmt or "mmCif"
@@ -886,7 +885,7 @@ def pdb_steps(p, server, root):
                     check(read(want_path) == server.content(name), "The assembly file does not hold what the server sent", "pdb: assembly content")
             else:
                 check(got is None or os.path.exists(got), "retrieve_assembly_file returns the path of a file that it did not save, for an assembly "
-                      "that the server does not have", "pdb: missing assembly", "None, as retrieve_pdb_file returns", got, harness.MID)
+                      "that the server does not have", "pdb: missing assembly", "None, as retrieve_pdb_file returns", got)
         elif op == "all_assemblies":
             listfile = os.path.join(root, "assemblies.txt") if p.bool() else None
             afmt = p.pick([None, "pdb"])
@@ -1024,8 +1023,7 @@ def mode_alphafold(p):
             with contextlib.redirect_stdout(io.StringIO()):
                 for pred in predictions:
                     alphafold_db.download_cif_for(pred, directory=root)
-            check(len(NET.calls) == before, "download_cif_for downloads a file again that it already saved", "alphafold: no second download",
-                  priority=harness.MID)
+            check(len(NET.calls) == before, "download_cif_for downloads a file again that it already saved", "alphafold: no second download")
         models = list(alphafold_db.get_structural_models_for(qualifier, directory=root))
         sent()
         check(len(models) == count, "get_structural_models_for does not give one structure for each prediction", "alphafold: one model per prediction",
@@ -1111,7 +1109,7 @@ def mode_blast(p):
           f"the results after {waits + 1} requests", f"{len(polls)} requests and no result")
     valid = program != "megablast" and rid and rtoe in ("12", "0")
     check(r.ok == bool(valid), f"{name} accepts a program or a submission answer that it documents as an error, or refuses a valid one", "blast: accepted",
-          "accepted" if valid else "refused", "accepted" if r.ok else f"refused: {r.error}", harness.MID)
+          "accepted" if valid else "refused", "accepted" if r.ok else f"refused: {r.error}")
     if not r.ok:
         return
     put = {k.upper(): v for k, v in {**PUT, **{k: v for k, v in kw.items() if k in BLAST_OPTIONS}}.items()}
@@ -1140,16 +1138,16 @@ def mode_blast(p):
     check(all(c.url == url_base and c.method == "POST" for c in NET.calls), f"{name} sends a request to another address than url_base", "blast: address",
           url_base, [c.url for c in NET.calls])
     check(len(polls) == waits + 1, f"{name} asks for the results another number of times than the server needed", "blast: number of polls", waits + 1,
-          len(polls), harness.MID)
+          len(polls))
     for i, (before, after) in enumerate(zip(polls, polls[1:])):
         gap, limit = after.when - before.when, 60 if url_base == NCBI else 20
         check(gap >= limit - 1e-6, f"{name} asks NCBI for unfinished results more often than NCBI allows (once a minute)", "blast: pause between polls",
-              f"at least {limit} s", f"{gap:.1f} s", harness.MID)
+              f"at least {limit} s", f"{gap:.1f} s")
     data = stream.read()
     check(data == (final if new else final.decode()), f"{name} returns other results than the server sent", "blast: results", final, data)
     if new:
         check(stream.rid == rid and stream.rtoe == int(rtoe), "The result of Blast.qblast does not carry the request id and the estimated time of the search",
-              "blast: rid and rtoe", (rid, int(rtoe)), (stream.rid, stream.rtoe), harness.LOW)
+              "blast: rid and rtoe", (rid, int(rtoe)), (stream.rid, stream.rtoe))
 
 
 MODES = {"entrez": mode_entrez, "togows": mode_togows, "kegg": mode_kegg, "expasy": mode_expasy, "uniprot": mode_uniprot, "pdb": mode_pdb,

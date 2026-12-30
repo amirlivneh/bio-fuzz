@@ -85,12 +85,12 @@ def check_facts(e, batch):
     start = drawn.replace("^", "").replace("_", "").index(e.site)
     shown = (drawn.replace("_", "").index("^") - start, drawn.replace("^", "").index("_") - start)
     harness.check(shown == (top, bottom), f"elucidate draws the cuts of {e} at another place than the enzyme cuts", check="elucidate draws the cuts",
-                  expected=(top, bottom), got=(drawn, shown), priority=harness.MID, why=why)
+                  expected=(top, bottom), got=(drawn, shown), why=why)
     harness.check(e.ovhg == top - bottom, f"The overhang length of {e} differs from the distance between its two cuts", check="overhang length from the cuts",
                   expected=top - bottom, got=e.ovhg, why="Cuts near the end of linear DNA are kept or dropped by this number.")
     harness.code(f"batch = Restriction.RestrictionBatch({[str(x) for x in batch]!r})", "print(e.compatible_end(batch), e.isoschizomers(batch))")
     harness.check(set(e.compatible_end(batch)) <= set(batch), f"compatible_end lists enzymes that are not in the batch it was given",
-                  check="compatible_end uses the batch", expected=sorted(map(str, batch)), got=sorted(map(str, e.compatible_end(batch)))[:10], priority=harness.MID,
+                  check="compatible_end uses the batch", expected=sorted(map(str, batch)), got=sorted(map(str, e.compatible_end(batch)))[:10],
                   why="The batch is how a user says which enzymes are in the freezer.")
 
 

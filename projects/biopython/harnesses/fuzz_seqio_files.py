@@ -68,16 +68,16 @@ def use(rec, opt):
     with harness.rejects():
         part = rec[n // 4: n - n // 4]
         harness.check(len(part) == n - n // 4 - n // 4, "Slicing a record gives the wrong length", check="record slice length",
-                      expected=n - n // 4 - n // 4, got=len(part), priority=harness.MID)
+                      expected=n - n // 4 - n // 4, got=len(part))
     with harness.rejects():
         big, small, count = rec.upper(), rec.lower(), rec.count("A")
         if seq is not None and seq.isascii():
             harness.check(letters(big) == seq.upper() and letters(small) == seq.lower() and count == seq.count("A"),
                           "upper, lower or count of a record differ from the same operation on its letters", check="record case and count",
-                          expected=(seq.upper()[:60], seq.count("A")), got=(letters(big)[:60], letters(small)[:60], count), priority=harness.MID)
+                          expected=(seq.upper()[:60], seq.count("A")), got=(letters(big)[:60], letters(small)[:60], count))
             harness.check((big.id, len(big.features), big.letter_annotations) == (rec.id, len(rec.features), rec.letter_annotations),
                           "upper changes the annotation of a record", check="record case keeps annotation", expected=(rec.id, len(rec.features)),
-                          got=(big.id, len(big.features)), priority=harness.MID)
+                          got=(big.id, len(big.features)))
     for f in rec.features[:8]:
         with harness.rejects():
             str(f.location), f.location.start, f.location.end, len(f)

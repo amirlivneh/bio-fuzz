@@ -75,7 +75,7 @@ def test_one_input(data: bytes) -> None:
     found = {k: (int(chain.residue_index[k]), str(chain.insertion_code[k]), np.asarray(chain.atom37_positions[k, 1], dtype=float).round(3).tolist()) for k in range(len(chain)) if chain.atom37_mask[k, 1]}
     expected = {k: (n, code, place) for k, n, code, place in want}
     same = list(found) == list(expected) and all(found[k][:2] == expected[k][:2] and np.allclose(found[k][2], expected[k][2], atol=2e-3) for k in expected)
-    harness.check(same, SUMMARY[layout], check=f"pdb numbering: {layout}", expected=expected, got=found, why=WHY[layout], priority=harness.HIGH)
+    harness.check(same, SUMMARY[layout], check=f"pdb numbering: {layout}", expected=expected, got=found, why=WHY[layout])
 
 
 if __name__ == "__main__":

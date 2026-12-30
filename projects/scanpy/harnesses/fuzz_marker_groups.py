@@ -61,14 +61,14 @@ def test_one_input(data: bytes) -> None:
         exec("\n".join([*lines, call]), space)  # noqa: S102 -- source from the lines above
     except KeyError as e:
         harness.check(annotation != "view" or method != "wilcoxon_illico", "wilcoxon_illico fails for a subset of the cells", check="marker genes: illico on a view", expected="a table of marker genes",
-                      got=f"KeyError: {e}", why="Every other method takes a view. This one needs adata[cells].copy() first, and the error does not say so.", priority=harness.LOW)
+                      got=f"KeyError: {e}", why="Every other method takes a view. This one needs adata[cells].copy() first, and the error does not say so.")
         raise
     table = space["adata"].uns["rank_genes_groups"]["names"]
     first = {name: str(table[name][0]) for name in table.dtype.names}
     want = {name: f"marker_{name}" for name in first}
     two = method == "logreg" and len(kw.get("groups", names)) == 2
     harness.check(first == want, "logreg with two groups lists the genes of the second group under the name of the first" if two else f"rank_genes_groups ({method}) does not put the marker gene of a group first",
-                  check="marker genes: logreg, two groups" if two else "marker genes", expected=want, got=first, priority=harness.HIGH,
+                  check="marker genes: logreg, two groups" if two else "marker genes", expected=want, got=first,
                   why="The table names the genes that mark each group. People read cell types from it, and here it names the wrong group.")
 
 

@@ -36,7 +36,6 @@ with harness.instrumented_imports("Bio"):
 
 warnings.filterwarnings("ignore")
 
-HIGH, MID, LOW = harness.HIGH, harness.MID, harness.LOW
 WHY = "The same sequences and the same scores must give the same alignment, however the caller passes them."
 DNA = "ACGT"
 PROTEIN = "ACDEFGHIKLMNPQRSTVWY"
@@ -48,8 +47,8 @@ TABLE = CodonTable.generic_by_id[1]
 SENSE = sorted(c for c in TABLE.forward_table if "U" not in c)
 
 
-def check(cond, summary, name, expected=None, got=None, priority=HIGH, why=WHY):
-    harness.check(bool(cond), summary, check=name, expected=expected, got=got, priority=priority, why=why)
+def check(cond, summary, name, expected=None, got=None, why=WHY):
+    harness.check(bool(cond), summary, check=name, expected=expected, got=got, why=why)
 
 
 def letters(p, alphabet, lo, hi):
@@ -148,7 +147,7 @@ def mode_types(p):
           coordinates(text_alignments[0]), coordinates(first))
     text = repr(alignments)
     check(f"{count} alignment" in text and ("alignments" in text) == (count != 1), "repr() of the alignments states another number of alignments than len()", "types: repr",
-          count, text, LOW)
+          count, text)
     # Random access walks the list of alignments forwards, and starts again to go back.
     k = p.int(0, min(count, 6) - 1)
     forward = coordinates(alignments[k])
@@ -163,13 +162,13 @@ def mode_types(p):
     if count <= 50:  # an index past the end walks through every alignment, and two repeats can have millions
         with harness.rejects(strict=True):
             alignments[count]
-            check(False, "An index past the last alignment is accepted", "types: index out of range", "IndexError", "an alignment", MID)
+            check(False, "An index past the last alignment is accepted", "types: index out of range", "IndexError", "an alignment")
     # The printed form: both rows without gaps are the aligned parts of the sequences.
     printed = format(first, "")
     if form_a in ("Seq", "MutableSeq") and form_b in ("Seq", "MutableSeq"):  # bytes print as numbers, by design
         want_text = format(text_alignments[0], "")
         check(printed == want_text, "The printed alignment of Seq objects differs from the printed alignment of the same text", "types: printed",
-              want_text, printed, LOW, "A caller who prints an alignment of Seq objects gets another layout than for text.")
+              want_text, printed, "A caller who prints an alignment of Seq objects gets another layout than for text.")
 
 
 # --- short ------------------------------------------------------------------------------------------------------------
@@ -232,7 +231,7 @@ def mode_short(p):
         return
     with harness.rejects(strict=True) as r:
         alignments = function(a, b, *args, **kwargs)
-    check(r.ok, f"{function.__name__} refuses scores that PairwiseAligner accepts by their full names", "short: accepted", "a score", f"refused: {r.error}", MID)
+    check(r.ok, f"{function.__name__} refuses scores that PairwiseAligner accepts by their full names", "short: accepted", "a score", f"refused: {r.error}")
     check(abs(alignments.score - want) < 1e-9, f"{function.__name__} with short argument names gives another score than PairwiseAligner with the full names", "short: score",
           want, alignments.score)
     if len(alignments) == 0:
@@ -261,14 +260,14 @@ def mode_short(p):
               alignments.score, recomputed)
     marked = first.format("", scoring=reference) if p.bool() else first.format("", reference)
     plain = first.format("")
-    check(len(marked) == len(plain), "The printed alignment changes its layout when a scoring scheme marks the positive mismatches", "short: marked layout", plain, marked, MID)
+    check(len(marked) == len(plain), "The printed alignment changes its layout when a scoring scheme marks the positive mismatches", "short: marked layout", plain, marked)
     matrix = reference.substitution_matrix
     if matrix is not None:
         allowed = {(x, y) for x in matrix.alphabet for y in matrix.alphabet if matrix[x, y] > 0 and x != y}
         colons = sum(line.count(":") for line in marked.splitlines())
         positives = sum(1 for x, y in zip(*rows) if (x, y) in allowed)
         check(colons == positives, "The printed alignment marks another number of positive mismatches with ':' than the substitution matrix gives", "short: positive mismatches",
-              positives, colons, MID)
+              positives, colons)
 
 
 # --- words ------------------------------------------------------------------------------------------------------------
@@ -312,18 +311,18 @@ def mode_words(p):
             printed = first.format("", scoring=aligner)
         except IndexError as exc:  # one message per word otherwise
             check(False, "Printing an alignment of words fails when a substitution matrix marks the positive mismatches", "words: printed with a matrix", "three lines",
-                  f"IndexError: {exc}", MID, "format() looks up the upper-case form of each word, which the matrix does not hold.")
+                  f"IndexError: {exc}", "format() looks up the upper-case form of each word, which the matrix does not hold.")
     else:
         printed = str(first)
     rows = printed.splitlines()
-    check(len(rows) == 3, "The printed alignment of two lists of words does not have three lines", "words: lines", 3, len(rows), MID)
+    check(len(rows) == 3, "The printed alignment of two lists of words does not have three lines", "words: lines", 3, len(rows))
     top = [w for w in rows[0].split() if set(w) != {"-"}]
     bottom = [w for w in rows[2].split() if set(w) != {"-"}]
     c = first.coordinates
     check(top == wa[c[0][-1] - len(top): c[0][-1]] and len(top) >= c[0][-1] - c[0][0], "The first line of the printed alignment is not the aligned words of the first sequence in order",
-          "words: printed words", wa[c[0][0]: c[0][-1]], top, MID, "The printed alignment shows words that are not next to the aligned part.")
+          "words: printed words", wa[c[0][0]: c[0][-1]], top, "The printed alignment shows words that are not next to the aligned part.")
     check(bottom == wb[c[1][-1] - len(bottom): c[1][-1]] and len(bottom) >= c[1][-1] - c[1][0], "The last line of the printed alignment is not the aligned words of the second sequence in order",
-          "words: printed words", wb[c[1][0]: c[1][-1]], bottom, MID, "The printed alignment shows words that are not next to the aligned part.")
+          "words: printed words", wb[c[1][0]: c[1][-1]], bottom, "The printed alignment shows words that are not next to the aligned part.")
     # counts() of an alignment of words.
     with harness.rejects(strict=True) as r:
         counts = first.counts()
@@ -371,7 +370,7 @@ def mode_strand(p):
     check(["".join(row) for row in as_text] == rows, "numpy.array(alignment, dtype='U') differs from the rows of the alignment", "strand: array as text", rows, ["".join(r) for r in as_text])
     with harness.rejects(ValueError) as r:
         np.array(first, copy=False)
-    check(not r.ok, "numpy.array(alignment, copy=False) returns an array, but an alignment has no array to share", "strand: copy=False", "ValueError", "an array", LOW)
+    check(not r.ok, "numpy.array(alignment, copy=False) returns an array, but an alignment has no array to share", "strand: copy=False", "ValueError", "an array")
     if width:
         i, j = sorted((p.int(0, width), p.int(0, width)))
         step = p.pick([1, 1, 2, 3])
@@ -401,8 +400,8 @@ def mode_strand(p):
         x, y = alignments[0], alignments[1]
         cx, cy = [tuple(t) for t in np.asarray(x.coordinates).T], [tuple(t) for t in np.asarray(y.coordinates).T]
         check((x < y) == (cx < cy) and (x <= y) == (cx <= cy) and (x > y) == (cx > cy) and (x >= y) == (cx >= cy) and (x != y) == (cx != cy) and (x == y) == (cx == cy),
-              "Two alignments of the same sequences do not compare as their coordinates do", "strand: comparison", (cx < cy, cx > cy), (x < y, x > y), MID)
-        check(x <= x and x >= x and not x < x and not x > x and x == x, "An alignment does not compare equal to itself", "strand: compare with itself", priority=MID)
+              "Two alignments of the same sequences do not compare as their coordinates do", "strand: comparison", (cx < cy, cx > cy), (x < y, x > y))
+        check(x <= x and x >= x and not x < x and not x > x and x == x, "An alignment does not compare equal to itself", "strand: compare with itself")
 
 
 # --- matrix -----------------------------------------------------------------------------------------------------------
@@ -422,7 +421,7 @@ def mode_matrix(p):
         check(m.alphabet == "".join(keys) and got == data, "An Array built from a dictionary of letters does not hold the values of the dictionary", "matrix: from letters", data, got)
         check(dict(m.items()) == data and list(m.keys()) == keys and list(m.values()) == [data[k] for k in keys], "items(), keys() or values() of a 1-D Array differ from the dictionary it was built from",
               "matrix: items", data, dict(m.items()))
-        check(all(k in m for k in keys) and "Z" not in m and m.get("Z", -7.0) == -7.0 and m.get(keys[0]) == data[keys[0]], "get() or 'in' of a 1-D Array is wrong", "matrix: get", priority=MID)
+        check(all(k in m for k in keys) and "Z" not in m and m.get("Z", -7.0) == -7.0 and m.get(keys[0]) == data[keys[0]], "get() or 'in' of a 1-D Array is wrong", "matrix: get")
     elif kind == "dict2":
         long = p.bool()
         names = ["Ala", "Cys", "Gly", "Thr"] if long else ["A", "C", "G", "T"]
@@ -440,9 +439,9 @@ def mode_matrix(p):
         check(dict(m.items()) == want and dict(zip(m.keys(), m.values())) == want, "items(), keys() or values() of a 2-D Array differ from its cells",
               "matrix: items 2-D", want, dict(m.items()))
         row = m[used[0]]
-        check([float(row[x]) for x in used] == [want[used[0], x] for x in used], "A row of a 2-D Array looked up by one letter is not that row", "matrix: row", priority=MID)
+        check([float(row[x]) for x in used] == [want[used[0], x] for x in used], "A row of a 2-D Array looked up by one letter is not that row", "matrix: row")
         text = format(m, p.pick(["", "%.1f", "%5.2f"])) if not long else str(m)
-        check(all(name in text for name in used), "The printed Array does not show every letter", "matrix: printed", used, text, LOW)
+        check(all(name in text for name in used), "The printed Array does not show every letter", "matrix: printed", used, text)
         # A square array without dims takes its shape from the data.
         plain = np.array([[want[x, y] for y in used] for x in used])
         alphabet = tuple(used) if long else "".join(used)
@@ -493,20 +492,20 @@ def mode_matrix(p):
         check(result is out and np.array_equal(np.asarray(out), data + data.T) and out.alphabet == alphabet, "numpy.add(..., out=) on two Arrays does not write the sum into the given Array",
               "matrix: out=", (data + data.T).tolist(), np.asarray(out).tolist())
         np.add.at(m, (0, 0), 1.0)
-        check(float(m[alphabet[0], alphabet[0]]) == data[0, 0] + 1.0, "numpy.add.at on an Array does not add in place", "matrix: add.at", data[0, 0] + 1.0, float(m[alphabet[0], alphabet[0]]), MID)
+        check(float(m[alphabet[0], alphabet[0]]) == data[0, 0] + 1.0, "numpy.add.at on an Array does not add in place", "matrix: add.at", data[0, 0] + 1.0, float(m[alphabet[0], alphabet[0]]))
         total = np.sum(other)
-        check(abs(float(total) - float(data.sum())) < 1e-9, "The sum of an Array is not the sum of its cells", "matrix: sum", float(data.sum()), float(total), MID)
+        check(abs(float(total) - float(data.sum())) < 1e-9, "The sum of an Array is not the sum of its cells", "matrix: sum", float(data.sum()), float(total))
         low, high = np.modf(other)
         check(isinstance(low, Array) and low.alphabet == alphabet and np.allclose(np.asarray(low) + np.asarray(high), data.T), "A NumPy function with two results does not return two Arrays that keep the alphabet",
-              "matrix: two results", priority=MID)
+              "matrix: two results")
         if size < 4:
             stranger = Array(alphabet=DNA[1: size + 1], dims=2)
             with harness.rejects(ValueError) as r:
                 m + stranger
-            check(not r.ok, "Arrays with different alphabets add without an error", "matrix: alphabets differ", "ValueError", "a sum", MID)
+            check(not r.ok, "Arrays with different alphabets add without an error", "matrix: alphabets differ", "ValueError", "a sum")
             with harness.rejects(ValueError) as r:
                 np.add(other, other, out=stranger)
-            check(not r.ok, "An Array with another alphabet is accepted as out=", "matrix: out alphabet differs", "ValueError", "a sum", MID)
+            check(not r.ok, "An Array with another alphabet is accepted as out=", "matrix: out alphabet differs", "ValueError", "a sum")
         with harness.rejects(ValueError):
             Array(alphabet=alphabet, dims=p.pick([2, 1, 3, 0]), data=p.pick([None, data, data[0], data[:, :1]]))
         with harness.rejects(ValueError):

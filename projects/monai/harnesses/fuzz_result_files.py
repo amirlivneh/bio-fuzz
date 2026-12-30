@@ -51,7 +51,7 @@ def mode_series_folders(p):
         "expected = len(names)",
     ])
     harness.check(got == want, "SaveImage writes the results of different DICOM series to the same file", check="one file for each DICOM series",
-                  expected=want, got=got, priority=harness.HIGH,
+                  expected=want, got=got,
                   why="The name of the output comes from the name of the DICOM folder without its file extension. A series number contains periods, "
                       "so its last part is removed as an extension. This is the only part that differs between the scans of a collection, and each result replaces the one before it.")
 
@@ -66,7 +66,7 @@ def mode_joined_rows(p):
         "got = [item['image'] for item in data.CSVDataset(table)]",
     ])
     harness.check(got == want, "CSVDataset repeats rows of a table that was put together from several tables", check="rows of a joined table",
-                  expected=want, got=got, priority=harness.MID,
+                  expected=want, got=got,
                   why="pandas.concat keeps the row numbers of each table, so numbers occur twice. CSVDataset looks up each row by its number and finds two rows each time. "
                       "The images are then used several times in one epoch.")
 
@@ -85,7 +85,7 @@ def mode_changed_transform(p):
         "got = results[1]",
     ])
     harness.check(got == want, "PersistentDataset with hash_transform=json_hashing returns results of the old settings after a transform changes", check="cache after a changed transform",
-                  expected=want, got=got, priority=harness.MID,
+                  expected=want, got=got,
                   why="The documentation names json_hashing as a way to notice changed transforms. Transforms cannot be written as JSON, so only the names of their classes are used. "
                       "An experiment with a new setting then runs on the old data.")
 
@@ -100,7 +100,7 @@ def mode_time_points(p):
         f"expected = [4, 5, 6, {times}]",
     ])
     harness.check(got == want, "SaveImage saves only the first time point of a volume over time", check="saved time points",
-                  expected=want, got=got, priority=harness.MID,
+                  expected=want, got=got,
                   why="An image with more than three axes in space and time is cut to its first entry without a warning. "
                       "The documentation says that the output has at least three such axes.")
 

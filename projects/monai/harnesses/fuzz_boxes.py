@@ -128,7 +128,7 @@ def geometry(p, boxes, dims):
                           check="center distance: euclidean", expected=np.sqrt((diff ** 2).sum(-1)), got=np.asarray(dists), why=WHY)
         else:  # a known finding, so only some inputs ask for it
             harness.check(np.allclose(np.asarray(dists), np.abs(diff).sum(-1), atol=1e-5), "boxes_center_distance(euclidean=False) is not the L1 distance that it documents",
-                          check="center distance: l1", expected=np.abs(diff).sum(-1), got=np.asarray(dists), priority=harness.LOW,
+                          check="center distance: l1", expected=np.abs(diff).sum(-1), got=np.asarray(dists),
                           why=WHY + " The function sums the signed differences, so centres on opposite sides cancel and a distance can be negative.")
         return
     if part == "clip":

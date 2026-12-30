@@ -538,8 +538,7 @@ def mode_frame(p, adata):
                 before = lazy.to_memory()
                 with harness.rejects(ValueError, KeyError, StopIteration) as refusal:  # the type of the error does not matter
                     lazy[key] = val
-                harness.check(not refusal.ok, f"A lazy annotation table accepts {name}", check="Dataset2D refused set", expected="ValueError or KeyError", got="accepted",
-                              priority=harness.LOW)
+                harness.check(not refusal.ok, f"A lazy annotation table accepts {name}", check="Dataset2D refused set", expected="ValueError or KeyError", got="accepted")
                 got, want, what = lazy.to_memory(), before, f"[...] = {name} (refused); .to_memory()"
             elif form == "array":
                 lazy["new"] = value
@@ -569,8 +568,7 @@ def mode_frame(p, adata):
             if with_index:
                 ok = ok and list(lazy.index) == list(obs.index)
             harness.check(ok, "The lazy annotation table reports another length, columns or index than the pandas table",
-                          check="Dataset2D length, columns and index", expected=(len(obs), cols), got=(tuple(lazy.shape), list(lazy.columns)),
-                          priority="mid", why="Code that sizes arrays from the table allocates the wrong size.")
+                          check="Dataset2D length, columns and index", expected=(len(obs), cols), got=(tuple(lazy.shape), list(lazy.columns)), why="Code that sizes arrays from the table allocates the wrong size.")
             return
         else:
             harness.check(lazy.equals(lazy) and lazy.equals(lazy.ds), "A lazy annotation table does not equal itself",
@@ -622,7 +620,7 @@ def mode_loader(p, adata):
             if "default_collate" not in str(e):
                 raise
             harness.check(False, f"AnnLoader(batch_size={batch}) cannot be iterated: PyTorch gets a view object that it cannot put in a batch",
-                          check="AnnLoader can be iterated", expected="batches of cells", got=f"TypeError: {e}"[:300], priority="mid",
+                          check="AnnLoader can be iterated", expected="batches of cells", got=f"TypeError: {e}"[:300],
                           why="The loader fails at its default batch size before it returns any data.")
         del first
         for b in loader:
@@ -657,7 +655,7 @@ def mode_loader(p, adata):
                   why="A model is trained on rows paired with the wrong cells, or on a part of the data.")
     expected_len = kept // batch + (1 if kept % batch else 0) if batch > 1 else total
     harness.check(size == expected_len, "len(AnnLoader) is not the number of batches", check="AnnLoader length",
-                  expected=expected_len, got=size, priority="mid", why="Progress bars and learning-rate schedules use this number.")
+                  expected=expected_len, got=size, why="Progress bars and learning-rate schedules use this number.")
 
 def _xp_index(p, n, names):
     """One index along an axis of length n as an array API array (or a plain form). Returns (index, source text, positions or None for a refusal)."""
@@ -787,7 +785,7 @@ def mode_forms(p, adata):
         except Exception:  # noqa: BLE001 - any error is a refusal
             return
         harness.check(False, f"{expr} is accepted though it has too many entries", check="forms: an index with too many entries is refused" + known,
-                      expected="IndexError", got=got, why="An index with more entries than axes is a mistake of the caller.", priority=harness.LOW)
+                      expected="IndexError", got=got, why="An index with more entries than axes is a mistake of the caller.")
         return
     if part == "raw":
         how = p.pick(["Raw(adata)", "adata.raw = other", "columns", "wrong rows", "not an object", "removed"])
@@ -826,7 +824,7 @@ def mode_forms(p, adata):
                           and ((want is None and got is None) or (want is not None and got is not None and adgen.same_array(want, got.reshape(want.shape)))),
                           "adata.raw = other does not hold the matrix and the genes of the other object" + (" (an object without X gets the genes of the target)" if want is None else ""),
                           check="forms: raw from another object" + (" (without X)" if want is None else ""), expected=[adata.var_names[j] for j in cols],
-                          got=list(target.raw.var_names), why=why, priority=harness.LOW if want is None else harness.MID)
+                          got=list(target.raw.var_names), why=why)
             again = target.copy()
             harness.check(again.raw is not None and again.raw.shape == target.raw.shape and list(again.raw.var_names) == list(target.raw.var_names), "A copy of an object loses or changes its raw data",
                           check="forms: copy keeps raw", expected=target.raw.shape, got=None if again.raw is None else again.raw.shape, why=why)
@@ -895,7 +893,7 @@ def mode_forms(p, adata):
                       expected=values.tolist(), got=adgen._dense(held).tolist(), why=why)
         if kind == "matrix" and slot != "X":
             harness.check(type(held) is np.ndarray and any("np.matrix" in str(w.message) for w in seen), "An np.matrix is stored as it is, or converted without the documented warning",
-                          check="forms: np.matrix becomes an array", expected="ndarray and a warning", got=[type(held).__name__, len(seen)], why=why, priority=harness.LOW)
+                          check="forms: np.matrix becomes an array", expected="ndarray and a warning", got=[type(held).__name__, len(seen)], why=why)
 
 
 RUN = {"forms": mode_forms, "array_api": mode_array_api, "loader": mode_loader, "index": mode_index, "backed": mode_backed, "settings": mode_settings, "names": mode_names, "tables": mode_tables,

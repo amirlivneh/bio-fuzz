@@ -137,13 +137,12 @@ def table(p):
     again = pdbx.CIFFile.deserialize(text)["x"]["test"]
     got = {k: v.as_array(str).tolist() for k, v in again.items()}
     label = "with a line that begins with a semicolon" if both else "multi-line" if any("\n" in v for c in columns.values() for v in c) else "single-line"
-    harness.check(got == columns, f"Text changes when a CIF table is written and read again ({label})", check=f"table: round trip ({label})", expected=columns, got=got, why=WHY,
-                  priority=harness.LOW if both else harness.MID)
+    harness.check(got == columns, f"Text changes when a CIF table is written and read again ({label})", check=f"table: round trip ({label})", expected=columns, got=got, why=WHY)
     # MMCIF2Dict trims multi-line text (also used for both kinds of quotes) and takes a quoted value that begins with an underscore for a name
     if not any("\n" in v or ("'" in v and '"' in v) or v.startswith(("_", "loop_", "data_")) for c in columns.values() for v in c):
         theirs = MMCIF2Dict(io.StringIO(text))
         got = {k: theirs.get(f"_test.{k}") for k in columns}
-        harness.check(got == columns, f"Biopython reads other text from a CIF table that Biotite writes ({label})", check=f"table: Biopython ({label})", expected=columns, got=got, why=WHY, priority=harness.LOW)
+        harness.check(got == columns, f"Biopython reads other text from a CIF table that Biotite writes ({label})", check=f"table: Biopython ({label})", expected=columns, got=got, why=WHY)
 
 
 def numbers(p, kind=None):

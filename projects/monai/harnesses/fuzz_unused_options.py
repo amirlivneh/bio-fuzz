@@ -55,7 +55,6 @@ def mode_squeeze_blocks(p):
         "expected, got = len(blocks), len(calls)  # one call for each dense block",
     ])
     harness.check(got == want, "Quicknat applies its squeeze-and-excitation layer twice in each block", check="squeeze layer once per block", expected=want, got=got,
-                  priority=harness.MID,
                   why="The block runs all its child layers in a loop, and the squeeze-and-excitation layer is one of them. The block then calls the layer again after the loop. "
                       "The features are scaled twice, which the QuickNAT paper does not do.")
 
@@ -69,7 +68,6 @@ def mode_quicknat_layers(p):
         "got = sorted(n for n in names if 'Norm' in n or n.endswith('LU'))",
     ])
     harness.check(got == want, "Quicknat ignores the activation and the normalization that the caller selects", check="layers of Quicknat", expected=want, got=got,
-                  priority=harness.MID,
                   why="The documentation describes act and norm, but the network only stores them. It always uses PReLU and instance normalization.")
 
 
@@ -85,7 +83,7 @@ def mode_small_objects(p):
         "others = split({'label': label, 'value': 1})['others']",
         "expected, got = 64, int(np.count_nonzero(others))  # pixels of the other nuclei without the speck",
     ])
-    harness.check(got == want, "SplitLabeld ignores min_area and keeps objects that are smaller", check="smallest object of SplitLabeld", expected=want, got=got, priority=harness.MID,
+    harness.check(got == want, "SplitLabeld ignores min_area and keeps objects that are smaller", check="smallest object of SplitLabeld", expected=want, got=got,
                   why="The documentation says that min_area is the smallest allowable object size. The transform only stores the value.")
 
 
@@ -102,7 +100,6 @@ def mode_clicked_object(p):
         "expected, got = 64, int(np.count_nonzero(result))  # pixels of the object that was clicked",
     ])
     harness.check(got == want, "PostFilterLabeld ignores do_reconstruction and keeps objects without a click", check="reconstruction from the click", expected=want, got=got,
-                  priority=harness.MID,
                   why="The documentation says that do_reconstruction performs a morphological reconstruction, which grows the object from its click. "
                       "The transform only stores the option and the name of the clicks.")
 
@@ -117,7 +114,7 @@ def mode_dilated_unit(p):
         "except RuntimeError as error:",
         "    got = str(error)",
     ])
-    harness.check(got == want, "ResidualUnit fails when it has both a stride and a dilation", check="strided and dilated unit", expected=want, got=got, priority=harness.MID,
+    harness.check(got == want, "ResidualUnit fails when it has both a stride and a dilation", check="strided and dilated unit", expected=want, got=got,
                   why="The shortcut of the unit pads its input for the dilation, but its convolution has no dilation. The two paths then have different sizes and cannot be added.")
 
 
@@ -128,7 +125,7 @@ def mode_dropout_kind(p):
         f"expected = [{['Dropout', 'Dropout2d'][kind - 1]!r}]",
         "got = sorted({type(m).__name__ for m in model.modules() if 'Dropout' in type(m).__name__})",
     ])
-    harness.check(got == want, "VNet ignores dropout_dim and always uses Dropout3d", check="dropout of VNet", expected=want, got=got, priority=harness.MID,
+    harness.check(got == want, "VNet ignores dropout_dim and always uses Dropout3d", check="dropout of VNet", expected=want, got=got,
                   why="The documentation says that dropout_dim=1 drops single elements and larger values drop whole channels. The network does not use the value, so it always drops whole channels.")
 
 
@@ -141,7 +138,6 @@ def mode_decoder_layers(p):
         "got = sorted(n for n in names if 'Norm' in n or n.endswith('LU'))",
     ])
     harness.check(got == want, "HoVerNet uses the selected activation, normalization and dropout only in its encoder", check="layers of the HoVerNet decoders", expected=want, got=got,
-                  priority=harness.MID,
                   why="The decoders accept these options, but the network does not pass them on. All decoders use ReLU, batch normalization and no dropout.")
 
 
@@ -155,7 +151,6 @@ def mode_response_norm(p):
         "expected, got = normalized(model.up_blocks), normalized(model.down_blocks)",
     ])
     harness.check(got == want, "MedNeXt with global_resp_norm leaves the normalization out of its downsampling blocks", check="response normalization of MedNeXt", expected=want, got=got,
-                  priority=harness.MID,
                   why="The downsampling blocks accept the option, but the network does not pass it on. All other blocks get it.")
 
 
@@ -169,7 +164,6 @@ def mode_spade_attention(p):
         "expected, got = layers(model.down_blocks), layers(model.up_blocks)",
     ])
     harness.check(got == want, "SPADEDiffusionModelUNet ignores include_fc and use_combined_linear in its upsampling half", check="attention of SPADEDiffusionModelUNet", expected=want, got=got,
-                  priority=harness.MID,
                   why="The upsampling blocks accept both options, but the network does not pass them on. The two halves of the network then have different attention layers.")
 
 

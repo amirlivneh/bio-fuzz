@@ -108,7 +108,7 @@ def gotoh(a, b, table, opening, extend, mode, switch):
 def check_alignments(name, found, a, b, best, table, opening, extend, *, whole, free_ends=False):
     traces = [tuple(columns(x)) for x in found]
     harness.check(len(set(traces)) == len(traces) or best == 0, f"{name} returns the same alignment more than once", check=f"{name}: distinct alignments",
-                  expected=len(set(traces)), got=len(traces), why=WHY, priority=harness.MID)
+                  expected=len(set(traces)), got=len(traces), why=WHY)
     for x, trace in list(zip(found, traces))[:20]:
         left, right = [i for i, _ in trace if i != -1], [j for _, j in trace if j != -1]
         for part, n, which in ((left, len(a), "first"), (right, len(b), "second")):
