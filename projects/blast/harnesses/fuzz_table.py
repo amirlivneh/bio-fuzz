@@ -30,6 +30,16 @@ def openings(text: str) -> int:
     return sum(1 for i, c in enumerate(text) if c == "-" and (i == 0 or text[i - 1] != "-"))
 
 
+def gap_paid_twice(s: bg.Search, q: str, t: str, score: int, want: int) -> bool:
+    """Whether the score is too low by exactly the cost to open one gap, in an alignment that has a gap of two or more letters.
+
+    BLAST+ aligns to the left and to the right of a start point. In repeats, that point can lie inside a gap. Both sides then pay to
+    open this gap, the parts become one gap, and the score is not corrected (Blast_PrelimEditBlockToGapEditScript in blast_gapalign.c).
+    A real but minor bug: about 1 in 1,500 hits between simulated proteins with repeats, with a score 1 to 3 percent too low.
+    """
+    return not s.ungapped and want - score == s.scores[-2] and ("--" in q or "--" in t)
+
+
 def frame(start: int, end: int, length: int) -> int:
     return (start - 1) % 3 + 1 if start < end else -((length - start) % 3 + 1)
 
@@ -122,6 +132,8 @@ def test_one_input(data: bytes) -> None:
                     check(k, column, f"{want:.3f}", abs(float(r[column]) - want) < (0.00051 if column == "pident" else 0.0051))
                 elif column in ("qcovs", "qcovhsp"):  # whole numbers; half a percent is added, and a codon at the end may be cut
                     check(k, column, str(round(want)), abs(float(r[column]) - want) <= 1 + 300 / len(s.queries[r["qseqid"]]))
+                elif column == "score":
+                    check(k, column, str(want), int(r[column]) == want or gap_paid_twice(s, r["qseq"], r["sseq"], int(r[column]), want))
                 else:
                     check(k, column, str(want), r[column] == str(want))
 
