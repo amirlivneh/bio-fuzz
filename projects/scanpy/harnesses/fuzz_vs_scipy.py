@@ -139,6 +139,22 @@ def embedding_density(p):
                   check="embedding_density vs scipy", expected=want, got=got, why="The density plots compare where each condition's cells sit in the embedding.")
 
 
+def rounded_ties(X, labels, cats, means):
+    """True when two genes have the same mean in a group only because both sums round to the same number.
+
+    A tie holds for every way to add the cells when the values are whole numbers, or when both genes have
+    the same value in each cell of the group (for example zero everywhere).
+    """
+    if (X == np.round(X)).all():
+        return False
+    for c, mean in zip(cats, means):
+        cells, order = X[labels == c], np.argsort(mean, kind="stable")
+        for i, j in zip(order, order[1:]):
+            if mean[i] == mean[j] and not np.array_equal(cells[:, i], cells[:, j]):
+                return True
+    return False
+
+
 def dendrogram(p):
     adata, lines = scgen.adata(p, groups=True, min_n=8, max_n=40, min_m=4, max_m=15)
     adata.X = scgen.dense(adata.X)  # the default representation needs dense data
@@ -160,6 +176,8 @@ def dendrogram(p):
     ranks = np.sort(means, axis=1)
     if cor != "pearson" and (np.diff(ranks, axis=1)[np.diff(ranks, axis=1) > 0] < 1e-6 * np.abs(means).max()).any():
         return  # rounding decides whether two genes are tied
+    if cor != "pearson" and rounded_ties(X, labels, cats, means):
+        return  # pandas adds the cells in another way than NumPy, so it can break such a tie
     fn = {"pearson": stats.pearsonr, "spearman": stats.spearmanr, "kendall": stats.kendalltau}[cor]
     want = np.array([[1.0 if i == j else float(fn(a, b)[0]) for j, b in enumerate(means)] for i, a in enumerate(means)])
     got = np.asarray(d["correlation_matrix"], dtype=float)

@@ -81,6 +81,7 @@ input, or a bug that only empty, tiny or contrived input shows. These causes wer
 | Input is empty, has one element or one constant value | Start from sizes that people use, for example `max(p.int(0, 9), 2)`; test the empty case only if the documentation names it |
 | All values are equal because the fuzzer ran out of bytes: all atoms on one point, a gene with one value | Add the drawn values to a fixed, realistic base. See `_layout` in `projects/esm/harnesses/esmgen.py` |
 | Rounding decides the result: ties, a value on a bin edge or at a cutoff | Skip values close to the edge, or accept both answers |
+| Two means are equal in the reference only because both sums round to the same number, so another way to add breaks the tie and changes the ranks | Compare ranks only when each tie is exact: whole numbers, or the same values in every cell. See `rounded_ties` in `projects/scanpy/harnesses/fuzz_vs_scipy.py` |
 | A constant image has a value so large that its sum is rounded, so its spread is not exactly 0 | Use whole numbers whose sum is exact. See `exact` in `projects/monai/harnesses/fuzz_intensity.py` |
 | The expected color of a label map treats 1 and 1.0 alike, but a Matplotlib color map reads a whole number as an index | Take the expected color from the color map. See `mode_label_colors` in `projects/monai/harnesses/fuzz_frames_and_fields.py` |
 | Two decimals are compared with `==` after a sum or a difference: `2.05 - 0.05` is not exactly 2 | Allow a small difference, also when the result should be a whole number |
