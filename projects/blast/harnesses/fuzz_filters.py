@@ -95,6 +95,15 @@ def test_one_input(data: bytes) -> None:
                 for r in part:
                     score[r["hit"][:2]] = max(score.get(r["hit"][:2], 0), r["hit"][6])
                 lost = [h for h in lost if score.get(h[:2], 0) < h[6] and bg.holds(h, pieces)]
+                if lost:
+                    # With the large drop-off, the first alignment can run on into another repeat. It then covers the pieces of a better hit,
+                    # and BLAST+ skips these (BlastIntervalTreeContainsHSP in blast_gapalign.c). So the default drop-offs must lose the hit too.
+                    default = bg.Search(s.program, {}, {}, bg.without_drop_offs(s))
+                    texts = [folder.run(*bg.command(default, bg.HIT, *extra)) for extra in ([], option)]
+                    if None in texts:
+                        return
+                    before, after = ({h[:2]: h[6] for h in sorted(bg.hits(t), key=lambda h: h[6])} for t in texts)
+                    lost = [h for h in lost if after.get(h[:2], 0) < before.get(h[:2], 0)]
             check(not lost, f"{s.program} loses a hit that passes -{limit}", "loses a hit above the limit", lost[:3], "not reported")
         elif limit == "max_hsps":
             # hits with the same score can take each other's place
@@ -131,7 +140,7 @@ def test_one_input(data: bytes) -> None:
                 better = bg.exact_hits(folder, s) if "-task" not in s.options else []
                 if scores is None or better is None:
                     return
-                lost = [r for r in lost if bg.found_at_once(s, r["qseq"], r["sseq"], bg.best_piece(r["hit"], scores))]
+                lost = [r for r in lost if bg.found_at_once(s, r["qseq"], r["sseq"], bg.best_piece(r["hit"], scores, r["qseq"], r["sseq"]))]
                 # Of two equal hits that share a place, either one can be the best.
                 lost = [r["hit"] for r in lost if not any(bg.inside(r["hit"], b) for b in better) and not any(bg.share_place(r["hit"], g) for g in reported)]
             check(not lost, "blastn loses the best hit with -subject_besthit", "loses the best hit", lost[:3], "not reported")

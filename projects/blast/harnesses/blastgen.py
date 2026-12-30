@@ -255,8 +255,8 @@ def missing(want: list[tuple], got: list[tuple]) -> list[tuple]:
         g[:2] == h[:2] and g[6] >= h[6] and all(max(overlap(h, g, i), overlap(g, h, i)) > 0.5 for i in (2, 4)) for g in got)]
 
 
-def _plain(s: Search) -> list[str]:
-    """The options without the drop-offs for gaps, which a search without gaps refuses."""
+def without_drop_offs(s: Search) -> list[str]:
+    """The options without the drop-offs for gaps: BLAST+ then uses its defaults. A search without gaps refuses these options."""
     options = list(s.options)
     for name in ("-xdrop_gap", "-xdrop_gap_final"):
         if name in options:
@@ -267,7 +267,7 @@ def _plain(s: Search) -> list[str]:
 
 def pieces(folder: Folder, s: Search, bits: float) -> list[tuple] | None:
     """The hits of ``s`` without gaps from this score on, or None when the program refuses the search. BLAST+ builds every hit on such a piece."""
-    options = _plain(s)
+    options = without_drop_offs(s)
     if "-ungapped" not in options:
         options.append("-ungapped")
     fields = [*HIT[:6], "bitscore"]
@@ -277,13 +277,23 @@ def pieces(folder: Folder, s: Search, bits: float) -> list[tuple] | None:
 
 def piece_scores(folder: Folder, s: Search) -> list[tuple] | None:
     """The hits of ``s`` without gaps, or None when the program refuses the search."""
-    text = folder.run(*command(Search(s.program, {}, {}, [o for o in _plain(s) if o != "-ungapped"] + ["-ungapped"]), HIT))
+    text = folder.run(*command(Search(s.program, {}, {}, [o for o in without_drop_offs(s) if o != "-ungapped"] + ["-ungapped"]), HIT))
     return None if text is None else hits(text)
 
 
-def best_piece(hit: tuple, pieces: list[tuple]) -> int:
-    """The score of the best piece that lies mostly inside the hit, or 0."""
-    return max((x[6] for x in pieces if hit[:2] == x[:2] and all(overlap(x, hit, i) > 0.5 for i in (2, 4))), default=0)
+def best_piece(hit: tuple, pieces: list[tuple], query: str, subject: str) -> int:
+    """The score of the best piece that is a part of the alignment, or 0.
+
+    ``query`` and ``subject`` are the aligned letters. A piece of another repeat can lie inside the hit too, but it pairs other letters.
+    """
+    step = 1 if hit[4] <= hit[5] else -1
+    q, s, pairs = hit[2], hit[4], set()  # the same number for all letter pairs between two gaps
+    for a, b in zip(query, subject):
+        pairs.add(q - step * s)
+        q += a != "-"
+        s += step * (b != "-")
+    return max((x[6] for x in pieces if hit[:2] == x[:2] and all(overlap(x, hit, i) > 0.5 for i in (2, 4))
+                and (x[4] <= x[5]) == (step == 1) and x[2] - step * x[4] in pairs), default=0)
 
 
 def share_place(hit: tuple, other: tuple) -> bool:
