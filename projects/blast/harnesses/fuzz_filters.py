@@ -125,7 +125,15 @@ def test_one_input(data: bytes) -> None:
             best = [max(rs, key=lambda r: int(r["score"])) for rs in pairs.values()]
             best = [r for r in best if float(r["evalue"]) < 1e-3]  # chance hits lose their place to others
             best = [r for r in best if bg.found_at_once(s, r["qseq"], r["sseq"])]
-            lost = [r["hit"] for r in best if bg.missing([r["hit"]], list(reported))]
+            lost = [r for r in best if bg.missing([r["hit"]], list(reported))]
+            if lost:
+                scores = bg.piece_scores(folder, s)
+                better = bg.exact_hits(folder, s) if "-task" not in s.options else []
+                if scores is None or better is None:
+                    return
+                lost = [r for r in lost if bg.found_at_once(s, r["qseq"], r["sseq"], bg.best_piece(r["hit"], scores))]
+                # Of two equal hits that share a place, either one can be the best.
+                lost = [r["hit"] for r in lost if not any(bg.inside(r["hit"], b) for b in better) and not any(bg.share_place(r["hit"], g) for g in reported)]
             check(not lost, "blastn loses the best hit with -subject_besthit", "loses the best hit", lost[:3], "not reported")
 
 

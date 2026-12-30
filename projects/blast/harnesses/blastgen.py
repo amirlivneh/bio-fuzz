@@ -255,13 +255,19 @@ def missing(want: list[tuple], got: list[tuple]) -> list[tuple]:
         g[:2] == h[:2] and g[6] >= h[6] and all(max(overlap(h, g, i), overlap(g, h, i)) > 0.5 for i in (2, 4)) for g in got)]
 
 
-def pieces(folder: Folder, s: Search, bits: float) -> list[tuple] | None:
-    """The hits of ``s`` without gaps from this score on, or None when the program refuses the search. BLAST+ builds every hit on such a piece."""
+def _plain(s: Search) -> list[str]:
+    """The options without the drop-offs for gaps, which a search without gaps refuses."""
     options = list(s.options)
     for name in ("-xdrop_gap", "-xdrop_gap_final"):
         if name in options:
             at = options.index(name)
             del options[at:at + 2]
+    return options
+
+
+def pieces(folder: Folder, s: Search, bits: float) -> list[tuple] | None:
+    """The hits of ``s`` without gaps from this score on, or None when the program refuses the search. BLAST+ builds every hit on such a piece."""
+    options = _plain(s)
     if "-ungapped" not in options:
         options.append("-ungapped")
     fields = [*HIT[:6], "bitscore"]
@@ -269,18 +275,51 @@ def pieces(folder: Folder, s: Search, bits: float) -> list[tuple] | None:
     return None if text is None else [(r["qseqid"], r["sseqid"], *(int(r[f]) for f in HIT[2:6])) for r in rows(text, fields) if float(r["bitscore"]) >= bits]
 
 
+def piece_scores(folder: Folder, s: Search) -> list[tuple] | None:
+    """The hits of ``s`` without gaps, or None when the program refuses the search."""
+    text = folder.run(*command(Search(s.program, {}, {}, [o for o in _plain(s) if o != "-ungapped"] + ["-ungapped"]), HIT))
+    return None if text is None else hits(text)
+
+
+def best_piece(hit: tuple, pieces: list[tuple]) -> int:
+    """The score of the best piece that lies mostly inside the hit, or 0."""
+    return max((x[6] for x in pieces if hit[:2] == x[:2] and all(overlap(x, hit, i) > 0.5 for i in (2, 4))), default=0)
+
+
+def share_place(hit: tuple, other: tuple) -> bool:
+    """Whether another hit with at least the same score has letters of both sequences in common with this one."""
+    return hit[:2] == other[:2] and other[6] >= hit[6] and all(overlap(hit, other, i) > 0 for i in (2, 4))
+
+
+def exact_hits(folder: Folder, s: Search) -> list[tuple] | None:
+    """The hits of a megablast search with the slower ``-task blastn``, or None when the program refuses the search.
+
+    With a high ``-xdrop_gap``, megablast can lose its best hit where the sequences have repeats. It starts the last pass in the longest
+    piece of equal letters near the first alignment, which can belong to another repeat, and then reports that weaker hit
+    (BLAST_GreedyGappedAlignment in blast_gapalign.c). ``-task blastn`` has another way to choose the start.
+    """
+    text = folder.run(*command(Search(s.program, {}, {}, [*s.options, "-task", "blastn"]), HIT))
+    return None if text is None else hits(text)
+
+
+def inside(hit: tuple, better: tuple) -> bool:
+    """Whether ``-subject_besthit`` drops this hit because of a hit at least as good around it. It allows three letters on each side."""
+    return hit != better and hit[:2] == better[:2] and better[6] >= hit[6] and better[2] - 3 <= hit[2] and hit[3] <= better[3] + 3
+
+
 def holds(hit: tuple, pieces: list[tuple]) -> bool:
     """Whether a piece shares most of its places with the hit, or lies around it (when the search saw a part of the sequence only)."""
     return any(hit[:2] == x[:2] and all(max(overlap(x, hit, i), overlap(hit, x, i)) > 0.5 for i in (2, 4)) for x in pieces)
 
 
-def found_at_once(s: Search, query: str, subject: str) -> bool:
+def found_at_once(s: Search, query: str, subject: str, limit: float = float("inf")) -> bool:
     """Whether the first pass of blastn can find this whole alignment.
 
     The first pass stops where the score drops by more than the score of the piece without gaps that it starts from, whatever ``-xdrop_gap``
     says (s_BlastDynProgNtGappedAlignment in blast_gapalign.c). It starts only from a piece with enough equal letters in a row. A longer
     gap splits the alignment there, and only the last pass joins the parts. An option that works on the first pass can then drop the parts
-    in favor of other hits, on purpose.
+    in favor of other hits, on purpose. ``limit`` is the score of the best piece that blastn itself finds in this place: a quick
+    first score can end a piece early, so it can be lower than the one computed here.
     """
     reward, penalty, gap_open, gap_extend = s.scores
     task = s.options[s.options.index("-task") + 1] if "-task" in s.options else "megablast"
@@ -303,7 +342,7 @@ def found_at_once(s: Search, query: str, subject: str) -> bool:
             best_piece = max(best_piece, piece)
         drop = max(drop - value, 0)
         largest_drop = max(largest_drop, drop)
-    return largest_drop < best_piece
+    return largest_drop < min(best_piece, limit)
 
 
 def starts_with_gap(s: Search, *aligned: str) -> bool:
