@@ -961,6 +961,12 @@ def same_letters(a, b):
     return sum(int(np.count_nonzero(x.code != y.code)) for x, y in zip(a, b)) <= 1
 
 
+def no_blocks(chain):
+    """No residue has a Protein Blocks letter: a letter needs the complete backbone of five residues in a row."""
+    letters, _ = strucalph.to_protein_blocks(chain)
+    return all(set(str(s)) <= {strucalph.ProteinBlocksSequence.undefined_symbol} for s in letters)
+
+
 def mode_alphabets(p):
     pool = peptides()
     if not pool:
@@ -1031,6 +1037,8 @@ def mode_alphabets(p):
     try:
         transform, fixed_i, mobile_i = struc.superimpose_structural_homologs(chain, moved, alphabet, max_iterations=rounds)
     except ValueError as e:
+        if alphabet in ("pb", "PB") and no_blocks(chain):
+            return  # nothing to align, so the refusal is right; it comes from the compiled code
         if not harness.is_refusal(e):
             raise
         check(alphabet == "nope" or size < 12 or dropped, "A chain is not superimposed on its own rotated copy", "alphabets: superimpose refused", "a superimposition", repr(e))
