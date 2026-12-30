@@ -49,11 +49,12 @@ def test_one_input(data: bytes) -> None:
     with bg.Folder() as folder:
         folder.fasta("query.fa", s.queries)
         folder.fasta("subject.fa", s.subjects)
-        commands = [bg.command(s, FIELDS), bg.command(s, FIELDS, *option)]
+        fields = [*FIELDS, "qseq", "sseq"] if limit == "subject_besthit" else FIELDS
+        commands = [bg.command(s, fields), bg.command(s, fields, *option)]
         texts = [folder.run(*c) for c in commands]
         if None in texts:
             return
-        full, part = ([dict(r, hit=h) for r, h in zip(bg.rows(t, FIELDS), bg.hits("\n".join("\t".join(x.split("\t")[:9]) for x in t.splitlines())))] for t in texts)
+        full, part = ([dict(r, hit=h) for r, h in zip(bg.rows(t, fields), bg.hits("\n".join("\t".join(x.split("\t")[:9]) for x in t.splitlines())))] for t in texts)
         harness.feature("limit", limit, value, s.program, min(len(full), 4), len(full) - len(part) > 0)
 
         def margin(r):
@@ -123,6 +124,7 @@ def test_one_input(data: bytes) -> None:
         else:
             best = [max(rs, key=lambda r: int(r["score"])) for rs in pairs.values()]
             best = [r for r in best if float(r["evalue"]) < 1e-3]  # chance hits lose their place to others
+            best = [r for r in best if bg.found_at_once(s, r["qseq"], r["sseq"])]
             lost = [r["hit"] for r in best if bg.missing([r["hit"]], list(reported))]
             check(not lost, "blastn loses the best hit with -subject_besthit", "loses the best hit", lost[:3], "not reported")
 

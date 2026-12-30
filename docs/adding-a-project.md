@@ -140,6 +140,7 @@ input, or a bug that only empty, tiny or contrived input shows. These causes wer
 | One broken alignment makes many values and formats wrong, so one bug gets an issue for each: `-use_sw_tback` in BLAST+ | Recognize the broken alignment once and skip the checks that depend on it, while one check still reports the bug. See `starts_with_gap` in `projects/blast/harnesses/blastgen.py` |
 | Two alignments of one place have the same score but very different lengths, and the program may report either: 25 or 55 letters in BLAST+ | Accept a result with at least the same score when either one covers most of the other. See `missing` in `projects/blast/harnesses/blastgen.py` |
 | A search stops at a long gap, and only a chance hit joins the two sides, so a stricter limit splits the alignment: `-evalue` in BLAST+ | Raise the drop-off of both alignment stages, so that the gap never stops the search. See `-xdrop_gap_final` in `projects/blast/harnesses/fuzz_filters.py` |
+| The first pass of a search has its own limit for long gaps, which no option raises, so an option that works on the first pass loses the joined alignment: `-subject_besthit` in BLAST+ | Compute from the alignment whether the first pass can find it as a whole, and check only those hits. See `found_at_once` in `projects/blast/harnesses/blastgen.py` |
 
 The daily review closes such issues and fixes their harness: [Reviewing new issues](issue-review.md).
 

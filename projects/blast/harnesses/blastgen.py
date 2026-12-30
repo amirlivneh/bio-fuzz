@@ -274,6 +274,38 @@ def holds(hit: tuple, pieces: list[tuple]) -> bool:
     return any(hit[:2] == x[:2] and all(max(overlap(x, hit, i), overlap(hit, x, i)) > 0.5 for i in (2, 4)) for x in pieces)
 
 
+def found_at_once(s: Search, query: str, subject: str) -> bool:
+    """Whether the first pass of blastn can find this whole alignment.
+
+    The first pass stops where the score drops by more than the score of the piece without gaps that it starts from, whatever ``-xdrop_gap``
+    says (s_BlastDynProgNtGappedAlignment in blast_gapalign.c). It starts only from a piece with enough equal letters in a row. A longer
+    gap splits the alignment there, and only the last pass joins the parts. An option that works on the first pass can then drop the parts
+    in favor of other hits, on purpose.
+    """
+    reward, penalty, gap_open, gap_extend = s.scores
+    task = s.options[s.options.index("-task") + 1] if "-task" in s.options else "megablast"
+    word = {"megablast": 28, "dc-megablast": 18, "blastn": 11, "blastn-short": 7}[task]  # 18: the length of the pattern of dc-megablast
+    equal, has_word = 0, False
+    piece = best_piece = drop = largest_drop = 0
+    gap = None  # the sequence that has the gap
+    for a, b in zip(query, subject):
+        side = "query" if a == "-" else "subject" if b == "-" else None
+        if side:
+            value = -gap_extend - (gap_open if side != gap else 0)
+            piece = 0
+        else:
+            value = reward if a == b else penalty
+            piece = max(piece + value, 0)
+        gap = side
+        equal = equal + 1 if a == b else 0
+        has_word = piece > 0 and (has_word or equal >= word)
+        if has_word:
+            best_piece = max(best_piece, piece)
+        drop = max(drop - value, 0)
+        largest_drop = max(largest_drop, drop)
+    return largest_drop < best_piece
+
+
 def starts_with_gap(s: Search, *aligned: str) -> bool:
     """Whether an alignment of ``-use_sw_tback`` starts with a gap, which no best alignment does.
 
