@@ -53,11 +53,15 @@ jobs:
           if [ -z "$PROJECTS" ]; then
             PROJECTS=$(biofuzz matrix --resolve ${PROJECT:+--project "$PROJECT"} | jq -c '[.include[] | {project, commit, python}] | unique')
           fi
-          echo "matrix=$(echo "$PROJECTS" | jq -c --argjson n "$SHARDS" '[.[] as $p | range(1; $n + 1) | $p + {shard: "\(.)/\($n)"}]')" >> "$GITHUB_OUTPUT"
+          # projects tested as released programs have no commits to search, so they need no job
+          RELEASED=$(grep -l '^release_command:' projects/*/project.yaml | cut -d/ -f2 | jq -Rnc '[inputs]')
+          echo "matrix=$(echo "$PROJECTS" | jq -c --argjson n "$SHARDS" --argjson released "$RELEASED" \
+            '[.[] | select(.project | IN($released[]) | not) as $p | range(1; $n + 1) | $p + {shard: "\(.)/\($n)"}]')" >> "$GITHUB_OUTPUT"
 
   search:
     name: bisect ${{ matrix.project }} ${{ matrix.shard }}
     needs: plan
+    if: needs.plan.outputs.matrix != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 150
     permissions:
