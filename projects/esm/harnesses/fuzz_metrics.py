@@ -373,7 +373,10 @@ def pae_loss(p, a, b, mask, style):
     square = aa_mask[:, :, None] & aa_mask[:, None, :]
     per_item = (errors * square).sum((-1, -2)) / (1e-10 + square.sum((-1, -2)))
     want = float(per_item.mean()) if tm_mask is None else float((per_item * tm_mask).sum() / (1e-10 + tm_mask.sum()))
-    harness.check(esmgen.close(want, got, rtol=1e-5, atol=1e-6), "tm_loss differs from the cross entropy at the bin of the true aligned error",
+    # ESM sums the exponentials of all bins one by one in float32, so the rounding error grows with the number of bins.
+    # The largest error in 9.6 million random cases was half of this limit.
+    rounding = float(np.finfo(np.float32).eps) * (bins + 16)
+    harness.check(esmgen.close(want, got, rtol=1e-5, atol=rounding), "tm_loss differs from the cross entropy at the bin of the true aligned error",
                   check="tm_loss vs definition", expected=want, got=got,
                   why="This loss trains the head that predicts pTM and the aligned error. A wrong bin teaches the model a wrong confidence.")
 
