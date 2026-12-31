@@ -3,7 +3,7 @@
 [`.github/workflows/fuzz.yml`](../.github/workflows/fuzz.yml) runs every 6 hours on GitHub-hosted
 runners (free for public repositories), one job per (project, target), each fuzzing for at most 2 hours
 by default. At most 16 jobs run at once. GitHub allows at most 256 jobs in one matrix, so the targets run in
-batches ([fuzz-targets.yml](../.github/workflows/fuzz-targets.yml)), one batch after the other. A target stops early when it finds no new coverage, and that limit
+batches ([fuzz-targets.yml](../.github/workflows/fuzz-targets.yml)), one batch after the other. The targets whose jobs took longest in earlier runs start first ([job_times.py](../biofuzz/job_times.py)), so that a slow target does not hold up the end of a batch. A target stops early when it finds no new coverage, and that limit
 follows the number of targets, so that the fuzzing jobs of a full run take about 3.6 hours. Runs never overlap, and the last job of each run starts the next one, so fuzzing is back to back; the schedule only restarts it if the chain breaks. To stop, cancel the run in progress or disable the workflow. Each job installs the project at
 the latest commit of its default branch, restores the target's corpus from the **Actions cache**
 (the corpus is never committed), re-checks open issues, fuzzes, minimizes the corpus and the failing inputs, files issues,

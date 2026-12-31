@@ -19,7 +19,7 @@ from pathlib import Path
 
 import yaml
 
-from . import bisect, campaign, fixed, issues, links, search
+from . import bisect, campaign, fixed, issues, job_times, links, search
 from .project import all_projects, load_project
 
 
@@ -93,6 +93,10 @@ def cmd_matrix(a) -> int:
         print("::warning::The idle limit is at its minimum. With more targets, a full run takes longer than planned.",
               file=sys.stderr)
     include = [{**job, "idle_seconds": campaign.target_idle_limit(p, job["target"], limit)} for p, job in include]
+    if a.slowest_first:
+        api = issues.github_api(a.slowest_first, os.environ.get("GITHUB_TOKEN", ""))
+        times = job_times.latest(api, {f"{job['project']}/{job['target']}" for job in include})
+        include = job_times.slowest_first(include, times)
     print(json.dumps({"include": include, "batches": batches(include)}))
     return 0
 
@@ -383,6 +387,8 @@ def main(argv=None) -> int:
     s.add_argument("--project", action="append")
     s.add_argument("--resolve", action="store_true", help="resolve each project's branch to a commit")
     s.add_argument("--runners", type=int, default=16, help="jobs that run at once; sets idle_seconds with the number of targets")
+    s.add_argument("--slowest-first", metavar="OWNER/REPO", default="",
+                   help="start with the targets whose jobs took longest in this repository's earlier fuzzing runs")
     s.set_defaults(fn=cmd_matrix)
 
     s = sub.add_parser("run", help="fuzz targets of a project")

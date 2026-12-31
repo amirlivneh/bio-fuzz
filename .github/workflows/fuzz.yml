@@ -54,6 +54,9 @@ concurrency:
 jobs:
   plan:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read  # job times of earlier runs (--slowest-first)
     outputs:
       batches: ${{ steps.m.outputs.batches }}
       coverage_builds: ${{ steps.m.outputs.coverage_builds }}
@@ -69,10 +72,12 @@ jobs:
           python-version: "3.12"
       - run: pip install -e .
       - id: m
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           args=""
           if [ -n "${{ inputs.project }}" ]; then args="--project ${{ inputs.project }}"; fi
-          matrix=$(biofuzz matrix --resolve --runners "$RUNNERS" $args)
+          matrix=$(biofuzz matrix --resolve --runners "$RUNNERS" --slowest-first "${{ github.repository }}" $args)
           echo "$matrix" | python -m json.tool
           echo "batches=$(echo "$matrix" | jq -c '.batches')" >> "$GITHUB_OUTPUT"
           echo "batch_numbers=$(echo "$matrix" | jq -c '.batches | keys')" >> "$GITHUB_OUTPUT"
@@ -94,6 +99,7 @@ jobs:
       builds: ${{ needs.plan.outputs.coverage_builds }}
 
   # GitHub allows at most 256 jobs in one matrix, so the targets run in batches, one batch after the other (fuzz-targets.yml).
+  # The slowest targets start first (biofuzz/job_times.py): a slow target that starts late holds up the next batch.
   fuzz:
     name: Batch ${{ matrix.batch }}
     needs: [plan, coverage-programs]
