@@ -16,14 +16,14 @@ first, then crashes, and leave the label on the others.
 | Verdict | Meaning | What to do |
 | --- | --- | --- |
 | Valid | Ordinary input gives a wrong result, a crash, a hang or a misleading failure | Replace `triage: unverified` with `triage: llm-verified`, [set the priority](#set-the-priority) and leave the issue open |
-| Valid but minor | The code is wrong, but only rare, tiny, empty or contrived input shows it | Fix the harness, then close the issue as *not planned* |
-| Not valid | The project is right, or bio-fuzz made a mistake | Fix the harness, then close the issue as *not planned* |
+| Valid but minor | The code is wrong, but only rare, tiny, empty or contrived input shows it | Fix the harness, [say why in a comment](#say-why-in-a-comment), then close the issue as *not planned* |
+| Not valid | The project is right, or bio-fuzz made a mistake | Fix the harness, [say why in a comment](#say-why-in-a-comment), then close the issue as *not planned* |
 | Duplicate | One upstream fix would solve this issue and another open issue | Fix the cause of the second issue, then close the newer one as *not planned* with the comment "Duplicate of #N" |
 
 bio-fuzz never opens or reopens an issue for a bug whose issue was closed as *not planned*. So closing keeps this bug
 away, and the harness fix keeps its relatives away. Close as *not planned* only, never as *completed*: a completed
-issue opens again at the next hit. The exception is a bug that an upstream commit fixed: close it as *completed*. The
-`bisect` job corrects most issues where this was missed ([how](how-it-works.md#which-commit-fixed-the-bug)).
+issue opens again at the next hit. The exception is a bug that an upstream commit fixed: name the commit in a comment
+and close it as *completed*. The `bisect` job corrects most issues where this was missed ([how](how-it-works.md#which-commit-fixed-the-bug)).
 
 The name of a wrong result often covers more than one bug, for example "indexing equals NumPy indexing". When the
 harness fix makes the saved input pass, add the label `harness-fixed` to the closed issue. The next failure of that
@@ -32,6 +32,19 @@ check then opens a new issue. Do not add it for a crash, or when the saved input
 Never set or remove `triage: human-verified`: it says that a person confirmed the bug. When an issue has it, remove
 `triage: unverified` and do not review the issue again. When later evidence shows that an issue with
 `triage: llm-verified` is minor or not valid, remove that label and handle the issue as the table says.
+
+## Say why in a comment
+
+Every issue that the review closes gets a comment first, so that the reason stands on the issue itself. A report in a
+chat or a note is not enough. Write two to four plain sentences:
+
+* the verdict: not a bug, too rare to matter, fixed upstream, or "Duplicate of #N";
+* the cause, and the evidence, for example "0 of 480 damaged copies of Biopython's own test files hang";
+* the bio-fuzz commit that stops this kind of report, when there is one.
+
+State only what the review checked, and say so when a cause is a guess. Link upstream issues, pull requests and commits
+through `redirect.github.com`. When the same cause closes several issues, each one gets its own comment. Post the comment
+before you close the issue: if the comment fails, leave the issue open.
 
 ## How to decide
 
@@ -109,5 +122,6 @@ script in the issue. Reopen the issue if the script still fails.
 
 An issue with the label `triage: llm-verified` or `triage: human-verified` does not close by itself. When its saved input passes, it gets the label
 `no-longer-reproduces` and stays open. Run the script in each such issue. When the script passes because upstream
-changed the code, close the issue as *completed*. When it still fails, only the harness changed: leave the issue open.
+changed the code, name the upstream commit in a comment and close the issue as *completed*. When it still fails, only
+the harness changed: leave the issue open.
 The next hit of the bug saves a new input.
