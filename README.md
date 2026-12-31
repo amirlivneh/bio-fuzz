@@ -6,7 +6,7 @@ OSS-Fuzz.
 **[Coverage dashboard](https://amirlivneh.github.io/bio-fuzz/)**: line coverage, corpus growth
 and open issues for every project, updated after each fuzzing run.
 
-bio-fuzz continuously fuzzes life-science libraries, such as chemprop, MONAI, Biopython, anndata, Scanpy, ESM, Biotite, scikit-bio, BLAST+ and hgvs,
+bio-fuzz continuously fuzzes life-science libraries, such as chemprop, MONAI, Biopython, anndata, Scanpy, ESM, Biotite, scikit-bio, BLAST+, PyMedPhys and hgvs,
 to find wrong results as well as crashes and hangs. Each harness checks its output against an independent
 calculation or a known property, such as a rotated input giving a matching output. It fuzzes each
 API's settings and parameters together with its input data, and it files a GitHub issue for each
@@ -24,6 +24,7 @@ finding.
 | [`esm`](projects/esm) | [Biohub/esm](https://github.com/Biohub/esm) `main` | [Verified issues](https://github.com/amirlivneh/bio-fuzz/issues?q=is%3Aissue+is%3Aopen+label%3A%22project%3A+esm%22+label%3A%22triage%3A+llm-verified%22%2C%22triage%3A+human-verified%22) |
 | [`biotite`](projects/biotite) | [biotite-dev/biotite](https://github.com/biotite-dev/biotite) `main` | [Verified issues](https://github.com/amirlivneh/bio-fuzz/issues?q=is%3Aissue+is%3Aopen+label%3A%22project%3A+biotite%22+label%3A%22triage%3A+llm-verified%22%2C%22triage%3A+human-verified%22) |
 | [`scikit-bio`](projects/scikit-bio) | [scikit-bio/scikit-bio](https://github.com/scikit-bio/scikit-bio) `main` | [Verified issues](https://github.com/amirlivneh/bio-fuzz/issues?q=is%3Aissue+is%3Aopen+label%3A%22project%3A+scikit-bio%22+label%3A%22triage%3A+llm-verified%22%2C%22triage%3A+human-verified%22) |
+| [`pymedphys`](projects/pymedphys) | [pymedphys/pymedphys](https://github.com/pymedphys/pymedphys) `main` | [Verified issues](https://github.com/amirlivneh/bio-fuzz/issues?q=is%3Aissue+is%3Aopen+label%3A%22project%3A+pymedphys%22+label%3A%22triage%3A+llm-verified%22%2C%22triage%3A+human-verified%22) |
 | [`blast`](projects/blast) | [ncbi/ncbi-cxx-toolkit-public](https://github.com/ncbi/ncbi-cxx-toolkit-public), newest release | [Verified issues](https://github.com/amirlivneh/bio-fuzz/issues?q=is%3Aissue+is%3Aopen+label%3A%22project%3A+blast%22+label%3A%22triage%3A+llm-verified%22%2C%22triage%3A+human-verified%22) |
 | [`hgvs`](projects/hgvs) | [biocommons/hgvs](https://github.com/biocommons/hgvs) `main` | [Verified issues](https://github.com/amirlivneh/bio-fuzz/issues?q=is%3Aissue+is%3Aopen+label%3A%22project%3A+hgvs%22+label%3A%22triage%3A+llm-verified%22%2C%22triage%3A+human-verified%22) |
 

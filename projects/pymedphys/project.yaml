@@ -1,0 +1,14 @@
+name: pymedphys
+display_name: PyMedPhys
+description: Checks of radiotherapy treatments, such as the comparison of planned and delivered dose (gamma), delivery records and DICOM files.
+repo: https://github.com/pymedphys/pymedphys
+branch: main
+packages: [pymedphys]
+install:
+  - pip install "pymedphys[user] @ git+https://github.com/pymedphys/pymedphys@{commit}"
+known_issues: []
+# Seen while the checks were written (see docs/adding-a-project.md). "reported": upstream issues 2605 and 2346.
+known_when_written:
+  - {match: "^wrong result: merge_contours: (area|image position)$", how: reported, targets: [contours]}
+  - {match: "^wrong result: merge_contours: input unchanged$", how: local run, targets: [contours]}
+  - {match: "^wrong result: parameterise_insert: width$", how: reported, targets: [electron_inserts]}

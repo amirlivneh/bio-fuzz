@@ -316,6 +316,20 @@ Every Scanpy target fuzzes the settings preset too (`scanpy-v1` and `scanpy-v2-p
 | `gff_layouts` | GFF3 files in the layouts of NCBI, Ensembl, Prokka and MAKER (directives, sequence section, final semicolon, no attributes, escaped punctuation): the reader returns the features of the file |
 | `settings` | settings that no other target changes: CIGAR strings of alignments with the rows in another order, profile scores with other background frequencies, repeated names in FASTA and FASTQ files, steps of `partial_charges`, selectors without the alphabet check, `sasa` with the points of the caller |
 
+**PyMedPhys**:
+
+| Target | Oracles |
+|---|---|
+| `gamma` | the gamma index in one, two and three dimensions: never below its definition over the interpolated dose, and at most the documented bound above it; points below the cutoff; early stopping, caps, lists of criteria, subsets, memory budgets, layouts, interpolators, units and pass counts vs the plain call; a single measured plane |
+| `interpolation` | `interp` and the functions for 1, 2 and 3 dimensions vs the multilinear formula; chains of `Grid` selections, reversals, transpositions and copies keep every value at its coordinate; statistics vs NumPy; highest and lowest points |
+| `metersetmap` | the MetersetMap vs the monitor units times the open share of each cell; mirrored, scaled, reversed and interrupted deliveries; the maps per gantry angle vs the field delivered at each angle, and their sum |
+| `coordinates` | patient and room coordinates for the eight patient positions vs the rotations of IEC 61217 one by one; there and back; two steps vs one |
+| `dicom_dose` | dose files in the eight patient positions vs the voxel positions of the DICOM standard; profiles and depth doses vs linear interpolation; organ masks vs the points within the outline; dose-volume histograms; sums of doses |
+| `rtplan` | plans vs the delivery read from them, also for saved files, scaled weights and devices listed only when they move; a delivery written into a template and read back |
+| `logfiles` | Elekta log files, iCOM streams and Monaco plan files written from a known delivery: every column, field, angle and opening |
+| `contours` | `merge_contours`: outlines stay on their image, enclose the same area, and the input does not change |
+| `electron_inserts` | the width of an insert vs the largest circle within it (Shapely), its length vs its area; perimeter to area of the ellipse; the factor model vs a smooth plane and vs models without one point |
+
 **scikit-bio**:
 
 | Target | Oracles |
