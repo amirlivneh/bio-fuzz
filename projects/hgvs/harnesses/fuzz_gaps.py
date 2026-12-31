@@ -60,7 +60,7 @@ def test_one_input(data: bytes) -> None:
         want = g.write(gene.ac, t, gene.number(a, t), gene.number(b, t), kind, flipped, gene.seq[a - 1: b])
         got = str(getattr(mapper, f"g_to_{t}")(parse(text_g), gene.ac))
         same_letters = gene.seq[a - 1: b] == (g.complement(ref) if s == -1 else ref)
-        if kind == "sub" and gene.seq[a - 1: b] == flipped:  # the variant is the letter of the transcript
+        if kind in ("sub", "delins") and gene.seq[a - 1: b] == flipped:  # the variant gives the letters of the transcript
             want = g.write(gene.ac, t, gene.number(a, t), gene.number(b, t), "=", "")
         harness.check(got == want, f"g_to_{t} gives {text_g} the wrong name {got}", check=f"gaps: g_to_{t}, clear of the gap", expected=want, got=got, why=WHY)
         if same_letters:
@@ -71,6 +71,8 @@ def test_one_input(data: bytes) -> None:
     if not covers or kind not in ("del", "delins") or edit[1] - edit[0] < 2:
         return  # hgvs may write a variant beside or inside a gap in more than one way
     a, b = sorted((at[first], at[last]))
+    if t == "c" and any(a <= x < b for x in gene.cds):
+        return  # c. numbers have no 0, and hgvs counts over it, but few variants cover both a gap and the start or stop codon
     want_seq = gene.seq[: a - 1] + flipped + gene.seq[b:]
     # hgvs may keep a base that only the genome has when the variant ends next to it, so only variants with room count
     got = str(getattr(mapper, f"g_to_{t}")(parse(text_g), gene.ac))

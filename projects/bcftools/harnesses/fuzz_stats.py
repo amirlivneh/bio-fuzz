@@ -95,8 +95,8 @@ def stats(p, rng, folder, v) -> None:
 def samples(p, rng, folder, v) -> None:
     haploid = any(len(calls_of(r, i)) == 1 for r in v.records for i in range(len(v.samples)))
     if haploid:
-        out = folder.run("+smpl-stats", "in.vcf", refusal=["The GT index is out of range"])
-        folder.check(out is not None, "bcftools +smpl-stats refuses haploid genotypes", check="smpl-stats: haploid genotypes", expected=0, got=255, why=WHY, show="done.returncode")
+        out = folder.run("+smpl-stats", "in.vcf", refusal=None, dies=True)  # one bug: wrong counts, an error or damaged memory
+        folder.check(out is not None, "bcftools +smpl-stats fails for haploid genotypes", check="smpl-stats: haploid genotypes", expected=0, got=folder.returncode, why=WHY, show="done.returncode")
     else:
         out = folder.run("+smpl-stats", "in.vcf")
     got = [[f[1], *map(int, f[2:14])] for f in (line.split("\t") for line in out.splitlines()) if f[0] == "FLT0"]

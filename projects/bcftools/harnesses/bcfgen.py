@@ -351,19 +351,20 @@ class Folder:
             self.steps.append(f"subprocess.run({command!r}, check=True)")
         return name
 
-    def run(self, *command, refusal=()) -> str | None:
+    def run(self, *command, refusal=(), dies: bool = False) -> str | None:
         """The output of ``bcftools COMMAND``. None when bcftools refuses with one of the messages in ``refusal`` (all of them for ``None``).
+        With ``dies``, a crash counts as a refusal: the caller reports it together with the other effects of the same bug.
 
         Every test asks for something that the manual describes, so any other failure is a finding.
         """
         command = ["bcftools", *map(str, command)]
         done = subprocess.run(command, cwd=self.path, env=ENV, capture_output=True, text=True, errors="replace", timeout=60)
         self.steps.append(f"done = subprocess.run({command!r}, capture_output=True, text=True)")
-        self.stderr = done.stderr
+        self.stderr, self.returncode = done.stderr, done.returncode
         harness.feature("exit", command[1], done.returncode)
         if done.returncode == 0:
             return done.stdout
-        if done.returncode > 0 and (refusal is None or any(x in done.stderr for x in refusal)):
+        if (done.returncode > 0 or dies) and (refusal is None or any(x in done.stderr for x in refusal)):
             return None
         self.script("value = done.returncode", "print(value, done.stderr)")
         what = "dies" if done.returncode < 0 else "stops"
