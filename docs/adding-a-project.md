@@ -158,6 +158,8 @@ input, or a bug that only empty, tiny or contrived input shows. These causes wer
 | A file reader runs for minutes only when two numbers of one header are damaged together: entries of 0 bytes, and billions of them | Skip this combination, and still test each damaged number alone. See `endless_abi` in `projects/biopython/harnesses/filefuzz.py` |
 | A softmax in float32 adds the exponentials of all bins one by one, so the loss of a very confident prediction is off by about 2e-6 | Let the tolerance grow with the number of bins. See `pae_loss` in `projects/esm/harnesses/fuzz_metrics.py` |
 | A convention decides between two correct descriptions of one place, and only a single base is concerned: the middle base of an intron with an odd length in hgvs | Accept both names there, and still check that the name leads to the right place. See `middle` in `projects/hgvs/harnesses/fuzz_mapping.py` |
+| The number of steps of a numerical integral depends on a tie, such as a jaw exactly on the line between two leaf pairs, so two correct sums differ by 0.01% | Move the input off the tie. See `scene` in `projects/pymedphys/harnesses/fuzz_metersetmap.py` |
+| A search grows with its result, and the documentation names an option that limits it, so a very bad match takes minutes | Skip matches that are far outside the useful range. See `slow` in `projects/pymedphys/harnesses/fuzz_gamma.py` |
 
 The daily review closes such issues and fixes their harness: [Reviewing new issues](issue-review.md).
 

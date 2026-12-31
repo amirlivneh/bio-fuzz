@@ -29,8 +29,8 @@ def leaves(p, gen, points, pairs, reach, moving, digits=1):
     return np.round(out, digits)
 
 
-def defined_map(mu, mlc, jaw, spacing, gap, widths, steps, all_pairs=False):
-    """The documented map, cell by cell. The travel that sets the number of steps is that of the pairs between the jaws, or of all."""
+def defined_map(mu, mlc, jaw, spacing, gap, widths, steps):
+    """The documented map, cell by cell. The travel that sets the number of steps is that of the pairs between the jaws."""
     columns = np.arange(-round(gap / 2 / spacing), round(gap / 2 / spacing) + 1) * spacing
     edges = np.cumsum([0, *widths]) - sum(widths) / 2
     rows = np.arange(edges[0] + spacing / 2, edges[-1], spacing)
@@ -43,7 +43,7 @@ def defined_map(mu, mlc, jaw, spacing, gap, widths, steps, all_pairs=False):
     for i in range(len(mu) - 1):
         if mu[i + 1] == mu[i]:
             continue
-        between = (edges[:-1] < jaw[i:i + 2, 1].max()) & (edges[1:] > -jaw[i:i + 2, 0].max()) | all_pairs
+        between = (edges[:-1] < jaw[i:i + 2, 1].max()) & (edges[1:] > -jaw[i:i + 2, 0].max())
         travel = max(np.abs(mlc[i + 1] - mlc[i])[between].max(initial=0), np.abs(jaw[i + 1] - jaw[i]).max())
         n = int(max(10, np.ceil(travel / spacing) * steps))
         total = 0
@@ -66,6 +66,9 @@ def scene(p, gen):
     mlc = leaves(p, gen, n, pairs, gap / 2, moving)
     half = sum(widths) / 2
     jaw = np.round(np.stack([gen.uniform(-0.2 * half, half, n), gen.uniform(0.2 * half, half, n)], axis=1) if p.bool() else np.full((n, 2), p.pick([half, half * 0.7])), 1)
+    # A jaw exactly on the line between two pairs: the travel of the closed pair may set the number of steps or not.
+    inner = np.cumsum(widths)[:-1] - half
+    jaw = np.where(np.isclose(np.abs(jaw)[..., None], np.abs(inner)).any(-1), np.round(jaw + 0.1, 1), jaw)
     return mu, mlc, jaw, {"spacing": spacing, "max_leaf_gap": gap, "leaf_pair_widths": widths}
 
 
@@ -80,10 +83,7 @@ def defined(p, gen):
     show(mu, mlc, jaw, options)
     harness.code("print(pymedphys.metersetmap.calculate_grid(mu, mlc, jaw, **options).values.tolist())")
     got = pymedphys.metersetmap.calculate_grid(mu, mlc, jaw, **options)
-    given = (mu, mlc, jaw, options["spacing"], options["max_leaf_gap"], options["leaf_pair_widths"], steps)
-    rows, columns, want = defined_map(*given)
-    if got.values[1:-1].shape == want.shape and np.abs(got.values[1:-1] - want).max() > 1e-7:
-        want = defined_map(*given, all_pairs=True)[2]
+    rows, columns, want = defined_map(mu, mlc, jaw, options["spacing"], options["max_leaf_gap"], options["leaf_pair_widths"], steps)
     equal(got.coords["mlc"], columns, "the map has other positions along the leaves than documented", "metersetmap: coordinates", WHY)
     equal(got.coords["jaw"][1:-1], rows, "the map has other positions along the jaws than documented", "metersetmap: coordinates", WHY)
     equal(got.values[[0, -1]], np.zeros((2, len(columns))), "the map is open beyond the leaves", "metersetmap: definition", WHY)

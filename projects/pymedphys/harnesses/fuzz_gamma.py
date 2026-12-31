@@ -104,6 +104,16 @@ def scene(p, gen):
     return dims, reference_axes, reference, evaluation_axes, evaluation
 
 
+def slow(ref_axes, ref, ev_axes, ev, percent, distance, dose, cutoff=20):
+    """Whether gamma can exceed 5 in three dimensions, where the search then takes minutes, as documented for ``gamma_cap``"""
+    if len(ref_axes) < 3:
+        return False
+    points = np.stack([m.ravel() for m in np.meshgrid(*ref_axes, indexing="ij")], axis=1)
+    near = np.clip(points, [a[0] for a in ev_axes], [a[-1] for a in ev_axes])
+    limit = np.hypot(np.linalg.norm(near - points, axis=1) / distance, (linear_sample(ev_axes, ev, near) - ref.ravel()) / (percent / 100 * dose))
+    return bool(limit[ref.ravel() >= cutoff / 100 * ref.max()].max(initial=0) > 5)
+
+
 def criteria(p, dims):
     values = [3, 2, 1, 5] if dims < 3 else [3, 5, 2]
     return p.pick(values), p.pick(values)
@@ -137,6 +147,8 @@ def defined(p, gen):
     normal = float(ref.max())
     if p.int(0, 3) == 0:
         normal = options["normalisation_dose"] = harness.setting("normalisation_dose", round(normal * p.pick([0.9, 1.1]), 3), None)
+    if slow(ref_axes, ref, ev_axes, ev, percent, distance, normal * (cutoff / 100 if local else 1), cutoff * 0.9):
+        return
     reference, evaluation = grid("reference", dims, ref_axes, ref), grid("evaluation", dims, ev_axes, ev)
     harness.code(f"result = pymedphys.gamma(reference, evaluation, {percent}, {distance}{call(options)})", "print(result.values.tolist())")
     got = pymedphys.gamma(reference, evaluation, percent, distance, **options).values
@@ -166,6 +178,8 @@ def promised(p, gen):
     """The options against the plain call"""
     dims, ref_axes, ref, ev_axes, ev = scene(p, gen)
     percent, distance = criteria(p, dims)
+    if slow(ref_axes, ref, ev_axes, ev, percent, distance, float(ref.max())):
+        return
     reference, evaluation = grid("reference", dims, ref_axes, ref), grid("evaluation", dims, ev_axes, ev)
     base = pymedphys.gamma(reference, evaluation, percent, distance)
     plain = base.values
