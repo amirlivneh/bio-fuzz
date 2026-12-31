@@ -69,6 +69,7 @@ jobs:
           - {project: scikit-bio, python: "3.12", shard: "1/2"}
           - {project: scikit-bio, python: "3.12", shard: "2/2"}
           - {project: blast, python: "3.12", shard: ""}
+          - {project: hgvs, python: "3.12", shard: ""}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7

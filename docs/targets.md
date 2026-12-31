@@ -370,3 +370,20 @@ coverage on the dashboard comes from a second build of the same release, which r
 | `same_search` | One search asked in two ways: all queries or one by one, database or FASTA file, threads, strands, the order of the subjects, a part of a sequence |
 | `filters` | `-perc_identity`, `-qcov_hsp_perc`, `-evalue`, `-max_hsps`, `-max_target_seqs` and `-subject_besthit` vs the search without them |
 | `database` | `makeblastdb`, then `blastdbcmd`: sequences, names, ranges, strands, lists and alias databases vs the input |
+
+**hgvs**:
+
+The harnesses never contact a server. A small generated genome with genes stands in for the UTA database and the sequence
+archive ([`hgvsgen.py`](../projects/hgvs/harnesses/hgvsgen.py)). The checks read each name with their own code and apply it to the letters.
+
+| Target | What it checks |
+| --- | --- |
+| `normalize` | `Normalizer` vs a plain search for the last or first possible place, in both directions, with exon borders and window sizes |
+| `mapping` | Variants converted between genome, transcript and coding sequence: the same altered genome, the positions of the nomenclature, and the way back |
+| `protein` | `c_to_p` vs an own translation: substitutions, frameshifts, lost start and stop codons, extensions; two names of one variant give one protein name |
+| `gaps` | The conversion of variants near and over places where the transcript differs from the genome |
+| `ranges` | Deletions and duplications whose ends are known only as a range, with question marks, on both strands |
+| `vcf` | `Babelfish`: VCF records with explicit and symbolic alleles describe the same variant as the name, and the way back |
+| `transcripts` | Several transcripts of one gene: `relevant_transcripts`, `Projector`, gene symbols, genes on both X and Y; `Validator` with right and wrong letters |
+| `names` | Both parsers give equal variants; names are written as they were read, with every formatting option; `length_change` |
+| `repeats` | The text display around tandem repeats: the numbers of copies written out in letters are the change of the variant |
