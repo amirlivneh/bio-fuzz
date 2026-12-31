@@ -61,6 +61,10 @@ _WHILE_FUZZING_PR = re.compile(r"while fuzzing upstream pull request \[#\d+\]\([
 _POSSIBLY_RELATED = re.compile(r"^- Possibly related upstream \(found by search[^\n]*\n(?:  - \[#\d+\][^\n]*(?:\n|\Z))*", re.MULTILINE)
 
 
+# The priority that the fuzzer once gave a finding. The review sets the priority now, as a label.
+_FUZZER_PRIORITY = re.compile(r"^(> Found by \[bio-fuzz\]\([^)\s]*\) while fuzzing [^\n]*?\. Kind: \*\*[^*\n]+\*\*), priority: \*\*(?:high|mid|low)\*\*(?=\.)", re.MULTILINE)
+
+
 def clean(text: str, own: str) -> str:
     """``quiet``, and without what bio-fuzz no longer writes: the pull request that an old issue was found on
     and the list of possibly related upstream issues."""
@@ -80,6 +84,8 @@ def clean_all(api, own: str, pause: float = 5.0, dry_run: bool = False, log=prin
             for item in batch:
                 old = item.get("body") or ""
                 new = clean(old, own)
+                if item.get("state") == "open":  # a closed issue keeps the text it was closed with
+                    new = _FUZZER_PRIORITY.sub(r"\1", new, count=1)
                 if new == old:
                     continue
                 changed += 1

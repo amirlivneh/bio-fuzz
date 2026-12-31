@@ -41,6 +41,20 @@ def test_the_list_of_possibly_related_upstream_issues_is_removed():
     assert links.clean(text, OWN) == "- Releases tested: 1.0: passes.\n\n<!-- biofuzz-readiness:end -->\n"
 
 
+def test_the_priority_of_the_fuzzer_is_removed_from_open_issues_only():
+    line = "> Found by [bio-fuzz](https://github.com/amirlivneh/bio-fuzz) while fuzzing Demo's `io` target. Kind: **crash**{}. Not filed upstream.\n\nx, priority: **low**."
+    tracker = [{"number": n, "state": state, "body": line.format(", priority: **high**")} for n, state in ((1, "open"), (2, "closed"))]
+    sent = {}
+
+    def api(method, path, body):
+        if method == "GET":
+            return tracker if path.startswith("issues?") else []
+        sent[path] = body["body"]
+
+    assert links.clean_all(api, OWN, pause=0, log=lambda *_: None) == 1
+    assert sent == {"issues/1": line.format("")}
+
+
 def test_the_api_sends_no_plain_upstream_link(monkeypatch):
     sent = []
 
