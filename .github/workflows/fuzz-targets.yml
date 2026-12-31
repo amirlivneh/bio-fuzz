@@ -79,8 +79,8 @@ jobs:
       - name: Install the LLVM tools that read its data
         if: steps.restore-programs.outputs.cache-hit == 'true'
         continue-on-error: true
-        run: |
-          version=$(cat coverage-programs/${{ matrix.project }}/llvm)
+        run: |  # a Java build has no such file: JaCoCo reads its own data, and the runner image brings a JDK
+          version=$(cat coverage-programs/${{ matrix.project }}/llvm 2>/dev/null) || exit 0
           command -v "llvm-cov-$version" || { sudo apt-get update -q && sudo apt-get install -y -q "llvm-$version"; }
 
       - name: Restore corpus

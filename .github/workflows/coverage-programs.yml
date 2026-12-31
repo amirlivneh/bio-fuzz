@@ -46,8 +46,10 @@ jobs:
       - name: Build
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q clang-18 llvm-18 libclang-rt-18-dev
+          if grep -q clang "projects/${{ matrix.project }}/build_coverage.py"; then  # a Java build needs only the JDK of the image
+            sudo apt-get update -q
+            sudo apt-get install -y -q clang-18 llvm-18 libclang-rt-18-dev
+          fi
           ${{ matrix.build }} "coverage-programs/${{ matrix.project }}" > build.log 2>&1 || { grep -n -i "error" build.log | tail -40; tail -60 build.log; exit 1; }
           du -sh coverage-programs/*/*
       - name: Save the build

@@ -9,7 +9,17 @@ Fuzzing starts the programs that the project publishes, and those do not record 
 * ``root``: the folder where the source was compiled (the reports name files relative to it);
 * ``llvm``: the major version of LLVM that compiled them, because its tools must read the recorded data.
 
-Only the coverage replay after fuzzing uses these programs. The harness finds them through ``BIOFUZZ_PROGRAMS``.
+A project that publishes Java programs records its lines with JaCoCo instead, and its build holds:
+
+* ``bin/``: the jar files and classes that the harness starts;
+* ``source/``: the source files that count as the project's own code, in the folders of their packages;
+* ``classes/``: the class files of that source, which the report tool reads next to the recorded data;
+* ``jacoco/``: ``jacocoagent.jar``, which records the lines, ``jacococli.jar``, which reports them,
+  and ``options``, the agent options that say which classes it reads;
+* ``start``: one shell command that starts the programs with no work to do.
+
+Only the coverage replay after fuzzing uses these programs. The harness finds them through ``BIOFUZZ_PROGRAMS``,
+and the options of the Java agent through ``BIOFUZZ_JAVA``, where it replaces ``{pid}`` by its own process id.
 """
 
 from __future__ import annotations
@@ -19,6 +29,7 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
+from xml.etree import ElementTree
 
 FOLDER = "coverage-programs"
 START_SECONDS = 60  # most time for a program to print its version
@@ -32,12 +43,23 @@ def folder(project) -> Path | None:
     return path.resolve() if (path / "bin").is_dir() else None
 
 
+def java(build: Path) -> bool:
+    """Whether ``build`` records its lines with JaCoCo rather than with clang."""
+    return (build / "jacoco").is_dir()
+
+
 def environment(build: Path, profiles: Path) -> dict[str, str]:
     """Variables that make a harness start the programs of ``build``, which then record their lines in ``profiles``.
 
     ``%4m`` keeps four files for each program. Every run adds its counts to one of them, so the folder stays small.
+    Each Java process writes one file of its own, because two of them cannot add to the same file.
     """
-    return {"BIOFUZZ_PROGRAMS": str(build / "bin"), "LLVM_PROFILE_FILE": str(profiles / "%4m.profraw")}
+    where = {"BIOFUZZ_PROGRAMS": str(build / "bin")}
+    if java(build):
+        agent = build / "jacoco" / "jacocoagent.jar"
+        more = (build / "jacoco" / "options").read_text().strip()  # which classes the agent reads
+        return {**where, "BIOFUZZ_JAVA": f"-javaagent:{agent}=destfile={profiles}/{{pid}}.exec,append=true,{more}"}
+    return {**where, "LLVM_PROFILE_FILE": str(profiles / "%4m.profraw")}
 
 
 def _tool(build: Path, name: str) -> str:
@@ -55,6 +77,10 @@ def _run(*command) -> str:
 def start_all(build: Path, profiles: Path) -> None:
     """Start every program without work to do. These lines run in every search, like the import of a Python package."""
     env = {**os.environ, **environment(build, profiles)}
+    if java(build):
+        env["BIOFUZZ_JAVA"] = env["BIOFUZZ_JAVA"].replace("{pid}", "start")
+        subprocess.run(["sh", "-c", (build / "start").read_text()], env=env, capture_output=True, timeout=START_SECONDS)
+        return
     for program in sorted(p for p in (build / "bin").iterdir() if p.is_file()):
         subprocess.run([str(program), "-version"], env=env, capture_output=True, timeout=START_SECONDS)
 
@@ -78,8 +104,46 @@ def parse_lcov(text: str, root: str) -> Lines:
     return {name: (ran, missed - ran) for name, (ran, missed) in files.items()}
 
 
+def parse_jacoco(text: str) -> Lines:
+    """The lines of each source file in a JaCoCo report. A file is named by its package and its own name."""
+    files: Lines = {}
+    for package in ElementTree.fromstring(text).iter("package"):
+        for source in package.iter("sourcefile"):
+            ran, missed = files.setdefault(f"{package.get('name')}/{source.get('name')}", (set(), set()))
+            for line in source.iter("line"):
+                (ran if int(line.get("ci", "0")) else missed).add(int(line.get("nr", "0")))
+    return {name: (ran, missed - ran) for name, (ran, missed) in files.items()}
+
+
+def _jacoco_lines(build: Path, profiles: Path) -> Lines | None:
+    """The same for a Java build. Each recorded file is reported on its own, because a killed process leaves one that
+    cannot be read, and the rest of the runs still count."""
+    recorded = sorted(profiles.glob("*.exec"))
+    if not recorded:
+        return None
+    lines: Lines = {}
+    failures = []
+    for one in recorded:
+        report = profiles / f"{one.stem}.xml"
+        try:
+            _run("java", "-jar", build / "jacoco" / "jacococli.jar", "report", one, "--classfiles", build / "classes",
+                 "--sourcefiles", build / "source", "--xml", report)
+        except RuntimeError as e:
+            failures.append(str(e))
+            continue
+        for name, (ran, missed) in parse_jacoco(report.read_text()).items():
+            before = lines.setdefault(name, (set(), set()))
+            before[0].update(ran)
+            before[1].update(missed)
+    if not lines:
+        raise RuntimeError(failures[0] if failures else "the JaCoCo report holds no file")
+    return {name: (ran, missed - ran) for name, (ran, missed) in lines.items() if (build / "source" / name).is_file()}
+
+
 def read_lines(build: Path, profiles: Path) -> Lines | None:
     """The lines that the recorded runs executed, or None when no run was recorded."""
+    if java(build):
+        return _jacoco_lines(build, profiles)
     recorded = sorted(profiles.glob("*.profraw"))
     if not recorded:
         return None

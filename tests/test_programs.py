@@ -82,3 +82,46 @@ def test_plugins_and_the_commit(tmp_path, monkeypatch):
     project = load_project(FIXTURES / "projects" / "toy")
     project.coverage_build = "make {commit}"
     assert project.meta("abc")["coverage_build"] == "make abc"
+
+
+JACOCO = """<report name="x"><package name="org/pharmgkb/pharmcat">
+<sourcefile name="PharmCAT.java"><line nr="1" mi="0" ci="4"/><line nr="2" mi="3" ci="0"/></sourcefile>
+<sourcefile name="Other.java"><line nr="1" mi="1" ci="0"/></sourcefile></package></report>"""
+
+
+def _java_build(tmp_path):
+    build = tmp_path / "coverage-programs" / "cat"
+    (build / "bin").mkdir(parents=True)
+    (build / "jacoco").mkdir()
+    (build / "jacoco/options").write_text("includes=org.pharmgkb.*\n")
+    (build / "source/org/pharmgkb/pharmcat").mkdir(parents=True)
+    (build / "source/org/pharmgkb/pharmcat/PharmCAT.java").write_text("class PharmCAT {\n}\n")
+    (build / "start").write_text("java -jar pharmcat.jar\n")
+    return build
+
+
+def test_jacoco_lines_of_the_source_only(tmp_path, monkeypatch):
+    """A Java build records its lines with the JaCoCo agent, and only files that were copied are counted."""
+    build = _java_build(tmp_path)
+    profiles = tmp_path / "profiles"
+    profiles.mkdir()
+    (profiles / "7.exec").write_text("")
+    calls = []
+    monkeypatch.setattr(programs, "_run", lambda *command: calls.append([str(c) for c in command])
+                        or (profiles / "7.xml").write_text(JACOCO))
+    assert programs.read_lines(build, profiles) == {"org/pharmgkb/pharmcat/PharmCAT.java": ({1}, {2})}
+    assert str(build / "classes") in calls[0] and str(profiles / "7.exec") in calls[0]
+    assert programs.read_lines(build, tmp_path / "empty") is None
+
+
+def test_java_agent_and_start(tmp_path, monkeypatch):
+    """Each process writes a file of its own, and the build says how to start the programs once."""
+    build = _java_build(tmp_path)
+    profiles = tmp_path / "profiles"
+    env = programs.environment(build, profiles)
+    assert env["BIOFUZZ_PROGRAMS"] == str(build / "bin")
+    assert env["BIOFUZZ_JAVA"] == f"-javaagent:{build / 'jacoco/jacocoagent.jar'}=destfile={profiles}/{{pid}}.exec,append=true,includes=org.pharmgkb.*"
+    started = []
+    monkeypatch.setattr(programs.subprocess, "run", lambda command, **kw: started.append((command, kw["env"]["BIOFUZZ_JAVA"])))
+    programs.start_all(build, profiles)
+    assert started[0][0] == ["sh", "-c", "java -jar pharmcat.jar\n"] and "{pid}" not in started[0][1]

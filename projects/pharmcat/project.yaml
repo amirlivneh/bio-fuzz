@@ -5,8 +5,9 @@ repo: https://github.com/PharmGKB/PharmCAT
 branch: development
 # PharmCAT is a Java program, not a Python package. install.py builds the jar of the given commit and a small resident
 # server next to it, because starting the jar takes about three seconds and a harness runs hundreds of samples.
-# `biofuzz bisect` has no older versions to try, and there is no line coverage yet (that needs a JaCoCo build).
+# `biofuzz bisect` has no older versions to try. build_coverage.py makes a second build whose lines JaCoCo records.
 release_command: pharmcat-version
+coverage_build: python projects/pharmcat/build_coverage.py
 install:
   - python projects/pharmcat/install.py {commit}  # needs a JDK, version 17 or newer
 # One input runs PharmCAT once or twice, so the fuzzer sees a few inputs per second and needs more time between new results.

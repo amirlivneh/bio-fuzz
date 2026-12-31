@@ -315,7 +315,8 @@ class _Server:
     def __init__(self):
         self.pid = os.getpid()
         self.folder = tempfile.mkdtemp(prefix="pharmcat-", dir=WORK)
-        options = os.environ.get("BIOFUZZ_JAVA", "").split()
+        # ``{pid}`` lets each worker record its coverage in a file of its own (biofuzz/programs.py).
+        options = [x.replace("{pid}", str(self.pid)) for x in os.environ.get("BIOFUZZ_JAVA", "").split()]
         log = Path(self.folder) / "logback.xml"
         log.write_text('<configuration><root level="off"/></configuration>')  # PharmCAT writes a log file otherwise
         self.java = subprocess.Popen(

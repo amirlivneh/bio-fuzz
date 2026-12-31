@@ -442,7 +442,8 @@ the same commit ([`biofuzz/programs.py`](../biofuzz/programs.py)). It counts bcf
 
 PharmCAT is a Java program. `install.py` builds the jar of the commit under test and a small resident server next to it, because
 starting the jar takes about three seconds and a harness runs hundreds of patients. The fuzzer is steered by the drawn genes,
-options and kinds of result, because the Java code does not record its lines, and the dashboard shows no line coverage for it yet.
+options and kinds of result, because the Java code does not record its lines. The line coverage on the dashboard comes from a second
+build of the same branch, which the JaCoCo agent reads ([`build_coverage.py`](../projects/pharmcat/build_coverage.py)).
 The samples and the independent caller are in [`harnesses/pharmgen.py`](../projects/pharmcat/harnesses/pharmgen.py).
 
 | Target | What it checks |
