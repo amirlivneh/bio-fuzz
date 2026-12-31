@@ -287,6 +287,21 @@ def unit(v):
     return v / np.linalg.norm(v)
 
 
+def frame_limit(a0, a1, a2):
+    """The rounding error that ``coord_space`` may make for three atoms.
+
+    It takes the angle to the Z axis from ``arccos(z / r)``. Close to the axis the quotient rounds to nearly 1, so the
+    angle is off by up to 3e-8 radians. The error grows with the size of the coordinates, and again when the first atom
+    is close to the line through the other two.
+    """
+    a0, a1, a2 = (np.ravel(a)[:3] for a in (a0, a1, a2))
+    eps, line = np.finfo(float).eps, a2 - a1
+    length = np.linalg.norm(line)
+    angle = min(np.sqrt(6 * eps), 6 * eps / max(np.linalg.norm(line[:2]) / length, eps))
+    height = np.linalg.norm(np.cross(a0 - a1, line)) / length
+    return 1e-6 + 2 * angle * (length + np.linalg.norm(a1)) * (1 + np.linalg.norm(a0 - a1) / height)
+
+
 def mode_vectors(p):
     pts = p.floats(12, -20, 20).reshape(4, 3)
     op = p.pick(["angle", "dihedral", "rotaxis", "rotmat", "refmat", "coord_space", "homog", "spherical", "vector"])
@@ -361,7 +376,8 @@ def mode_vectors(p):
         moved = [(forward @ a).ravel() for a in acs]
         check(np.allclose(moved[1][:3], 0, atol=1e-6), "coord_space does not move the middle atom to the origin", "vectors: coord_space origin",
               [0, 0, 0], moved[1][:3].tolist())
-        check(abs(moved[2][0]) < 1e-6 and abs(moved[2][1]) < 1e-6 and moved[2][2] > 0, "coord_space does not put the third atom on the +Z axis",
+        limit = frame_limit(a0, a1, a2)
+        check(abs(moved[2][0]) < limit and abs(moved[2][1]) < limit and moved[2][2] > 0, "coord_space does not put the third atom on the +Z axis",
               "vectors: coord_space Z axis", "(0, 0, positive)", moved[2][:3].tolist())
         check(abs(moved[0][1]) < 1e-6, "coord_space does not put the first atom in the XZ plane", "vectors: coord_space XZ plane", 0.0, float(moved[0][1]))
         check(np.allclose(back @ forward, np.eye(4), atol=1e-6), "The reverse matrix of coord_space does not undo the forward matrix", "vectors: coord_space reverse")
@@ -422,7 +438,8 @@ def mode_vectors(p):
             forward, back = vectors.multi_coord_space(sets, 2, True)
             for k in range(2):
                 want = vectors.coord_space(*sets[k], True)
-                check(np.allclose(forward[k], want[0], atol=1e-6) and np.allclose(back[k], want[1], atol=1e-6), "multi_coord_space gives other matrices than coord_space "
+                limit = frame_limit(*sets[k])
+                check(np.allclose(forward[k], want[0], atol=limit) and np.allclose(back[k], want[1], atol=limit), "multi_coord_space gives other matrices than coord_space "
                       "for the same three atoms", "vectors: multi_coord_space", np.asarray(want[0]).tolist(), forward[k].tolist())
     if p.remaining() and p.int(0, 2) == 2:  # after all other draws, so that saved inputs decode as before
         half_turn(p)
