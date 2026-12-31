@@ -151,7 +151,7 @@ def named_palette(p, gen, s):
     s.run(f"by_uid = pydicom.pixels.processing.apply_color_lut(index, palette='1.2.840.10008.1.5.{PALETTES[name]}')  # the UID of this palette in PS3.6, annex B")
     s.run("from pydicom.data import get_palette_files", f"palette = pydicom.dcmread(get_palette_files({name.replace('_', '').lower() + '.dcm'!r})[0])")
     s.check("str(palette.SOPInstanceUID)", f"1.2.840.10008.1.5.{PALETTES[name]}", "A palette file has the UID of another palette", "palette: file", WHY)
-    s.check("bool(np.array_equal(by_name, by_uid))", True, "apply_color_lut uses another palette than the one it is asked for by name", "palette: name", WHY)
+    s.check("int((by_name != by_uid).sum())  # values that differ", 0, "apply_color_lut uses another palette than the one it is asked for by name", "palette: name", WHY)
 
 
 def lut_item(p, gen, s, pixels, bits, sequence):

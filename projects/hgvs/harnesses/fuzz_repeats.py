@@ -63,7 +63,13 @@ def test_one_input(data: bytes) -> None:
     harness.code("mapper = AssemblyMapper(data)", f"display = PrettyPrint(data, mapper{''.join(f', {k}={v}' for k, v in options.items())})",
                  f"result = display.display(parse({text!r}), {gene.ac!r})", "print(result)", imports=["from hgvs.pretty.prettyprint import PrettyPrint"])
     mapper = AssemblyMapper(source)
-    shown = PrettyPrint(source, mapper, **options).display(parse(text), gene.ac)
+    try:
+        shown = PrettyPrint(source, mapper, **options).display(parse(text), gene.ac)
+    except TypeError as e:
+        # The offset of a place in an intron is None. It is compared in several lines, and all of them are one finding.
+        harness.check(gene.type == "c" or "NoneType" not in str(e), f"PrettyPrint cannot show a variant of the non-coding transcript {gene.ac}: TypeError", check="display: non-coding transcript",
+                      got=f"TypeError: {e}", why="Nobody can look at the variants of this transcript, because the display ends with an error.")
+        raise
     want = g.spliced(gene.genome, edit)
     lines = dict(re.findall(r"^(\S+) *: ?(.*)$", shown, re.M))
     change = lines.get("ref>alt")
