@@ -149,6 +149,7 @@ input, or a bug that only empty, tiny or contrived input shows. These causes wer
 | The program aligns to the left and to the right of a start point, and a gap around this point costs its opening price twice, so the score in repeats is slightly too low: BLAST+ | Accept a score that is lower by exactly one gap opening when the alignment has a gap of two or more letters. Every other difference still fails. See `gap_paid_twice` in `projects/blast/harnesses/fuzz_table.py` |
 | A piece of another repeat lies inside a hit but pairs other letters, so the check takes the wrong starting score: `-subject_besthit` in BLAST+ | Accept only pieces whose letter pairs are part of the alignment. See `best_piece` in `projects/blast/harnesses/blastgen.py` |
 | A setting far above its default lets a weak alignment run on into another repeat and hide the better one: `-evalue` with `-xdrop_gap 1000` in BLAST+ | Before the report, repeat both searches with the default setting. Report the loss only when it is there too. See `without_drop_offs` in `projects/blast/harnesses/blastgen.py` |
+| A file reader runs for minutes only when two numbers of one header are damaged together: entries of 0 bytes, and billions of them | Skip this combination, and still test each damaged number alone. See `endless_abi` in `projects/biopython/harnesses/filefuzz.py` |
 
 The daily review closes such issues and fixes their harness: [Reviewing new issues](issue-review.md).
 

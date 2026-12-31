@@ -54,6 +54,8 @@ def plausible(fmt, body: bytes) -> bool:
     name = (fmt[-1] if isinstance(fmt, tuple) else str(fmt)).lower()
     if promises_too_much(fmt, body):
         return False
+    if name in ("abi", "abi-trim") and endless_abi(body):
+        return False
     if name in BINARY:
         return True
     if CONTROL.search(body) or (LONG_NUMBER.search(body) and not name.startswith(DIGITS_AS_LETTERS)):
@@ -67,7 +69,7 @@ def promises_too_much(fmt, body: bytes) -> bool:
     """True when the file says that it holds far more than it has room for."""
     name = (fmt[-1] if isinstance(fmt, tuple) else str(fmt)).lower()
     if name in ("abi", "abi-trim"):
-        return not plausible_abi(body)
+        return not plausible_abi(body) and not endless_abi(body)
     if name == "twobit":
         return not plausible_twobit(body)
     return name.startswith("phylip") and not plausible_phylip(body)
@@ -118,6 +120,19 @@ def plausible_abi(body: bytes) -> bool:
             if items > len(body) or length > len(body):
                 return False
     return True
+
+
+def endless_abi(body: bytes) -> bool:
+    """True when the directory of an ABIF file has entries of 0 bytes, and more of them than the file has bytes.
+
+    The reader then reads one entry up to four billion times. A real entry has 28 bytes, so this takes two
+    damaged numbers in one header. With one damaged number, or in a file that was cut short, the reader soon
+    stops with an error, and `promises_too_much` still tests that.
+    """
+    if len(body) < 22:
+        return False
+    size, count = struct.unpack_from(">HI", body, 16)
+    return size == 0 and count > len(body)
 
 
 def plausible_twobit(body: bytes) -> bool:
