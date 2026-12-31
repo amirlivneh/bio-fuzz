@@ -29,6 +29,11 @@ def in_words(r: bg.Record, i: int, tag: str):
     return {} if tag in ("AD", "PL") else text
 
 
+def has_value(sample: dict[str, str], nothing: str) -> bool:
+    """Whether a sample has more than a line that its file does not have. ``nothing`` is the genotype of such a line."""
+    return sample["GT"] != nothing or any(x.strip(".,") for tag, x in sample.items() if tag != "GT")
+
+
 def longer(r: bg.Record, ref: str) -> bg.Record:
     """The record with a longer REF: the same letters follow each allele."""
     return bg.Record(r.chrom, r.pos, r.id, ref, [a + ref[len(r.ref):] for a in r.alts], r.qual, r.filter, r.info, r.samples)
@@ -95,6 +100,12 @@ def merge(p, folder, names, files) -> None:
             alts = [set(longer(r, m.ref).alts) if (m.chrom, m.pos) == (r.chrom, r.pos) and len(m.ref) >= len(r.ref) else {"?"} for m in merged.records]
             rows = [k for k, m in enumerate(merged.records) if alts[k] <= set(m.alts)]
             rows = [k for k in rows if alts[k] == set(merged.records[k].alts)] or rows  # C>T and C>A,T can stay in two lines
+            if len(rows) > 1:  # -m none can put T>A in the line TA>AA,AG of another file: the right line has the values of the samples
+                if not any(has_value(s, "./.") for s in r.samples):
+                    return  # nothing tells which line it is
+                nothing = "0/0" if zero else "./."
+                filled = [k for k in rows if any(has_value(s, nothing) for s in merged.records[k].samples[first:first + len(v.samples)])]
+                rows = filled or rows
             if len(rows) != 1:
                 folder.check(False, f"The line {r.chrom}:{r.pos} {r.ref}>{','.join(r.alts)} is in {len(rows)} lines after bcftools merge", check="merge: lines", expected=1, got=len(rows), why=WHY, show=show)
             used.add(rows[0])

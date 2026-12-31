@@ -69,7 +69,8 @@ def test_one_input(data: bytes) -> None:
         harness.code(f"result = str(mapper.{method}(parse({source_name!r}), {args[0]!r}))", "print(result)")
         got = str(getattr(mapper, method)(parse(source_name), *args))
         cause = f"ranges: {method}"
-        if got != want and unknown != "none" and re.sub(r"(\(.*?\))_(\(.*?\))", r"\2_\1", got) == want:
+        # The two halves change places when their limits have the same nearest base, with or without a question mark.
+        if got != want and re.sub(r"(\(.*?\))_(\(.*?\))", r"\2_\1", got) == want:
             cause = "ranges: order of the limits next to a question mark"
         elif got != want and {low, high} & set(spots):
             cause = "ranges: limit at an end of the transcript"
