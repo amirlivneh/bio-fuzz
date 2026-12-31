@@ -1,0 +1,28 @@
+name: pharmcat
+display_name: PharmCAT
+description: Reads a patient's variants, calls the pharmacogenes, and reports the drug recommendations of CPIC, DPWG and the FDA. Written in Java.
+repo: https://github.com/PharmGKB/PharmCAT
+branch: development
+# PharmCAT is a Java program, not a Python package. install.py builds the jar of the given commit and a small resident
+# server next to it, because starting the jar takes about three seconds and a harness runs hundreds of samples.
+# `biofuzz bisect` has no older versions to try, and there is no line coverage yet (that needs a JaCoCo build).
+release_command: pharmcat-version
+install:
+  - python projects/pharmcat/install.py {commit}  # needs a JDK, version 17 or newer
+# One input runs PharmCAT once or twice, so the fuzzer sees a few inputs per second and needs more time between new results.
+targets:
+  gene_calls: {plateau_seconds: 3600, timeout: 120}
+  lowest_function: {plateau_seconds: 3600, timeout: 120}
+  recommendations: {plateau_seconds: 3600, timeout: 120}
+  same_sample: {plateau_seconds: 3600, timeout: 120}
+known_issues: []
+known_when_written:
+  # Seen in the first local runs of these harnesses, on PharmCAT 3.5.1.
+  # An outside call that gives only a phenotype or an activity score for DPYD or RYR1 is dropped: the report holds no result.
+  - {match: "^wrong result: gene result: DPYD or RYR1 without a diplotype$", how: local run, targets: [recommendations]}
+  # A patient with HLA-B *15:11 gets no DPWG recommendation for carbamazepine: PharmCAT asks about three HLA-B alleles only.
+  - {match: "^wrong result: recommendations for HLA-B \\*15:11$", how: local run, targets: [recommendations]}
+  # A phenotype written in lower case keeps its spelling for every gene result that is not a metabolizer, so nothing matches it.
+  - {match: "^wrong result: gene result: spelling of the phenotype$", how: local run, targets: [recommendations]}
+  # An HLA diplotype with one of its phenotypes loses the gene results of the other alleles, so recommendations go missing.
+  - {match: "^wrong result: gene result: HLA diplotype with its phenotype$", how: local run, targets: [recommendations]}

@@ -6,7 +6,7 @@ OSS-Fuzz.
 **[Coverage dashboard](https://amirlivneh.github.io/bio-fuzz/)**: line coverage, corpus growth
 and open issues for every project, updated after each fuzzing run.
 
-bio-fuzz continuously fuzzes life-science libraries, such as chemprop, MONAI, Biopython, anndata, Scanpy, ESM, Biotite, scikit-bio, BLAST+, PyMedPhys, hgvs, bcftools and pydicom,
+bio-fuzz continuously fuzzes life-science libraries, such as chemprop, MONAI, Biopython, anndata, Scanpy, ESM, Biotite, scikit-bio, BLAST+, PyMedPhys, hgvs, bcftools, pydicom and PharmCAT,
 to find wrong results as well as crashes and hangs. Each harness checks its output against an independent
 calculation or a known property, such as a rotated input giving a matching output. It fuzzes each
 API's settings and parameters together with its input data, and it files a GitHub issue for each
@@ -29,6 +29,7 @@ finding.
 | [`hgvs`](projects/hgvs) | [biocommons/hgvs](https://github.com/biocommons/hgvs) `main` | [Verified issues](https://github.com/amirlivneh/bio-fuzz/issues?q=is%3Aissue+is%3Aopen+label%3A%22project%3A+hgvs%22+label%3A%22triage%3A+llm-verified%22%2C%22triage%3A+human-verified%22) |
 | [`bcftools`](projects/bcftools) | [samtools/bcftools](https://github.com/samtools/bcftools) `develop` | [Verified issues](https://github.com/amirlivneh/bio-fuzz/issues?q=is%3Aissue+is%3Aopen+label%3A%22project%3A+bcftools%22+label%3A%22triage%3A+llm-verified%22%2C%22triage%3A+human-verified%22) |
 | [`pydicom`](projects/pydicom) | [pydicom/pydicom](https://github.com/pydicom/pydicom) `main` | [Verified issues](https://github.com/amirlivneh/bio-fuzz/issues?q=is%3Aissue+is%3Aopen+label%3A%22project%3A+pydicom%22+label%3A%22triage%3A+llm-verified%22%2C%22triage%3A+human-verified%22) |
+| [`pharmcat`](projects/pharmcat) | [PharmGKB/PharmCAT](https://github.com/PharmGKB/PharmCAT) `development` | [Verified issues](https://github.com/amirlivneh/bio-fuzz/issues?q=is%3Aissue+is%3Aopen+label%3A%22project%3A+pharmcat%22+label%3A%22triage%3A+llm-verified%22%2C%22triage%3A+human-verified%22) |
 
 What each target checks: [docs/targets.md](docs/targets.md).
 

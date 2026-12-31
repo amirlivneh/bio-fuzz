@@ -438,3 +438,16 @@ the same commit ([`biofuzz/programs.py`](../biofuzz/programs.py)). It counts bcf
 | `luts` | palettes (plain, segmented, by name), modality, VOI and presentation tables, windows and color conversion vs the formulas of PS3.3 and ITU-T T.871 |
 | `waveforms_overlays` | ECG samples in raw form and in their unit; overlay drawings, vs the arrays that were packed |
 | `fileset` | DICOMDIR file sets: the images, their patients, studies and series, and the files on the disk after adding, removing, writing, reading and copying |
+**PharmCAT**:
+
+PharmCAT is a Java program. `install.py` builds the jar of the commit under test and a small resident server next to it, because
+starting the jar takes about three seconds and a harness runs hundreds of patients. The fuzzer is steered by the drawn genes,
+options and kinds of result, because the Java code does not record its lines, and the dashboard shows no line coverage for it yet.
+The samples and the independent caller are in [`harnesses/pharmgen.py`](../projects/pharmcat/harnesses/pharmgen.py).
+
+| Target | What it checks |
+| --- | --- |
+| `gene_calls` | The named alleles that the `Named Allele Matcher` finds in a VCF file, and their scores, vs a caller written from Named Allele Matcher 101: phased, unphased and phase-set data, missing positions, wobbles, one and two gene copies, all matches (`-ma`) or the best ones, and the NAT2 priority list |
+| `lowest_function` | DPYD and RYR1, the genes called from the function of single variants: the activity score and the phenotype of the report vs the two variants with the lowest function (per strand when the data is phased), the malignant hyperthermia variants of RYR1 first, and HapB3 read from its intronic variant |
+| `recommendations` | Gene results and drug recommendations for calls from another tool (`-po`): the phenotype, activity score and lookup key of a diplotype, phenotype or activity score, and every CPIC, DPWG and FDA recommendation of the report vs an independent lookup in PharmCAT's own guidance data |
+| `same_sample` | The same patient written in other ways: the chromosomes in another order, the two strands of phased data swapped, every ALT allele of the definition listed, a second patient in the file, one gene alone, and the three steps run one after another (`-matcher`, `-phenotyper -pi`, `-reporter -ri`) vs one run |
