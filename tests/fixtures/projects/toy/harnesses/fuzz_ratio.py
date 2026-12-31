@@ -18,6 +18,8 @@ def test_one_input(data: bytes) -> None:
     a, b = p.int(0, 3), p.int(0, 3)
     harness.note("ratio input", f"{a}/{b}")
     toylib.ratio(f"{a}/{b}")
+    with harness.rejects(strict=True):  # a crash on a line of the library is no refusal
+        toylib.positive(None if p.int(0, 3) == 3 else 1)
 
 
 if __name__ == "__main__":

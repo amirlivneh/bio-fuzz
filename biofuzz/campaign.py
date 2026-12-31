@@ -475,7 +475,7 @@ def _merge_native(findings: Path, rec: dict) -> None:
     path = findings / f"finding-{hashlib.sha1(bugs.identity(rec).encode()).hexdigest()[:12]}.json"
     if path.exists():
         old = json.loads(path.read_text())
-        hits, found = old.get("hits", 1) + 1, search.merge(old.get("found"), rec.get("found"))
+        hits, found = old.get("hits", 1) + rec.get("hits", 1), search.merge(old.get("found"), rec.get("found"))
         old = bugs.combine(old, rec)
         path.write_text(json.dumps({**old, "hits": hits, "found": found}, indent=1))
     else:
@@ -683,45 +683,76 @@ def _merge_worker_findings(findings: Path) -> None:
         shutil.rmtree(wdir, ignore_errors=True)
 
 
+def _replay_finding(project: Project, target: str, rec: dict) -> tuple[dict | None, str, int | None]:
+    """Replay the input of a finding alone: what it shows (None when it passes), stderr and the exit code (None: it did not end)."""
+    unit = int(project.option(target, "timeout", 25))
+    env = _env(project, target, None)
+    env["BIOFUZZ_HANG_SECONDS"] = str(unit)
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp) / "input.bin"
+        src.write_bytes(base64.b64decode(rec["input_b64"]))
+        try:
+            res = _run_captured([sys.executable, str(project.harness(target)), "--finding", str(src)], env, timeout=unit * 3 + 60)
+        except subprocess.TimeoutExpired:
+            return None, "", None
+    again = None
+    if res.returncode == 1 and "{" in res.stdout:
+        try:
+            again = json.loads(res.stdout[res.stdout.index("{"):])
+        except json.JSONDecodeError:
+            pass
+    return again, res.stderr, res.returncode
+
+
 def confirm_findings(project: Project, target: str, findings: Path, run: dict) -> None:
-    """Keep a finding only if a plain replay of its input alone fails the same way.
+    """Keep a finding only if a plain replay of its input alone fails too, and describe it as the replay does.
 
     A hang can cross the time limit on a busy machine and finish in a second alone. A wrong result
     or a crash can depend on state that earlier inputs left in the same process: issue 95 came from
     ids that one Mauve file left for the next. Such an input is counted as unreproduced instead of
     filed, because the open-issue check, which replays it alone, would close and reopen its issue.
+
+    The same failure can look different while fuzzing: Atheris turns ``x > 0`` into ``0 < x``, which changes the
+    message, and Numba code runs as Python. The replay runs the project as users do, and the open-issue check
+    sees the same, so its record is the one to file. When it names another bug, a second replay must agree.
     """
     for path in sorted(findings.glob("finding-*.json")):
         rec = json.loads(path.read_text())
         kind = rec.get("kind")
         if kind not in ("hang", "wrong-result", "crash"):
             continue
-        unit = int(project.option(target, "timeout", 25))
-        env = _env(project, target, None)
-        env["BIOFUZZ_HANG_SECONDS"] = str(unit)
-        with tempfile.TemporaryDirectory() as tmp:
-            src = Path(tmp) / "input.bin"
-            src.write_bytes(base64.b64decode(rec["input_b64"]))
-            try:
-                res = _run_captured([sys.executable, str(project.harness(target)), "--finding", str(src)], env, timeout=unit * 3 + 60)
-                out, err, rc = res.stdout, res.stderr, res.returncode
-            except subprocess.TimeoutExpired:
-                continue  # it did not even end: keep it
-        again = None
-        if rc == 1 and "{" in out:
-            try:
-                again = json.loads(out[out.index("{"):])
-            except json.JSONDecodeError:
-                again = None
+        again, err, rc = _replay_finding(project, target, rec)
+        if rc is None:
+            continue  # it did not even end: keep it
         if kind == "hang":
             pick = hang_pick(project, err) if rc == 1 and not again else None
             if again and again.get("kind") == "hang" or pick or rc in harness.OOM_EXITS:
                 continue
-        elif again and bugs.identity(again) == bugs.identity(rec):
-            continue
+        if again:
+            same = bugs.identity(again) == bugs.identity(rec)
+            if not same:
+                second = _replay_finding(project, target, rec)[0]
+                same = second is not None and bugs.identity(second) == bugs.identity(again)
+            if same:
+                _describe_as(path, rec, again)
+                continue
+            print(f"{rec['signature']}: each replay alone fails in another way; not a finding", flush=True)
+        else:
+            print(f"{rec['signature']}: the input passes when replayed alone; not a finding", flush=True)
         run["unreproduced"][kind] = run["unreproduced"].get(kind, 0) + rec.get("hits", 1)
-        print(f"{rec['signature']}: the input passes when replayed alone; not a finding", flush=True)
         path.unlink()
+
+
+def _describe_as(path: Path, rec: dict, again: dict) -> None:
+    """Put the record of the replay in place of the one from fuzzing. A finding that proves to be another known one joins it."""
+    new = {**again, **{k: rec[k] for k in ("hits", "found", "note") if k in rec}}
+    if bugs.identity(again) == bugs.identity(rec):
+        variants = {sig: data for sig, data in (rec.get("variants") or {}).items() if sig != again["signature"]}
+        path.write_text(json.dumps({**new, "variants": variants} if variants else new, indent=1))
+        return
+    print(f"{rec['signature']}: replayed alone, it is {again['signature']}", flush=True)
+    path.unlink()
+    _merge_native(path.parent, new)
 
 
 def minimize_findings(project: Project, target: str, findings: Path, total_seconds: int = 600) -> None:

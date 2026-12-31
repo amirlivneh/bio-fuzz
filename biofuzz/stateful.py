@@ -47,7 +47,6 @@ operation.
 from __future__ import annotations
 
 import random
-import traceback
 from typing import Any, Callable
 
 from . import harness
@@ -136,7 +135,7 @@ def _check(m: Machine, name: str, outcome: str | None) -> None:
         except (harness.WrongResult, harness.Hang):
             raise
         except Exception as exc:
-            frames = traceback.extract_tb(exc.__traceback__)
+            frames = harness.frames_of(exc)
             if not any(harness._is_target_frame(f.filename) for f in frames):
                 raise  # a mistake in the harness
             # The project fails when the state is only read. That is a broken state, also when the

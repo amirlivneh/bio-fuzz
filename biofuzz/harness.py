@@ -265,7 +265,7 @@ def is_refusal(exc: BaseException) -> bool:
     while exc.__cause__ is not None and id(exc) not in seen:
         seen.add(id(exc))
         exc = exc.__cause__
-    frames = traceback.extract_tb(exc.__traceback__)
+    frames = frames_of(exc)
     if not frames:
         return True
     f = frames[-1]
@@ -478,6 +478,16 @@ def _is_harness_frame(filename: str) -> bool:
     return "/harnesses/" in filename.replace("\\", "/")
 
 
+def frames_of(exc: BaseException) -> list[traceback.FrameSummary]:
+    """The traceback without the frame that bio-fuzz puts under each comparison while fuzzing (:func:`_free_comparisons`).
+
+    With that frame, ``None > 0`` on a line of the project looks like an error that a library raised:
+    :class:`rejects` took it for a refusal, and the crash did not match its own replay, which has no such frame.
+    """
+    here = frames_of.__code__.co_filename
+    return [f for f in traceback.extract_tb(exc.__traceback__) if (f.filename, f.name) != (here, "freeing")]
+
+
 def message_class(exc: BaseException, limit: int = 80) -> str:
     """The first line of an exception message with its data-dependent parts replaced.
 
@@ -511,7 +521,7 @@ def classify(exc: BaseException) -> tuple[str, str]:
     if isinstance(exc, WrongResult):
         return "wrong-result", f"wrong result: {exc.check}"
     if isinstance(exc, Hang):
-        frames = [(f.filename, f.name) for f in traceback.extract_tb(exc.__traceback__)]
+        frames = [(f.filename, f.name) for f in frames_of(exc)]
         target = [f for f in stable_frames(exc.samples) if _is_target_frame(f[0])]
         target = target or [f for f in frames if _is_target_frame(f[0])]
         f = (target or frames)[-1] if frames else None
@@ -522,7 +532,7 @@ def classify(exc: BaseException) -> tuple[str, str]:
     while exc.__cause__ is not None and id(exc) not in seen:
         seen.add(id(exc))
         exc = exc.__cause__
-    frames = traceback.extract_tb(exc.__traceback__)
+    frames = frames_of(exc)
     name = type(exc).__name__
     if isinstance(exc, WrongResult):
         return "wrong-result", f"wrong result: {exc.check}"
@@ -555,7 +565,7 @@ def bug_key(exc: BaseException) -> str:
     while exc.__cause__ is not None and id(exc) not in seen:
         seen.add(id(exc))
         exc = exc.__cause__
-    frames = traceback.extract_tb(exc.__traceback__)
+    frames = frames_of(exc)
     f = ([f for f in frames if _is_target_frame(f.filename)] or [f for f in frames if _is_harness_frame(f.filename)] or frames)[-1]
     library = bugs.library_name(frames[-1].filename, frames[-1].name) if frames[-1] is not f else ""
     return bugs.crash_key(where, f.line or "", library, str(exc))
@@ -580,7 +590,7 @@ def is_validation(exc: BaseException) -> bool:
     while exc.__cause__ is not None and id(exc) not in seen:
         seen.add(id(exc))
         exc = exc.__cause__
-    frames = traceback.extract_tb(exc.__traceback__)
+    frames = frames_of(exc)
     if not frames or isinstance(exc, (AssertionError, WrongResult)) or not str(exc).strip():
         return False
     f = frames[-1]

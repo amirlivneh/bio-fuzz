@@ -1,5 +1,6 @@
 """End to end on a toy project: findings are recorded, a native crash is survived, fuzzing goes on."""
 
+import hashlib
 import json
 from types import SimpleNamespace
 from unittest import mock
@@ -19,6 +20,8 @@ def test_campaign_keeps_going_past_bugs_and_native_crash(tmp_path):
     sigs = {f["signature"]: f for f in stats["findings"]}
     assert "wrong result: double" in sigs
     assert any(s.startswith("ZeroDivisionError in toylib/__init__.py:ratio") for s in sigs)
+    # an error in a comparison is found, and described as users see it, not as Atheris rewrites it
+    assert "TypeError in toylib/__init__.py:positive: '>' not supported between instances of 'NoneType' and 'int'" in sigs
     # the seed that aborts the process is recorded, quarantined, and fuzzing restarts
     native = [s for s in sigs if s.startswith("native crash")]
     assert native and "toylib/__init__.py:crash" in native[0]
@@ -69,6 +72,43 @@ def test_coverage_survives_repeated_stops_after_the_same_save(tmp_path):
     executed = set(next(v for k, v in files.items() if k.endswith("toylib/__init__.py"))["executed"])
     source = (FIXTURES / "projects" / "toy" / "harnesses" / "toylib" / "__init__.py").read_text().splitlines()
     assert next(i for i, s in enumerate(source, 1) if "return 15" in s) in executed  # the input after the stops
+
+
+def _confirm(tmp_path, monkeypatch, found: list[dict], replays: dict[str, list]) -> tuple[dict, dict]:
+    """Confirm findings whose replays show ``replays``, by signature. Returns the findings left, by signature, and the unreproduced ones."""
+    findings = tmp_path / "findings"
+    findings.mkdir()
+    for rec in found:
+        name = hashlib.sha1(rec["bug"].encode()).hexdigest()[:12]
+        (findings / f"finding-{name}.json").write_text(json.dumps({"kind": "crash", "input_len": 1, "input_b64": "YQ==", **rec}))
+
+    def replay(_project, _target, rec):
+        again = replays[rec["signature"]].pop(0)
+        return again and {"kind": "crash", "input_len": 1, "input_b64": "YQ==", **again}, "", 1 if again else 0
+
+    monkeypatch.setattr(campaign, "_replay_finding", replay)
+    run = {"unreproduced": {}}
+    campaign.confirm_findings(None, "t", findings, run)
+    left = [json.loads(p.read_text()) for p in findings.glob("finding-*.json")]
+    return {f["signature"]: f for f in left}, run["unreproduced"]
+
+
+def test_a_finding_is_described_as_its_replay_shows_it(tmp_path, monkeypatch):
+    left, dropped = _confirm(tmp_path, monkeypatch, [{"signature": "0 < x", "bug": "k", "hits": 5, "variants": {"x > 0": "Yg==", "v": "Yw=="}}],
+                             {"0 < x": [{"signature": "x > 0", "bug": "k"}]})
+    assert not dropped and left["x > 0"]["hits"] == 5 and left["x > 0"]["variants"] == {"v": "Yw=="}
+
+
+def test_a_finding_that_replays_as_another_bug_needs_two_equal_replays(tmp_path, monkeypatch):
+    a, b = {"signature": "a", "bug": "a"}, {"signature": "b", "bug": "b"}
+    left, dropped = _confirm(tmp_path, monkeypatch, [{**a, "hits": 2}, {**b, "hits": 3}], {"a": [b, b], "b": [b, b]})
+    assert not dropped and list(left) == ["b"] and left["b"]["hits"] == 5  # one bug, one finding
+
+
+def test_a_finding_is_dropped_when_it_passes_or_changes_with_each_replay(tmp_path, monkeypatch):
+    a, b, c, d = ({"signature": s, "bug": s} for s in "abcd")
+    left, dropped = _confirm(tmp_path, monkeypatch, [{**a, "hits": 2}, {**b, "hits": 1}], {"a": [None], "b": [c, d]})
+    assert not left and dropped == {"crash": 3}
 
 
 def test_every_harness_is_executable():

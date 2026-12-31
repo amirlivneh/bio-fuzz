@@ -84,6 +84,8 @@ The first such targets are `lifecycle` and `sparse_lifecycle` (anndata) and `wor
 * A hang is filed only if the input still hangs when replayed alone, without instrumentation, at
   half the time limit. The open-issue check replays at a quarter of the limit. An input near the
   line then keeps its issue open, instead of closing and reopening as the runner's load changes.
+* A wrong result or a crash is filed as its replay alone shows it, because fuzzing can change a message
+  (Atheris runs `x > 0` as `0 < x`). When the replay shows another bug, a second replay must agree.
 * A finding that already has an open issue only updates that issue. Jobs fail only when a harness
   itself is broken, never because of findings.
 * A known bug that hides deeper code can be switched off in its harness (for example, chemprop's

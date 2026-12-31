@@ -14,6 +14,10 @@ def double(x: int) -> int:
     return 2 * x
 
 
+def positive(x) -> bool:
+    return x > 0  # bug: TypeError for None; Atheris runs it as 0 < x
+
+
 def crash(data: bytes) -> None:
     if data.startswith(b"ABORT"):
         os.abort()  # a native crash Python cannot catch
