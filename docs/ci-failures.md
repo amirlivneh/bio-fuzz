@@ -70,6 +70,7 @@ so that the next check skips the run.
 | Many "out-of-memory" restarts in a target that compares arrays | Atheris 3.1.0 never frees the result of a comparison in instrumented code | The harness drops the extra reference (`_free_comparisons`) |
 | Many "out-of-memory" restarts in a target with saliency maps | A circle through PyTorch's C++ code keeps every network in memory | Break the circle after each input (`projects/monai/harnesses/saliency.py`) |
 | Many "out-of-memory" restarts on inputs of a few bytes | A damaged file gives a huge number of atoms, and the project makes room for them | The harness skips such a file (`promises_too_much`) |
+| `deploy` fails with "Artifact could not be deployed ... total size is less than 10GB" | GitHub Pages counts the size before compression. The coverage pages of all projects had 11.2 GB | `dashboard/build.py` removes unneeded markup from the pages and warns above 8.5 GB |
 
 Add a row for each new cause.
 

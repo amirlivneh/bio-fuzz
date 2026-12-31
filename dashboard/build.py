@@ -25,6 +25,7 @@ import os
 import re
 import shutil
 import sys
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -35,6 +36,8 @@ STAT_KEYS = ("execs", "edges", "features", "corpus_files", "corpus_bytes", "line
              "line_pct", "lines_import", "lines_fuzzed", "lines_reachable", "reach_pct", "restarts", "wall_seconds",
              "seconds", "workers", "stopped_on_plateau", "unreproduced", "rss_growth_mb", "upstream_commit")
 GAP_FILES = 25
+COMPACTED = "compacted"  # empty file in a report whose pages are compact already
+MAX_SITE_BYTES = 10 * 10**9  # GitHub Pages refuses to deploy a larger site (size before compression)
 
 
 def load_projects_meta(root: Path) -> dict:
@@ -61,6 +64,32 @@ def remember_tests(artifacts: Path, site: Path) -> None:
         stats = json.loads(stats_path.read_text())
         search.remember(tests, stats, stats.get("time", ""))
     path.write_text(json.dumps(tests, separators=(",", ":")))
+
+
+def compact_page(html: str) -> str:
+    """The same coverage.py page without the markup that changes nothing on the screen (about a third of it)."""
+    html = re.sub(r'<span class="(?:nam|op|num)">([^<]*)</span>', r"\1", html)  # classes without a style
+    html = html.replace('<span class="r"></span></p>', "</p>")  # the empty right column
+    html = re.sub(r"(?<=[^>])&nbsp;</span></p>|(?<=</span>)&nbsp;</span></p>", "</span></p>", html)
+    return re.sub(r"\n {4,}(?=<p )", "\n", html)
+
+
+def compact_report(report: Path) -> None:
+    for page in report.glob("*.html"):
+        how = {"encoding": "utf-8", "errors": "surrogateescape"}  # C++ sources can hold other bytes
+        page.write_text(compact_page(page.read_text(**how)), **how)
+    (report / COMPACTED).touch()
+
+
+def compact_reports(site: Path) -> None:
+    """Compact the reports of this run, and those of earlier runs that are not compact yet."""
+    reports = [d for d in sorted(site.glob("coverage/*/*")) if d.is_dir() and not (d / COMPACTED).exists()]
+    with ProcessPoolExecutor() as pool:
+        list(pool.map(compact_report, reports))
+    size = sum(f.stat().st_size for f in site.rglob("*") if f.is_file())
+    print(f"site: {size / 1e9:.1f} GB, {len(reports)} reports compacted", file=sys.stderr)
+    if size > 0.85 * MAX_SITE_BYTES:
+        print(f"::warning::The dashboard has {size / 1e9:.1f} GB. GitHub Pages refuses more than 10 GB.", file=sys.stderr)
 
 
 def collect(artifacts: Path, site: Path) -> dict:
@@ -144,6 +173,7 @@ def main() -> None:
 
     remember_tests(args.artifacts, site)  # before this run joins history.json
     projects = collect(args.artifacts, site)
+    compact_reports(site)
     issues = open_issues(args.repo)
     meta = load_projects_meta(args.projects)
     for name, p in projects.items():
