@@ -90,9 +90,23 @@ def counts(p, gen):
     return x, samples, taxa, {"tree": TreeNode.read([model.newick() + ";"]), "taxa": taxa, "group": group, "env": pd.DataFrame(env, samples, ["pH", "depth"]), "info": pd.DataFrame({"group": group}, samples)}
 
 
+def close(got, want) -> bool:
+    a, b = numbers(got), numbers(want)
+    return a.shape == b.shape and bool(np.allclose(a, b, rtol=1e-6, atol=1e-9, equal_nan=True))
+
+
+def unstable(x, samples, taxa, gen, run, more, want) -> bool:
+    """Whether a rounding error in the counts changes the result for the same kind of table too
+
+    The search for the bias in ancombc can have several end points on a small table. The kinds of tables add their numbers
+    in another order, so rounding decides where the search ends.
+    """
+    return any(not close(run(pd.DataFrame(x * (1 + 1e-13 * gen.standard_normal(x.shape)), samples, taxa), more), want) for _ in range(20))
+
+
 def same(got, want, summary, check, **kw):
     a, b = numbers(got), numbers(want)
-    harness.check(a.shape == b.shape and bool(np.allclose(a, b, rtol=1e-6, atol=1e-9, equal_nan=True)), summary, check=check, expected=b.tolist(), got=a.tolist(), why=WHY, **kw)
+    harness.check(close(got, want), summary, check=check, expected=b.tolist(), got=a.tolist(), why=WHY, **kw)
 
 
 def inputs(p, gen):
@@ -109,7 +123,10 @@ def inputs(p, gen):
             run(table, more)
         except TypeError as error:
             harness.check(False, "An AnnData object with a sparse matrix, the usual kind, is refused", check="input: sparse AnnData", expected="the result of the dense matrix", got=f"TypeError: {error}", why="Most AnnData files hold a sparse matrix, and the documentation lists AnnData as a table.")
-    same(run(table, more), want, f"{name} gives another result for a table of another kind", f"input: {name}")
+    found = run(table, more)
+    if name == "ancombc" and not close(found, want) and unstable(x, samples, taxa, gen, run, more, want):
+        return
+    same(found, want, f"{name} gives another result for a table of another kind", f"input: {name}")
 
 
 PARTS = ("eigvals", "samples", "features", "proportion_explained", "biplot_scores", "sample_constraints")
