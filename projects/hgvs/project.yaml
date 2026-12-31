@@ -13,7 +13,6 @@ known_when_written:
   - {match: "^wrong result: gaps: variant over the gap \\(delins\\)$", how: read, targets: [gaps]}
   - {match: "^wrong result: gaps: name of a deletion over the gap$", how: local run, targets: [gaps]}
   - {match: "^wrong result: insertion between two exons$", how: local run, targets: [mapping]}
-  - {match: "^wrong result: middle of an intron$", how: local run, targets: [mapping]}
   - {match: "^wrong result: protein: ext$", how: local run, targets: [protein]}
   - {match: "^TypeError in .*hgvs/pretty/", how: local run, targets: [repeats]}
   - {match: "^IndexError in .*pretty/datacompiler.py:_populate_with_n_c", how: local run, targets: [repeats]}

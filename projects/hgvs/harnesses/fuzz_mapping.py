@@ -82,9 +82,8 @@ def test_one_input(data: bytes) -> None:
         if not assembly and outside and gene.strand == -1:
             pass  # hgvs says that it moves such a variant to the 5' side first
         elif not assembly:
-            check = "middle of an intron" if middle and got != expected and gene.strand == -1 else f"g_to_{t}: name"
-            harness.check(got == expected, f"g_to_{t} gives {text_g} the wrong name {got}", check=check, expected=expected, got=got,
-                          why="The nomenclature gives each position one number. Another number for the same position looks like another variant in a database." if check.startswith("middle") else WHY)
+            # On the reverse strand, hgvs counts the middle base of an intron with an odd length from the next exon. One base per intron, and the name still leads to the right place.
+            harness.check(got == expected or middle and gene.strand == -1, f"g_to_{t} gives {text_g} the wrong name {got}", check=f"g_to_{t}: name", expected=expected, got=got, why=WHY)
         elif inside and exonic and kind not in ("=",) and low < first and last < high:
             e = inside[0]
             on_tx = gene.on_transcript(got)

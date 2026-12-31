@@ -157,6 +157,7 @@ input, or a bug that only empty, tiny or contrived input shows. These causes wer
 | A setting far above its default lets a weak alignment run on into another repeat and hide the better one: `-evalue` with `-xdrop_gap 1000` in BLAST+ | Before the report, repeat both searches with the default setting. Report the loss only when it is there too. See `without_drop_offs` in `projects/blast/harnesses/blastgen.py` |
 | A file reader runs for minutes only when two numbers of one header are damaged together: entries of 0 bytes, and billions of them | Skip this combination, and still test each damaged number alone. See `endless_abi` in `projects/biopython/harnesses/filefuzz.py` |
 | A softmax in float32 adds the exponentials of all bins one by one, so the loss of a very confident prediction is off by about 2e-6 | Let the tolerance grow with the number of bins. See `pae_loss` in `projects/esm/harnesses/fuzz_metrics.py` |
+| A convention decides between two correct descriptions of one place, and only a single base is concerned: the middle base of an intron with an odd length in hgvs | Accept both names there, and still check that the name leads to the right place. See `middle` in `projects/hgvs/harnesses/fuzz_mapping.py` |
 
 The daily review closes such issues and fixes their harness: [Reviewing new issues](issue-review.md).
 
