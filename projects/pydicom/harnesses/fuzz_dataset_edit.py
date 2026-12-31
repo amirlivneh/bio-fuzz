@@ -88,7 +88,8 @@ def test_one_input(data: bytes) -> None:
             creator = p.pick(["BIO FUZZ 1.0", "OTHER 2.0"])
             s.run(f"block = ds.private_block(0x0099, {creator!r}, create=True)", f"block.add_new({number}, {vr!r}, {value!r})")
             blocks = {e.values[0]: t for t, e in model.items() if t >> 16 == 0x99 and t & 0xFFFF < 0x100}
-            place = blocks.get(creator) or 0x00990010 + len(blocks)
+            # A new creator takes the first free place, which can be that of a deleted one (PS3.5, section 7.8.1).
+            place = blocks.get(creator) or next(t for t in range(0x00990010, 0x00990100) if t not in model)
             model[place] = Element(place, "", "LO", [creator])
             tag = 0x00990000 | (place & 0xFF) << 8 | number
             model[tag] = Element(tag, "", vr, [value])

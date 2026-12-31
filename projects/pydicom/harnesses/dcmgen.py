@@ -406,6 +406,8 @@ def same_dataset(script: Script, name: str, model: list, summary: str, check: st
         expression, want, got, vr = found
         harness.code(f"print({expression})")
         harness.check(False, summary.format(vr=vr), check=check, expected=want, got=got, why=why)
+    # The comparison read every value, which converts the elements of a file. A later step can depend on that.
+    harness.code(f"_ = [element.value for element in {name}.iterall()]")
     harness.check(True, summary, check=check)
 
 

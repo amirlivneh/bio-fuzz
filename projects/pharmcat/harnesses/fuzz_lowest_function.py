@@ -17,6 +17,7 @@ from biofuzz import harness
 WHY = ("The DPYD activity score sets the fluorouracil dose, and the RYR1 phenotype says whether anaesthesia is safe. "
        "A wrong value here is a wrong dose for the patient.")
 HAPB3 = "c.1129-5923C>G, c.1236G>A (HapB3)"
+INTRONIC = "c.1129-5923C>G"  # the intronic variant alone
 INTRON, EXON = 97579893, 97573863  # rs75017182 and rs56038477, the two positions of HapB3
 PHASING = ["phased", "unphased", "homozygous"]
 
@@ -85,8 +86,10 @@ def test_one_input(data: bytes) -> None:
         sites.append(pg.Site(name, locus, used, bases[0], bases[1], phasing == "phased"))
 
     # What the two strands hold, by the rules of the documentation. HapB3 is read from the intronic variant, and from the exonic
-    # one only when the intronic one is missing, so "exon only" (the exonic variant alone) is not HapB3.
-    found = [[x for x in s if not (x == HAPB3 and places == "exon only")] for s in strands]
+    # one only when the intronic one is missing, so "exon only" (the exonic variant alone) is not HapB3. A file without the
+    # intronic position says nothing about the variant that has only this position.
+    unseen = {"exon only": HAPB3, "without the intron": INTRONIC}.get(places)
+    found = [[x for x in s if x != unseen] for s in strands]
 
     harness.note(f"{name} strands", " / ".join(" + ".join(s) or "Reference" for s in found))
     harness.feature("drawn", name, phasing, places, tuple(len(s) for s in found))
