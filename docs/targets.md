@@ -401,3 +401,22 @@ archive ([`hgvsgen.py`](../projects/hgvs/harnesses/hgvsgen.py)). The checks read
 | `transcripts` | Several transcripts of one gene: `relevant_transcripts`, `Projector`, gene symbols, genes on both X and Y; `Validator` with right and wrong letters |
 | `names` | Both parsers give equal variants; names are written as they were read, with every formatting option; `length_change` |
 | `repeats` | The text display around tandem repeats: the numbers of copies written out in letters are the change of the variant |
+
+**bcftools**:
+
+The harnesses draw a small genome and files of genetic variants, run the program on them and calculate the result themselves
+([`bcfgen.py`](../projects/bcftools/harnesses/bcfgen.py)). The program is built from the development branch. The fuzzer is steered by the
+options and the exit codes, because the program does not record its lines. The line coverage on the dashboard comes from a second build of
+the same commit ([`biofuzz/programs.py`](../biofuzz/programs.py)). It counts bcftools' own code, not HTSlib.
+
+| Target | What it checks |
+| --- | --- |
+| `norm` | Left alignment vs a second implementation; splitting, joining and atomizing keep the DNA of each chromosome copy; swapped REF letters and duplicates |
+| `consensus` | The sequence of one chromosome copy with `-H`, masks, marks and IUPAC codes, and the chain file, vs the variants applied in Python |
+| `csq` | The protein changes of substitutions, insertions and deletions in genes with several exons on both strands vs a translation of the changed gene |
+| `filter` | Expressions for `view`, `query`, `filter` and functions over samples vs the same conditions in Python; `-e` drops what `-i` keeps |
+| `merge` | `merge`, `isec` and `concat`: every sample keeps its genotypes and values, named by allele; sets of shared lines |
+| `annotate` | Regions and targets with each overlap mode, `sort`, values from tables, BED and VCF files, removed tags |
+| `stats` | `stats`, `gtcheck`, `+smpl-stats`, `+mendelian2`, `+trio-stats` and `+fill-tags` vs the same counts in Python |
+| `convert` | HAP, LEGEND and GEN files and back, `+tag2tag`, `+setGT`, and `view` with some of the samples and alleles |
+| `reads` | `mpileup` counts with quality limits and flags vs the drawn reads; `call` gives the known genotypes and indels for error-free reads |

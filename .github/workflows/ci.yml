@@ -71,6 +71,7 @@ jobs:
           - {project: blast, python: "3.12", shard: ""}
           - {project: hgvs, python: "3.12", shard: ""}
           - {project: pymedphys, python: "3.12", shard: ""}
+          - {project: bcftools, python: "3.12", shard: ""}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7

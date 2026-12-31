@@ -76,7 +76,8 @@ jobs:
           echo "$matrix" | python -m json.tool
           echo "batches=$(echo "$matrix" | jq -c '.batches')" >> "$GITHUB_OUTPUT"
           echo "batch_numbers=$(echo "$matrix" | jq -c '.batches | keys')" >> "$GITHUB_OUTPUT"
-          builds=$(for p in $(echo "$matrix" | jq -r '[.include[].project] | unique[]'); do biofuzz show "projects/$p"; done \
+          builds=$(echo "$matrix" | jq -r '[.include[] | {project, commit}] | unique[] | "\(.project) \(.commit)"' \
+            | while read -r p commit; do biofuzz show "projects/$p" --commit "$commit"; done \
             | jq -sc '[.[] | select(.coverage_build != "") | {project: .name, python, build: .coverage_build}]')
           echo "coverage_builds=$builds" >> "$GITHUB_OUTPUT"
           echo "runners=$RUNNERS" >> "$GITHUB_OUTPUT"

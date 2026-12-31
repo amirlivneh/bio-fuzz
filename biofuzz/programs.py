@@ -4,7 +4,7 @@ Fuzzing starts the programs that the project publishes, and those do not record 
 ``coverage_build`` command therefore builds the same release once more, with clang's source-based coverage, into
 ``coverage-programs/<project>/``:
 
-* ``bin/``: the programs, under the names of the released ones;
+* ``bin/``: the programs, under the names of the released ones, and their plugins in folders;
 * ``source/``: the source files that count as the project's own code;
 * ``root``: the folder where the source was compiled (the reports name files relative to it);
 * ``llvm``: the major version of LLVM that compiled them, because its tools must read the recorded data.
@@ -55,7 +55,7 @@ def _run(*command) -> str:
 def start_all(build: Path, profiles: Path) -> None:
     """Start every program without work to do. These lines run in every search, like the import of a Python package."""
     env = {**os.environ, **environment(build, profiles)}
-    for program in sorted((build / "bin").iterdir()):
+    for program in sorted(p for p in (build / "bin").iterdir() if p.is_file()):
         subprocess.run([str(program), "-version"], env=env, capture_output=True, timeout=START_SECONDS)
 
 
@@ -85,7 +85,7 @@ def read_lines(build: Path, profiles: Path) -> Lines | None:
         return None
     merged = profiles / "all.profdata"
     _run(_tool(build, "llvm-profdata"), "merge", "-sparse", "-failure-mode=all", "-o", merged, *recorded)
-    first, *others = sorted((build / "bin").iterdir())
+    first, *others = sorted(p for p in (build / "bin").rglob("*") if p.is_file())
     objects = [arg for program in others for arg in ("-object", program)]
     report = _run(_tool(build, "llvm-cov"), "export", "-format=lcov", f"-instr-profile={merged}", first, *objects)
     # The recorded files include the headers of other libraries, for their inline functions.

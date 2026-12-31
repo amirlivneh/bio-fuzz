@@ -60,3 +60,25 @@ def test_no_coverage_build_means_no_numbers(tmp_path, monkeypatch):
     project = load_project(FIXTURES / "projects" / "toy")
     project.release_command = "toy -version"
     assert campaign.measure_coverage(project, "ratio", tmp_path, tmp_path, tmp_path) == {}
+
+
+def test_plugins_and_the_commit(tmp_path, monkeypatch):
+    """llvm-cov reads the programs and their plugins; only the programs start on their own."""
+    build = _build(tmp_path)
+    (build / "bin/plugins").mkdir()
+    for name in ("tool", "plugins/one.so"):
+        (build / "bin" / name).write_text("")
+    profiles = tmp_path / "profiles"
+    profiles.mkdir()
+    (profiles / "0.profraw").write_text("")
+    calls = []
+    monkeypatch.setattr(programs, "_run", lambda *command: calls.append([str(c) for c in command]) or LCOV)
+    programs.read_lines(build, profiles)
+    assert {str(build / "bin/tool"), str(build / "bin/plugins/one.so")} <= set(calls[-1])
+    started = []
+    monkeypatch.setattr(programs.subprocess, "run", lambda command, **_: started.append(command[0]))
+    programs.start_all(build, profiles)
+    assert started == [str(build / "bin/tool")]
+    project = load_project(FIXTURES / "projects" / "toy")
+    project.coverage_build = "make {commit}"
+    assert project.meta("abc")["coverage_build"] == "make abc"

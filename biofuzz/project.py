@@ -115,7 +115,7 @@ class Project:
             "packages": self.packages,
             "python": self.python,
             "targets": self.targets,
-            "coverage_build": self.coverage_build,
+            "coverage_build": self.coverage_build.replace("{commit}", commit or self.branch),
             "install": [c.replace("{commit}", commit or self.branch) for c in self.install],
         }
 

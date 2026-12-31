@@ -65,7 +65,7 @@ jobs:
       - name: Look for a coverage build
         id: programs
         run: |
-          build=$(biofuzz show projects/${{ matrix.project }} | jq -r .coverage_build)
+          build=$(biofuzz show projects/${{ matrix.project }} --commit "${{ matrix.commit }}" | jq -r .coverage_build)
           if [ -n "$build" ]; then echo "key=programs-${{ matrix.project }}-$ImageOS-$($build --version)-" >> "$GITHUB_OUTPUT"; fi
 
       - name: Restore the coverage build

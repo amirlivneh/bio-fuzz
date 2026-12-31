@@ -1,0 +1,34 @@
+name: bcftools
+display_name: bcftools
+description: The standard programs for files of genetic variants (VCF and BCF), used in most studies of human disease, written in C.
+repo: https://github.com/samtools/bcftools
+branch: develop
+# bcftools is a program, not a Python package. The harnesses start the program that install.py builds from the development branch.
+release_command: bcftools --version
+coverage_build: python projects/bcftools/build_coverage.py {commit}  # the same commit, only for the line coverage after fuzzing
+packages: [bcftools]
+install:
+  - python projects/bcftools/install.py {commit}
+# Each input starts several programs, so the fuzzer sees few inputs per second and needs more time between new results.
+targets:
+  norm: {plateau_seconds: 1800, timeout: 120}
+  consensus: {plateau_seconds: 1800, timeout: 120}
+  csq: {plateau_seconds: 1800, timeout: 120}
+  filter: {plateau_seconds: 1800, timeout: 120}
+  merge: {plateau_seconds: 1800, timeout: 120}
+  annotate: {plateau_seconds: 1800, timeout: 120}
+  stats: {plateau_seconds: 1800, timeout: 120}
+  convert: {plateau_seconds: 1800, timeout: 120}
+  reads: {plateau_seconds: 1800, timeout: 120}
+known_issues: []
+known_when_written:
+  # Seen in random files on bcftools 552ac1d before this project was added.
+  - {match: "^wrong result: atomize: DNA$", how: local run, targets: [norm]}
+  - {match: "^wrong result: together: DNA \\(-a -m \\+any\\)$", how: local run, targets: [norm]}
+  - {match: "^wrong result: consensus: --mark-del with --mark-snv$", how: local run, targets: [consensus]}
+  - {match: "^wrong result: csq: deletion that is not left-aligned$", how: local run, targets: [csq]}
+  - {match: "^wrong result: filter: ILEN with an index$", how: local run, targets: [filter]}
+  - {match: "^wrong result: annotate: INFO tag with the name of a kept FORMAT tag$", how: local run, targets: [annotate]}
+  - {match: "^wrong result: smpl-stats: haploid genotypes$", how: local run, targets: [stats]}
+  - {match: "^wrong result: convert: missing genotypes in a gen file$", how: local run, targets: [convert]}
+  - {match: "^wrong result: convert: missing genotypes of a haploid chromosome$", how: local run, targets: [convert]}
