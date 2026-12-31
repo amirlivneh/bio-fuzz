@@ -367,6 +367,8 @@ class Workflow(stateful.Machine):
         if not self.analyzable():
             return stateful.SKIPPED
         k = p.int(1, 2)
+        if np.ptp(self.X, axis=0).max() <= 1e-6 * np.abs(self.X).max():
+            return stateful.SKIPPED  # all cells are equal: there is no variance, and rounding decides whether the solver fails
         everything = np.ones(len(self.genes), bool)  # not only the highly variable genes of an earlier step
         return self.step("pca", f"sc.pp.pca(adata, n_comps={k}, mask_var=np.ones(adata.n_vars, bool), rng=0)",
                          lambda a: sc.pp.pca(a, n_comps=k, mask_var=everything, rng=0),
