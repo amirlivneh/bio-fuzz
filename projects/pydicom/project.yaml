@@ -1,0 +1,23 @@
+name: pydicom
+display_name: pydicom
+description: Reads, edits and writes DICOM files, the format of medical scans, and decodes their images.
+repo: https://github.com/pydicom/pydicom
+branch: main
+packages: [pydicom]
+install:
+  - pip install "pydicom @ git+https://github.com/pydicom/pydicom@{commit}"
+  # The decoders and encoders of compressed images that pydicom supports.
+  - pip install pillow pyjpegls "pylibjpeg[openjpeg,rle,libjpeg]" python-gdcm
+  - pip install imagecodecs SimpleITK  # independent encoders and readers that the checks compare with
+known_issues: []
+# Seen while the checks were written (see docs/adding-a-project.md).
+known_when_written:
+  - {match: "^wrong result: palette: name$", how: reported, targets: [luts]}
+  - {match: "^wrong result: palette: table$", how: reported, targets: [luts]}
+  - {match: "^wrong result: palette: indirect segments, (8|16) bits$", how: read, targets: [luts]}
+  - {match: "^wrong result: several lines$", how: read, targets: [charsets]}
+  - {match: "^ValueError in .*decoders/base.py:reshape: cannot reshape array", how: local run, targets: [pixels_native]}
+  - {match: "^wrong result: RLE Lossless: color planes$", how: read, targets: [compress]}
+  - {match: "^wrong result: twice: image$", how: read, targets: [compress]}
+  - {match: "^wrong result: edit: pickle$", how: local run, targets: [dataset_edit]}
+  - {match: "^KeyError in .*fileset.py:__delitem__", how: local run, targets: [fileset]}

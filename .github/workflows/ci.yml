@@ -72,6 +72,8 @@ jobs:
           - {project: hgvs, python: "3.12", shard: ""}
           - {project: pymedphys, python: "3.12", shard: ""}
           - {project: bcftools, python: "3.12", shard: ""}
+          - {project: pydicom, python: "3.12", shard: "1/2"}
+          - {project: pydicom, python: "3.12", shard: "2/2"}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7

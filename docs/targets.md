@@ -420,3 +420,21 @@ the same commit ([`biofuzz/programs.py`](../biofuzz/programs.py)). It counts bcf
 | `stats` | `stats`, `gtcheck`, `+smpl-stats`, `+mendelian2`, `+trio-stats` and `+fill-tags` vs the same counts in Python |
 | `convert` | HAP, LEGEND and GEN files and back, `+tag2tag`, `+setGT`, and `view` with some of the samples and alleles |
 | `reads` | `mpileup` counts with quality limits and flags vs the drawn reads; `call` gives the known genotypes and indels for error-free reads |
+
+**pydicom**:
+
+| Target | Oracles |
+|---|---|
+| `file_roundtrip` | data sets with every value representation, nested sequences and private elements: the written bytes vs a small encoder of the DICOM standard; the values after write and read in four transfer syntaxes; files with and without sequence lengths; a file that is saved without an edit; `defer_size`, `specific_tags` and `stop_before_pixels` |
+| `charsets` | names, descriptions and comments in 13 languages and their DICOM character sets, also in sequences: the same text after write and read, after a change to UTF-8, and from bytes that Python's codecs encode |
+| `json` | the JSON of a data set vs a model of PS3.18, annex F; the values after a way back; bulk data behind a URI |
+| `values` | decimal and integer strings, dates, times and names vs Python's `float` and `datetime`: the same value and text after a pickle, a copy and a file; the digits that a decimal string of 16 characters can keep |
+| `dataset_edit` | chains of edits of a data set vs the same edits of a dictionary; copies that stay as they were; slices and groups |
+| `codify` | the code that `codify` writes creates a data set with the same values |
+| `pixels_native` | images of 1 to 32 bits, gray and color, in pixel and plane order, with data in the unused bits, vs the array that was packed: all frames, one frame, `iter_pixels`, `set_pixel_data`; bit-packed frames; SimpleITK reads the same file |
+| `compress` | RLE, JPEG-LS and JPEG 2000 with every decoder and every encoder except GDCM: no lost pixel, near-lossless within its limit; compress, decompress and compress again |
+| `decoders` | JPEG, lossless JPEG, JPEG-LS, JPEG 2000 and HTJ2K images from imagecodecs: each decoder plugin vs the original image |
+| `encaps` | fragments, basic and extended offset tables: every frame vs the bytes that went in; containers from buffers vs from bytes |
+| `luts` | palettes (plain, segmented, by name), modality, VOI and presentation tables, windows and color conversion vs the formulas of PS3.3 and ITU-T T.871 |
+| `waveforms_overlays` | ECG samples in raw form and in their unit; overlay drawings, vs the arrays that were packed |
+| `fileset` | DICOMDIR file sets: the images, their patients, studies and series, and the files on the disk after adding, removing, writing, reading and copying |
