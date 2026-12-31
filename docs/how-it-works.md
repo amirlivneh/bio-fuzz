@@ -92,8 +92,8 @@ The first such targets are `lifecycle` and `sparse_lifecycle` (anndata) and `wor
 
 ## Issues
 
-Each new finding opens one issue in this repository (never upstream), labelled `fuzz-finding`,
-`project: <name>` and `triage: unverified`. Issues are written to be read by a person:
+Each new finding opens one issue in this repository (never upstream), labelled `fuzz-finding`
+and `project: <name>`. Issues are written to be read by a person:
 
 * a title that says what is wrong in plain words;
 * **What goes wrong**, and **Why it matters**;
@@ -257,7 +257,8 @@ issue changes to *completed* and names the commit. Otherwise nothing visible cha
 
 `biofuzz bisect --issue` accepts the number of a closed issue too.
 
-New issues start as `triage: unverified`. Two labels say who found that the bug is real:
+A new issue has no priority label, which means that nobody has reviewed it yet. When fuzzing reopens an issue that
+nobody verified, bio-fuzz removes its priority, so that the review looks at it again. Two labels say who found that the bug is real:
 
 * `triage: llm-verified`: the [daily review](issue-review.md), which an LLM does, judged it a real defect.
 * `triage: human-verified`: a person confirmed it. Only a person sets this label.

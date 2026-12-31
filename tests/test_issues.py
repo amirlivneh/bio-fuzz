@@ -1,6 +1,7 @@
 """Issue filing: one readable issue per signature, never duplicated."""
 
 import copy
+from urllib.parse import unquote
 
 import pytest
 
@@ -51,7 +52,7 @@ class FakeGitHub:
         if method == "POST" and path.endswith("/labels"):
             issue["labels"] = list(issue["labels"]) + body["labels"]
         if method == "DELETE" and "/labels/" in path:
-            issue["labels"] = [x for x in issue["labels"] if x != STALE_LABEL]
+            issue["labels"] = [x for x in issue["labels"] if x != unquote(path.rsplit("/", 1)[-1])]
         return {}
 
 
@@ -64,7 +65,7 @@ def test_opens_one_readable_issue_then_only_updates():
     done = file_issues(_report(), gh, run_url="https://ci/1", log=quiet)
     assert len(done["new"]) == 1 and len(gh.issues) == 1
     issue = gh.issues[0]
-    assert issue["labels"] == [LABEL, "project: monai", "triage: unverified", "found: cannot tell"]
+    assert issue["labels"] == [LABEL, "project: monai", "found: cannot tell"]
     assert {"priority: high", "priority: mid", "priority: low"} <= gh.labels  # for the review to set
     assert "priority" not in issue["body"]
     assert issue["title"] == "[monai/spatial] Lazy resampling gives different voxels than eager execution"
@@ -80,7 +81,7 @@ def test_opens_one_readable_issue_then_only_updates():
     body = gh.issues[0]["body"]
     assert "Last seen: [run](https://ci/2)" in body and "First seen: [run](https://ci/1)" in body
     assert "- Hits: 8" in body
-    assert gh.issues[0]["labels"] == [LABEL, "project: monai", "triage: unverified", "found: cannot tell"]
+    assert gh.issues[0]["labels"] == [LABEL, "project: monai", "found: cannot tell"]
 
 
 def test_reopens_completed_and_skips_not_planned():
@@ -166,6 +167,15 @@ def test_new_issue_has_settings_and_files():
     assert "Upstream status" not in body
     assert "`lazy=True` (default `False`)" in body and "The other 1 are at their defaults" in body
     assert "Save as `data.csv`" in body
+
+
+@pytest.mark.parametrize("verified", [[], ["triage: llm-verified"], ["triage: human-verified"]])
+def test_a_reopened_issue_that_nobody_verified_loses_its_priority(verified):
+    gh = FakeGitHub()
+    file_issues(_report(), gh, log=quiet)
+    gh.issues[0].update(state="closed", state_reason="completed", labels=[LABEL, "priority: mid", *verified])
+    file_issues(_report(), gh, log=quiet)
+    assert gh.issues[0]["labels"] == ([LABEL, "priority: mid", *verified] if verified else [LABEL])
 
 
 def test_an_old_issue_keeps_its_upstream_status_and_regression_label():

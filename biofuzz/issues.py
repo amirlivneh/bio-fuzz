@@ -7,12 +7,13 @@ key are kept as hidden markers in the issue body, so later runs find the issue a
   are updated (an edit, which notifies nobody). Fuzzing is never blocked by it.
 * closed as completed: the bug is back, so the issue is reopened with a comment (*regressed*).
 * closed as not planned: left alone (*ignored*).
-* no issue: one is opened (*new*), labelled ``fuzz-finding``, ``project: <name>``,
-  and ``triage: unverified``. It has no priority: the review that verifies the issue sets the
-  ``priority: high|mid|low`` label (docs/issue-review.md). bio-fuzz never sets or changes it.
+* no issue: one is opened (*new*), labelled ``fuzz-finding`` and ``project: <name>``. It has no
+  priority, which means that nobody has reviewed it: the review that verifies the issue sets the
+  ``priority: high|mid|low`` label (docs/issue-review.md). bio-fuzz never sets it, and removes it only
+  when it reopens an issue that nobody verified, so that the review sees the issue again.
 
-Triage moves through the ``triage:`` labels: unverified, then llm-verified (set by the daily review) or
-human-verified (set by a person only), upstream-candidate, reported-upstream, fixed-upstream.
+Triage moves through the ``triage:`` labels: llm-verified (set by the daily review) or human-verified
+(set by a person only), upstream-candidate, reported-upstream, fixed-upstream.
 
 Issues are only filed in the repository given with ``--repo`` (this one), never upstream.
 """
@@ -34,14 +35,12 @@ from . import bugs, links, search
 
 LABEL = "fuzz-finding"
 STALE_LABEL = "no-longer-reproduces"
-UNVERIFIED_LABEL = "triage: unverified"
 LLM_VERIFIED_LABEL = "triage: llm-verified"
 HUMAN_VERIFIED_LABEL = "triage: human-verified"
 VERIFIED_LABELS = {LLM_VERIFIED_LABEL, HUMAN_VERIFIED_LABEL}
 HARNESS_FIXED_LABEL = "harness-fixed"
 PRIORITY_LABELS = {"high": "b60205", "mid": "fbca04", "low": "c2e0c6"}
 TRIAGE_LABELS = {
-    "unverified": "Not checked by an LLM or a person yet",
     "llm-verified": "An LLM judged it a real defect; no person has confirmed it",
     "human-verified": "A person confirmed it is a real defect",
     "upstream-candidate": "Worth reporting upstream",
@@ -507,8 +506,7 @@ def file_issues(report: dict, api: Api, run_url: str = "", dry_run: bool = False
             how, found_label = "\n".join(search.section(*about)), [search.LABELS[search.verdict(*about)[0]][0]]
             log(f"  {search.verdict(*about)[1]}")
             if not dry_run:
-                labels = [LABEL, f"project: {project}", UNVERIFIED_LABEL,
-                          *evidence_labels(f), *found_label]
+                labels = [LABEL, f"project: {project}", *evidence_labels(f), *found_label]
                 text = body(report, f, run_url, how_found=how, lookalikes=tracker.lookalikes(project, f))
                 new = api("POST", "issues", {"title": title(project, f), "body": add_variants(text, f["target"], f.get("variants") or {}),
                                              "labels": labels})
@@ -560,6 +558,9 @@ def file_issues(report: dict, api: Api, run_url: str = "", dry_run: bool = False
                 api("PATCH", f"issues/{num}", {"state": "open", "title": title(project, f), "body": new_body})
                 if STALE_LABEL in _label_names(issue):  # the new input fails
                     api("DELETE", f"issues/{num}/labels/{urllib.parse.quote(STALE_LABEL)}", None)
+                if not VERIFIED_LABELS & _label_names(issue):  # no priority: the review looks at it again
+                    for name in sorted(_label_names(issue) & {f"priority: {p}" for p in PRIORITY_LABELS}):
+                        api("DELETE", f"issues/{num}/labels/{urllib.parse.quote(name)}", None)
                 api("POST", f"issues/{num}/comments", {"body": f"bio-fuzz hit this again after it was closed, at "
                                                        f"{_seen(report, run_url)}. The description now has the latest input."})
             issue["state"] = "open"
@@ -749,7 +750,7 @@ def close_duplicates(api: Api, project: str = "", pause: float = 0, limit: int =
     """Close every open issue whose bug has another open issue. Returns [(closed, kept)].
 
     Jobs that fuzz two targets at once can both file a bug, and issues from before the bug keys were filed per
-    message. An issue that a person verified is kept before others, then one that is not unverified, then the oldest.
+    message. An issue that a person verified is kept before others, then one that an LLM verified, then the oldest.
 
     An issue whose input stopped failing is left out: verify-issues closes it as fixed when that holds, and closing it
     here would lose what fixed it."""
@@ -764,7 +765,7 @@ def close_duplicates(api: Api, project: str = "", pause: float = 0, limit: int =
     for group in groups.values():
         kept: list[dict] = []
         for issue in sorted(group, key=lambda i: (HUMAN_VERIFIED_LABEL not in _label_names(i),
-                                                    UNVERIFIED_LABEL in _label_names(i), i["number"])):
+                                                    not VERIFIED_LABELS & _label_names(i), i["number"])):
             same = [k for k in kept if not different_bugs(k, issue)]
             original = max(same, key=lambda k: bugs.likeness(issue_signature(k), issue_signature(issue)), default=None)
             if original is None:

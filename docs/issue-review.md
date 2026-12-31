@@ -7,15 +7,15 @@ that the same kind is not filed again. This page is its playbook.
 
 ## Which issues to review
 
-Review every open issue with the label `triage: unverified`, in every project. An issue without that label has been
-reviewed. When a day brings more issues than one session can check with care, take wrong results
-first, then crashes, and leave the label on the others.
+Review every open issue with the label `fuzz-finding` and without a `priority:` label, in every project. An issue with
+a priority has been reviewed. When a day brings more issues than one session can check with care, take wrong results
+first, then crashes, and leave the others without a priority.
 
 ## Verdicts
 
 | Verdict | Meaning | What to do |
 | --- | --- | --- |
-| Valid | Ordinary input gives a wrong result, a crash, a hang or a misleading failure | Replace `triage: unverified` with `triage: llm-verified`, [set the priority](#set-the-priority) and leave the issue open |
+| Valid | Ordinary input gives a wrong result, a crash, a hang or a misleading failure | Add `triage: llm-verified`, [set the priority](#set-the-priority) and leave the issue open |
 | Valid but minor | The code is wrong, but only rare, tiny, empty or contrived input shows it | Fix the harness, [say why in a comment](#say-why-in-a-comment), then close the issue as *not planned* |
 | Not valid | The project is right, or bio-fuzz made a mistake | Fix the harness, [say why in a comment](#say-why-in-a-comment), then close the issue as *not planned* |
 | Duplicate | One upstream fix would solve this issue and another open issue | Fix the cause of the second issue, then close the newer one as *not planned* with the comment "Duplicate of #N" |
@@ -29,9 +29,9 @@ The name of a wrong result often covers more than one bug, for example "indexing
 harness fix makes the saved input pass, add the label `harness-fixed` to the closed issue. The next failure of that
 check then opens a new issue. Do not add it for a crash, or when the saved input still fails.
 
-Never set or remove `triage: human-verified`: it says that a person confirmed the bug. When an issue has it, remove
-`triage: unverified` and do not review the issue again. When later evidence shows that an issue with
-`triage: llm-verified` is minor or not valid, remove that label and handle the issue as the table says.
+Never set or remove `triage: human-verified`: it says that a person confirmed the bug. When an issue has it, do
+not review the issue again; only [set a priority](#set-the-priority) if it has none. When later evidence shows that an issue with
+`triage: llm-verified` is minor or not valid, remove that label and the priority, and handle the issue as the table says.
 
 ## Say why in a comment
 
@@ -56,7 +56,7 @@ before you close the issue: if the comment fails, leave the issue open.
    settings, real sequences or structures. For a file parser, cut a real file short or remove a field.
    Count how often it fails (for example "6 of 50 runs"), not only whether it can fail.
 4. For a wrong number, compute the reference in a second way: another library, float64, or by hand.
-5. Decide. When you are not sure, leave the issue open with `triage: unverified` and say what is missing.
+5. Decide. When you are not sure, leave the issue open without a priority and say what is missing.
 
 Do not call an issue invalid because the error is easy to avoid, or because upstream has not answered. A hang or a
 silent wrong result on a file that was cut short, or that promises more data than it holds, is valid. An unclear error message for a file that no program writes
@@ -118,7 +118,8 @@ script needs a server, a program or a download.
 ## Issues that closed as fixed
 
 Look at the issues that closed as *completed* in the last days. When upstream did not change the function, run the
-script in the issue. Reopen the issue if the script still fails.
+script in the issue. Reopen the issue if the script still fails. When it has no verified label, remove
+its priority too, so that the next review looks at it.
 
 An issue with the label `triage: llm-verified` or `triage: human-verified` does not close by itself. When its saved input passes, it gets the label
 `no-longer-reproduces` and stays open. Run the script in each such issue. When the script passes because upstream
