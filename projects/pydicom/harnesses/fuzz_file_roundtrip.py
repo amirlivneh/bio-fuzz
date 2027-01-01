@@ -79,6 +79,11 @@ def convert(p, gen):
     same_dataset(s, "back", model, "A value ({vr}) changes when a file is saved in another transfer syntax", "convert: values", WHY, implicit=second == IMPLICIT)
 
 
+def in_order(model):
+    """The elements in the order of their tags, as a file holds them: digital signatures follow the pixel data."""
+    return sorted(model, key=lambda e: e.tag)
+
+
 def partly(p, gen):
     syntax = p.pick(SYNTAXES)
     model = elements(p, gen)
@@ -96,7 +101,7 @@ def partly(p, gen):
         s.run("import os, tempfile", "path = os.path.join(folder := tempfile.mkdtemp(), 'image.dcm')", "ds.save_as(path, enforce_file_format=True)")
         try:
             s.run(f"back = pydicom.dcmread(path, defer_size={p.pick([8, 16, 40])})")
-            same_dataset(s, "back", model, "A value ({vr}) differs when it is read late (defer_size)", "partly: defer_size", WHY, implicit=syntax == IMPLICIT)
+            same_dataset(s, "back", in_order(model), "A value ({vr}) differs when it is read late (defer_size)", "partly: defer_size", WHY, implicit=syntax == IMPLICIT)
         finally:
             s.run("import shutil", "shutil.rmtree(folder)")
         return
@@ -107,8 +112,10 @@ def partly(p, gen):
         model = chosen
     else:
         s.run("back = pydicom.dcmread(file, stop_before_pixels=True)")
-        model = [e for e in model if e.keyword != "PixelData"]
-    same_dataset(s, "back", model, "A value ({vr}) differs when only a part of the file is read", f"partly: {how}", WHY, implicit=syntax == IMPLICIT)
+        # As documented, pydicom also leaves out what follows the pixel data, such as (FFFA,FFFA) DigitalSignaturesSequence.
+        if any(e.keyword == "PixelData" for e in model):
+            model = [e for e in model if e.tag < 0x7FE00010]
+    same_dataset(s, "back", in_order(model), "A value ({vr}) differs when only a part of the file is read", f"partly: {how}", WHY, implicit=syntax == IMPLICIT)
 
 
 MODES = [write, read, convert, partly]
