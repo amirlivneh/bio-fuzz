@@ -86,10 +86,11 @@ def test_one_input(data: bytes) -> None:
         sites.append(pg.Site(name, locus, used, bases[0], bases[1], phasing == "phased"))
 
     # What the two strands hold, by the rules of the documentation. HapB3 is read from the intronic variant, and from the exonic
-    # one only when the intronic one is missing, so "exon only" (the exonic variant alone) is not HapB3. A file without the
-    # intronic position says nothing about the variant that has only this position.
-    unseen = {"exon only": HAPB3, "without the intron": INTRONIC}.get(places)
-    found = [[x for x in s if x != unseen] for s in strands]
+    # one only when the intronic one is missing, so "exon only" (the exonic variant alone) is not HapB3. The file then shows the
+    # reference at the intronic position, so the variant that has only this position is not in the sample either. A file without
+    # the intronic position says nothing about that variant.
+    unseen = {"exon only": {HAPB3, INTRONIC}, "without the intron": {INTRONIC}}.get(places, set())
+    found = [[x for x in s if x not in unseen] for s in strands]
 
     harness.note(f"{name} strands", " / ".join(" + ".join(s) or "Reference" for s in found))
     harness.feature("drawn", name, phasing, places, tuple(len(s) for s in found))
