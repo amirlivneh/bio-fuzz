@@ -212,7 +212,8 @@ def test_one_input(data: bytes) -> None:
         use_nexus(found[0])
     elif fmt in TREE:
         for tree in found:
-            use_tree(tree, fmt, opt)
+            if tree.root is not None:  # a phyloXML <phylogeny> without a <clade> is an empty tree; no program writes one
+                use_tree(tree, fmt, opt)
 
 
 def accepts(fmt, body):

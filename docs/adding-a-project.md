@@ -79,6 +79,7 @@ input, or a bug that only empty, tiny or contrived input shows. These causes wer
 | Seeds are cut in the middle, so no seed is a complete file | Shorten test files by whole records |
 | The value is outside the documented range, or a required option is missing | Draw only values that the documentation allows |
 | Input is empty, has one element or one constant value | Start from sizes that people use, for example `max(p.int(0, 9), 2)`; test the empty case only if the documentation names it |
+| A file holds a container without content: a phyloXML `<phylogeny>` without a `<clade>` gives a tree without a root | Skip the empty object after the file is read. See `test_one_input` in `projects/biopython/harnesses/fuzz_phylo.py` |
 | All values are equal because the fuzzer ran out of bytes: all atoms on one point, a gene with one value | Add the drawn values to a fixed, realistic base. See `_layout` in `projects/esm/harnesses/esmgen.py` |
 | Rounding decides the result: ties, a value on a bin edge or at a cutoff | Skip values close to the edge, or accept both answers |
 | Two means are equal in the reference only because both sums round to the same number, so another way to add breaks the tie and changes the ranks | Compare ranks only when each tie is exact: whole numbers, or the same values in every cell. See `rounded_ties` in `projects/scanpy/harnesses/fuzz_vs_scipy.py` |
