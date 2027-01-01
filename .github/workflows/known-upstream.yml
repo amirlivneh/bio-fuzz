@@ -1,0 +1,41 @@
+# Mark issues whose bug has an open issue or pull request upstream: the label known-upstream, and a link in the text
+# that adds no "mentioned this" entry to the upstream page (biofuzz/known.py). The issue review starts this.
+
+name: known-upstream
+
+on:
+  workflow_dispatch:
+    inputs:
+      pairs:
+        description: "ISSUE:NUMBER[,NUMBER...] separated by spaces, such as 2729:2346,2527. owner/repo#NUMBER for another repository, ISSUE:none to take the mark away"
+        required: true
+      dry_run:
+        description: Only check, and list what would change
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: known-upstream
+
+jobs:
+  mark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install pyyaml
+      - env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PAIRS: ${{ inputs.pairs }}
+        run: |
+          set -f  # the pairs are words, not file patterns
+          python -u -m biofuzz.cli known-upstream --repo "${{ github.repository }}" ${{ inputs.dry_run && '--dry-run' || '' }} -- $PAIRS

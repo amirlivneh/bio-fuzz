@@ -15,7 +15,7 @@ first, then crashes, and leave the others without a priority.
 
 | Verdict | Meaning | What to do |
 | --- | --- | --- |
-| Valid | Ordinary input gives a wrong result, a crash, a hang or a misleading failure | Add `triage: llm-verified`, [set the priority](#set-the-priority) and leave the issue open |
+| Valid | Ordinary input gives a wrong result, a crash, a hang or a misleading failure | Add `triage: llm-verified`, [set the priority](#set-the-priority), [look for an upstream report](#look-for-an-upstream-report) and leave the issue open |
 | Valid but minor | The code is wrong, but only rare, tiny, empty or contrived input shows it | Fix the harness, [say why in a comment](#say-why-in-a-comment), then close the issue as *not planned* |
 | Not valid | The project is right, or bio-fuzz made a mistake | Fix the harness, [say why in a comment](#say-why-in-a-comment), then close the issue as *not planned* |
 | Duplicate | One upstream fix would solve this issue and another open issue | Fix the cause of the second issue, then close the newer one as *not planned* with the comment "Duplicate of #N" |
@@ -80,6 +80,27 @@ An issue from an older fuzzing run can already have a priority that the fuzzer s
 Change the priority of a verified issue only when new evidence changes the verdict on its effect. Never change the
 priority of an issue with `triage: human-verified`: a person may have set it. If that issue has no priority, set one.
 An issue that you close, or that stays undecided, gets no priority.
+
+## Look for an upstream report
+
+Do this for every issue that you verify. An issue whose bug has an open issue or pull request upstream gets the label
+`known-upstream`, and its text links to the report. It does not matter who opened the report, or whether it came
+before the bio-fuzz issue.
+
+1. Search the open issues and the open pull requests of the upstream repository. Use several searches: the function or
+   class name, the error message, and the symptom in plain words. For example:
+   `gh api -X GET search/issues -f q='repo:OWNER/REPO is:pull-request is:open FUNCTION in:title,body'`, and the same
+   with `is:issue`.
+2. Read the text of each candidate. It is the same bug when the report describes the same cause or symptom in the same
+   function, or when the pull request makes the script in the issue pass. The same function alone is not enough, and
+   neither is a refactoring or a feature request in the same file.
+3. Start the `known-upstream` workflow with pairs such as `2729:2346,2527` (bio-fuzz issue, then upstream numbers).
+   Name every open report of the bug. It checks that the reports are open, sets the label and writes the line.
+   `owner/repo#18` names a report in another repository, and `2729:none` takes a wrong mark away.
+4. When you are not sure, do not set the label. Name the possible match in the report of the review.
+
+Do not set the label or write the line by hand. Never comment on, react to or link from an upstream page. Closed
+reports do not count: check whether they fixed the bug.
 
 ## Fix the harness
 

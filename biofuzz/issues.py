@@ -31,7 +31,7 @@ import urllib.parse
 import urllib.request
 from typing import Callable, Optional
 
-from . import bugs, links, search
+from . import bugs, known, links, search
 
 LABEL = "fuzz-finding"
 STALE_LABEL = "no-longer-reproduces"
@@ -425,7 +425,8 @@ def kept_inputs(api: Api, issue: dict) -> list[tuple[str, bytes]]:
 def ensure_labels(api: Api, project: str) -> None:
     wanted = {LABEL: ("d93f0b", "Opened by bio-fuzz"), f"project: {project}": ("1d76db", f"Finding in {project}"),
               STALE_LABEL: ("cccccc", "The saved input no longer fails at the latest upstream commit"),
-              HARNESS_FIXED_LABEL: ("cccccc", "Closed because the harness was fixed; the same check may open a new issue")}
+              HARNESS_FIXED_LABEL: ("cccccc", "Closed because the harness was fixed; the same check may open a new issue"),
+              known.LABEL: known.LOOK}
     wanted.update({f"priority: {p}": (c, f"{p.capitalize()} priority") for p, c in PRIORITY_LABELS.items()})
     wanted.update({f"triage: {t}": ("ededed", d) for t, d in TRIAGE_LABELS.items()})
     wanted.update(EVIDENCE_LABELS)
@@ -539,6 +540,7 @@ def file_issues(report: dict, api: Api, run_url: str = "", dry_run: bool = False
             introduced = _BISECT_RE.search(old)  # still true; a reopened issue below is searched again
             if introduced:
                 new_body = new_body.replace("\n### Reproduce", "\n" + introduced.group(0) + "\n\n### Reproduce", 1)
+            new_body = known.keep(old, new_body)
             new_body += "".join("\n" + m.group(0).strip() for m in _VARIANT_RE.finditer(old))
             if stale and STALE_LABEL in _label_names(issue) and not dry_run:
                 api("DELETE", f"issues/{num}/labels/{urllib.parse.quote(STALE_LABEL)}", None)
@@ -553,6 +555,7 @@ def file_issues(report: dict, api: Api, run_url: str = "", dry_run: bool = False
             log(f"reopen: #{num} ({sig})")
             if not dry_run:
                 new_body = body(report, f, run_url, hits=hits, upstream_status=ready.group(0) if ready else "", how_found=how)
+                new_body = known.keep(old, new_body)
                 new_body += "".join("\n" + m.group(0).strip() for m in _VARIANT_RE.finditer(old))
                 new_body = add_variants(new_body, f["target"], f.get("variants") or {})
                 api("PATCH", f"issues/{num}", {"state": "open", "title": title(project, f), "body": new_body})
