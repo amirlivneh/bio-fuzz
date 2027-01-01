@@ -179,6 +179,14 @@ def test_hang_while_the_items_of_the_caller_are_read_is_named_after_the_caller()
     assert harness.stable_frames([inner, inner]) == parser
 
 
+def test_hang_in_one_step_of_a_reader_is_named_after_the_reader():
+    reader = [("/s/Bio/Align/interfaces.py", "__next__"), ("/s/Bio/Align/phylip.py", "_read_next_alignment")]
+    step = reader + [("/s/Bio/Align/phylip.py", "_read_file")]
+    block = step + [("/s/Bio/Align/phylip.py", "_parse_interleaved_first_block")]
+    for stack in (reader, step, block):
+        assert harness.stable_frames([stack, stack]) == reader
+
+
 def test_replay_stops_at_the_memory_limit(tmp_path):
     import os
     import subprocess

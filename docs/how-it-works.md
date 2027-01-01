@@ -133,7 +133,8 @@ detail (e.g. the message class) or a hang moves to a steadier frame, so the bug 
   XML tag does, or when they miss the same private attribute of the same class. The names that a statement assigns
   to do not count either.
 * **Hangs and native crashes** are one bug when they stop in the same function. A function that only reads
-  the next line does not count (`LINE_READERS` in [`harness.py`](../biofuzz/harness.py)): its caller does.
+  the next line does not count (`LINE_READERS` in [`harness.py`](../biofuzz/harness.py)): its caller does. The steps of one reader that each
+  loop over the same number from the file (`READER_STEPS`) do not count either.
   Damaged memory (`free(): invalid size` and similar messages) is one bug per target, because each input stops at
   another place.
 * **Wrong results** have no failing line, so each check keeps its own issue. A new issue names open issues of the

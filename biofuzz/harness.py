@@ -115,6 +115,11 @@ LINE_READERS = {"read_forward"}  # Biopython's SearchIO
 # caller. One slow PHYLIP file was two issues (116 and 1125), because the timer stopped it at two places.
 ITEM_READERS = {("Bio/Align/__init__.py", "extend"), ("Bio/Align/__init__.py", "__init__")}
 
+# Steps that a reader calls one after the other, each of them a loop over the same number from the file, as (end of the
+# file name, function). The time goes to the reader: one PHYLIP header that promises ten million sequences was two
+# issues (2740 and 2741), because the timer stopped it in two of these loops.
+READER_STEPS = {("Bio/Align/phylip.py", "_read_file"), ("Bio/Align/phylip.py", "_parse_interleaved_first_block")}
+
 
 def stable_frames(samples: Sequence[Sequence[tuple[str, str]]]) -> list[tuple[str, str]]:
     """The (filename, function) frames, outermost first, that every stack sample shares.
@@ -134,16 +139,18 @@ def stable_frames(samples: Sequence[Sequence[tuple[str, str]]]) -> list[tuple[st
         common = common[:n]
     while len(common) > 1 and common[-1][1] in LINE_READERS:
         common.pop()
-    at = next((i for i, (filename, name) in enumerate(common) if name == "extend" and _reads_items(filename, name)), None)
+    at = next((i for i, (filename, name) in enumerate(common) if name == "extend" and _is_one_of(ITEM_READERS, filename, name)), None)
     if at:
-        while at > 1 and _reads_items(*common[at - 1]):
+        while at > 1 and _is_one_of(ITEM_READERS, *common[at - 1]):
             at -= 1
         common = common[:at]
+    while len(common) > 1 and _is_one_of(READER_STEPS, *common[-1]):
+        common.pop()
     return common
 
 
-def _reads_items(filename: str, name: str) -> bool:
-    return any(filename.endswith(end) and name == function for end, function in ITEM_READERS)
+def _is_one_of(functions: set[tuple[str, str]], filename: str, name: str) -> bool:
+    return any(filename.endswith(end) and name == function for end, function in functions)
 
 
 def check(cond: Any, summary: str, **kw) -> None:

@@ -163,6 +163,7 @@ input, or a bug that only empty, tiny or contrived input shows. These causes wer
 | The file leaves out the only position of a variant, or shows the reference there, but the test still expects the variant in the result | Remove the variant from the expected result too. See `unseen` in `projects/pharmcat/harnesses/fuzz_lowest_function.py` |
 | The model gives a new item the place after the last one, but the project takes the first free place | Follow the rule of the format. See `place` in `projects/pydicom/harnesses/fuzz_dataset_edit.py` |
 | The test puts an element at the end of a file, but the format puts another one after it, such as the digital signatures after the pixel data of a DICOM file | Compare in the order of the format, and expect nothing after the point where the documentation says that reading stops. See `in_order` in `projects/pydicom/harnesses/fuzz_file_roundtrip.py` |
+| One slow file opens two hang issues, because the reader runs several loops over the same number from the file and the timer stops in any of them: the number of sequences in a PHYLIP header | Name the hang after the reader. See `READER_STEPS` in `biofuzz/harness.py` |
 
 The daily review closes such issues and fixes their harness: [Reviewing new issues](issue-review.md).
 
