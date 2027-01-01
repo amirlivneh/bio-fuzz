@@ -374,7 +374,7 @@ def cmd_known_upstream(a) -> int:
     repos = {p.name: p.repo.removesuffix(".git").split("github.com/")[1] for p in all_projects()}
     token = issues.token_from_env()
     refused = known.mark(_api(a), lambda repo: issues.github_api(repo, token), repos.__getitem__,
-                         known.parse(" ".join(a.pairs)), pause=a.pause, dry_run=a.dry_run)
+                         known.parse(" ".join(a.pairs)), a.repo.split("/")[0], pause=a.pause, dry_run=a.dry_run)
     if refused:
         print("refused: " + " ".join(f"#{n}" for n in refused))
     return 1 if refused else 0

@@ -1,7 +1,7 @@
 """Mark issues whose bug has an open issue or pull request upstream.
 
-Such an issue gets the label ``known-upstream`` and, near the top, a line that links to the upstream report. The
-review decides what is the same bug (docs/issue-review.md). This module checks that each reference exists and is open,
+An issue gets the label ``known-upstream`` when somebody else opened the upstream report, ``submitted-upstream`` when the
+owner of the bio-fuzz repository did, and both labels when both did. A line near the top links to the reports. The review decides what is the same bug (docs/issue-review.md). This module checks that each reference exists and is open,
 and writes the line. The links go through ``redirect.github.com``, so the upstream page shows no trace of them.
 """
 
@@ -15,7 +15,9 @@ import urllib.parse
 from . import links
 
 LABEL = "known-upstream"
-LOOK = ("5319e7", "An open issue or pull request upstream covers this bug (link in the text)")
+SUBMITTED = "submitted-upstream"
+LOOKS = {LABEL: ("5319e7", "Somebody else has an open issue or pull request upstream for this bug (link in the text)"),
+         SUBMITTED: ("0e8a16", "We have an open issue or pull request upstream for this bug (link in the text)")}
 _BLOCK = re.compile(r"\n*<!-- biofuzz-known:start -->.*?<!-- biofuzz-known:end -->", re.DOTALL)
 _NOT_FILED = ". Not filed upstream."
 _FOUND_BY = re.compile(r"^> Found by \[bio-fuzz\][^\n]*$", re.MULTILINE)
@@ -34,11 +36,15 @@ def parse(text: str) -> dict[int, list[tuple[str, int]]]:
     return out
 
 
-def block(refs: list[tuple[str, int, bool]], repo: str) -> str:
-    """The line for [(repository, number, is a pull request)]. ``repo`` is the project's own repository."""
-    texts = [f"[{'' if r.lower() == repo.lower() else r.split('/')[1] + ' '}{'pull request' if pull else 'issue'} #{n}]"
-             f"({links.WEB}/{r}/{'pull' if pull else 'issues'}/{n})" for r, n, pull in refs]
-    return f"<!-- biofuzz-known:start -->\n**Known upstream:** {', '.join(texts)}.\n<!-- biofuzz-known:end -->"
+def block(refs: list[tuple[str, int, bool, bool]], repo: str) -> str:
+    """The lines for [(repository, number, is a pull request, is ours)]. ``repo`` is the project's own repository."""
+    lines = []
+    for title, ours in (("Submitted upstream", True), ("Known upstream", False)):
+        texts = [f"[{'' if r.lower() == repo.lower() else r.split('/')[1] + ' '}{'pull request' if pull else 'issue'} #{n}]"
+                 f"({links.WEB}/{r}/{'pull' if pull else 'issues'}/{n})" for r, n, pull, own in refs if own == ours]
+        if texts:
+            lines.append(f"**{title}:** {', '.join(texts)}.")
+    return "<!-- biofuzz-known:start -->\n" + "\n\n".join(lines) + "\n<!-- biofuzz-known:end -->"
 
 
 def write(text: str, new: str) -> str:
@@ -59,21 +65,24 @@ def keep(old: str, new: str) -> str:
     return write(new, found.group(0).strip()) if found else new
 
 
-def _ensure_label(api) -> None:
-    try:
-        api("POST", "labels", {"name": LABEL, "color": LOOK[0], "description": LOOK[1]})
-    except urllib.error.HTTPError as e:
-        if e.code != 422:  # 422: it exists
-            raise
+def _ensure_labels(api) -> None:
+    for name, (color, text) in LOOKS.items():
+        try:
+            api("POST", "labels", {"name": name, "color": color, "description": text})
+        except urllib.error.HTTPError as e:
+            if e.code != 422:  # 422: it exists
+                raise
+            api("PATCH", f"labels/{name}", {"color": color, "description": text})
 
 
-def mark(api, upstream_api, repo_of, pairs: dict[int, list[tuple[str, int]]], pause: float = 5.0,
+def mark(api, upstream_api, repo_of, pairs: dict[int, list[tuple[str, int]]], owner: str, pause: float = 5.0,
          dry_run: bool = False, log=print) -> list[int]:
     """Mark the issues, and return the ones that were refused because a reference is missing or closed.
 
-    ``upstream_api(repository)`` reads that repository and ``repo_of(project)`` names a project's repository."""
+    ``upstream_api(repository)`` reads that repository and ``repo_of(project)`` names a project's repository. Reports that
+    ``owner`` opened are ours."""
     if not dry_run:
-        _ensure_label(api)
+        _ensure_labels(api)
     refused, seen = [], {}
     for num, wanted in pairs.items():
         issue = api("GET", f"issues/{num}", None)
@@ -93,25 +102,27 @@ def mark(api, upstream_api, repo_of, pairs: dict[int, list[tuple[str, int]]], pa
                     seen[key] = {"state": f"not readable ({e})"}
             if seen[key].get("state") != "open":
                 bad.append(f"{key[0]} {n} is {seen[key].get('state')}")
-            refs.append((*key, "pull_request" in seen[key]))
+            ours = ((seen[key].get("user") or {}).get("login") or "").lower() == owner.lower()
+            refs.append((*key, "pull_request" in seen[key], ours))
         if bad:
             log(f"#{num}: refused, {'; '.join(bad)}")
             refused.append(num)
             continue
         old = issue.get("body") or ""
         new = write(old, block(refs, repo) if refs else "")
-        has = LABEL in names
-        if new == old and has == bool(refs):
+        want = {SUBMITTED if ours else LABEL for *_, ours in refs}
+        has = names & LOOKS.keys()
+        if new == old and has == want:
             log(f"#{num}: marked already" if refs else f"#{num}: not marked")
             continue
-        log(f"#{num}: " + (", ".join(f"{'pull request' if p else 'issue'} {r} {n}" for r, n, p in refs) or "mark taken away"))
+        log(f"#{num}: " + (", ".join(f"{'our ' if o else ''}{'pull request' if p else 'issue'} {r} {n}" for r, n, p, o in refs) or "mark taken away"))
         if dry_run:
             continue
         if new != old:
             links._patient(api, "PATCH", f"issues/{num}", {"body": new}, log)
-        if refs and not has:
-            links._patient(api, "POST", f"issues/{num}/labels", {"labels": [LABEL]}, log)
-        elif has and not refs:
-            links._patient(api, "DELETE", f"issues/{num}/labels/{urllib.parse.quote(LABEL)}", None, log)
+        if want - has:
+            links._patient(api, "POST", f"issues/{num}/labels", {"labels": sorted(want - has)}, log)
+        for name in sorted(has - want):
+            links._patient(api, "DELETE", f"issues/{num}/labels/{urllib.parse.quote(name)}", None, log)
         time.sleep(pause)
     return refused

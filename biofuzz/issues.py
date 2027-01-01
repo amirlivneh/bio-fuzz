@@ -426,7 +426,7 @@ def ensure_labels(api: Api, project: str) -> None:
     wanted = {LABEL: ("d93f0b", "Opened by bio-fuzz"), f"project: {project}": ("1d76db", f"Finding in {project}"),
               STALE_LABEL: ("cccccc", "The saved input no longer fails at the latest upstream commit"),
               HARNESS_FIXED_LABEL: ("cccccc", "Closed because the harness was fixed; the same check may open a new issue"),
-              known.LABEL: known.LOOK}
+              **known.LOOKS}
     wanted.update({f"priority: {p}": (c, f"{p.capitalize()} priority") for p, c in PRIORITY_LABELS.items()})
     wanted.update({f"triage: {t}": ("ededed", d) for t, d in TRIAGE_LABELS.items()})
     wanted.update(EVIDENCE_LABELS)

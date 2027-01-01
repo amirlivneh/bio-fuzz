@@ -269,8 +269,9 @@ An issue with either label never closes by itself. The issue links in the README
 an issue can also move to `upstream-candidate`, `reported-upstream` or `fixed-upstream`; keep the verified label then. Another label is
 `validation-error`.
 
-`known-upstream` says that an open upstream issue or pull request covers the same bug. The text of the issue links to
-it. The review sets both with the `known-upstream` workflow ([how](issue-review.md#look-for-an-upstream-report)).
+`known-upstream` says that somebody else has an open upstream issue or pull request for the same bug.
+`submitted-upstream` says that the owner of this repository has one. The text of the issue links to it. The review sets
+the labels and the link with the `known-upstream` workflow ([how](issue-review.md#look-for-an-upstream-report)).
 
 ## No traces on upstream pages
 

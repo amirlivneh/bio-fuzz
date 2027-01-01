@@ -83,9 +83,10 @@ An issue that you close, or that stays undecided, gets no priority.
 
 ## Look for an upstream report
 
-Do this for every issue that you verify. An issue whose bug has an open issue or pull request upstream gets the label
-`known-upstream`, and its text links to the report. It does not matter who opened the report, or whether it came
-before the bio-fuzz issue.
+Do this for every issue that you verify. An issue whose bug has an open issue or pull request upstream gets a label,
+and its text links to the report. The label is `submitted-upstream` when the owner of this repository opened the
+report, and `known-upstream` when somebody else did. An issue with both kinds of reports gets both labels. It does not
+matter whether the report came before the bio-fuzz issue.
 
 1. Search the open issues and the open pull requests of the upstream repository. Use several searches: the function or
    class name, the error message, and the symptom in plain words. For example:
@@ -95,7 +96,8 @@ before the bio-fuzz issue.
    function, or when the pull request makes the script in the issue pass. The same function alone is not enough, and
    neither is a refactoring or a feature request in the same file.
 3. Start the `known-upstream` workflow with pairs such as `2729:2346,2527` (bio-fuzz issue, then upstream numbers).
-   Name every open report of the bug. It checks that the reports are open, sets the label and writes the line.
+   Name every open report of the bug. It checks that the reports are open, sets the right label from the author of each
+   report, and writes the line.
    `owner/repo#18` names a report in another repository, and `2729:none` takes a wrong mark away.
 4. When you are not sure, do not set the label. Name the possible match in the report of the review.
 

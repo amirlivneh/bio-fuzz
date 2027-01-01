@@ -1,5 +1,6 @@
-# Mark issues whose bug has an open issue or pull request upstream: the label known-upstream, and a link in the text
-# that adds no "mentioned this" entry to the upstream page (biofuzz/known.py). The issue review starts this.
+# Mark issues whose bug has an open issue or pull request upstream: the label known-upstream
+# (somebody else opened it) or submitted-upstream (the owner of this repository did), and a link in the text that adds no
+# "mentioned this" entry to the upstream page (biofuzz/known.py). The issue review starts this.
 
 name: known-upstream
 
