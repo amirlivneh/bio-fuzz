@@ -52,7 +52,7 @@ def main() -> None:
         shutil.copy2(jar, home / "pharmcat.jar")
         shutil.copytree(source / "src" / "main" / "java", home / "sources")
         (home / "version").write_text(version + "\n")
-    run("javac", "-cp", home / "pharmcat.jar", "-d", home / "server", HERE / "Server.java")
+    run("javac", "-cp", home / "pharmcat.jar", "-d", home / "server", HERE / "TestUtils.java", HERE / "Server.java")
     script = Path(sys.executable).parent / "pharmcat-version"
     script.write_text(f"#!/bin/sh\ncat '{home}/version'\n")
     os.chmod(script, 0o755)

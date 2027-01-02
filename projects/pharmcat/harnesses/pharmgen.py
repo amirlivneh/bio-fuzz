@@ -370,6 +370,7 @@ class Run:
     def __enter__(self):
         self.path = Path(tempfile.mkdtemp(prefix="run-", dir=server().folder))
         for name, text in self.files.items():
+            (self.path / name).parent.mkdir(exist_ok=True)
             (self.path / name).write_text(text, encoding="utf-8")
         return self
 
@@ -381,7 +382,14 @@ class Run:
         args = [*args, "-bf", name]
         self.commands.append(args)
         full = [str(self.path / a) if (self.path / a).is_file() else a for a in args]
-        answer = server().ask([*full, "-o", str(self.path)])
+        self._done(server().ask([*full, "-o", str(self.path)]))
+
+    def tool(self, program: str, *args: str) -> None:
+        """Run another program of the jar, such as ``BatchPharmCAT``. Files and folders are named without the folder of the run."""
+        self.commands.append([program, *args])
+        self._done(server().ask([program, *[str(self.path / a) if (self.path / a).exists() else a for a in args]]))
+
+    def _done(self, answer: str | None) -> None:
         if answer == "ok":
             return
         if answer is None:
@@ -400,9 +408,12 @@ class Run:
     def script(self) -> None:
         """The start of a standalone script: the input files, and the commands."""
         harness.code("# pharmcat.jar: https://github.com/PharmGKB/PharmCAT/releases/latest (pharmcat-<version>-all.jar)",
-                     *[f"open({n!r}, 'w', encoding='utf-8').write({t!r})" for n, t in self.files.items()], imports=["import json", "import subprocess"])
+                     *[f"os.makedirs({f!r}, exist_ok=True)" for f in sorted({n.split("/")[0] for n in self.files if "/" in n})],
+                     *[f"open({n!r}, 'w', encoding='utf-8').write({t!r})" for n, t in self.files.items()], imports=["import json", "import os", "import subprocess"])
         for args in self.commands:
-            harness.code(f"subprocess.run({['java', '-jar', 'pharmcat.jar', *args, '-o', '.']!r}, check=True)")
+            own = args[0].startswith("-")
+            line = ["java", "-jar", "pharmcat.jar", *args, "-o", "."] if own else ["java", "-cp", "pharmcat.jar", f"org.pharmgkb.pharmcat.{args[0]}", *args[1:]]
+            harness.code(f"subprocess.run({line!r}, check=True)")
 
 
 def crash(run: Run, error: Failure, what: str) -> None:

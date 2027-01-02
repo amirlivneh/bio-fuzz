@@ -7,20 +7,24 @@ import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import org.pharmgkb.pharmcat.BatchPharmCAT;
 import org.pharmgkb.pharmcat.Env;
 import org.pharmgkb.pharmcat.Pipeline;
 import org.pharmgkb.pharmcat.VcfFile;
 import org.pharmgkb.pharmcat.reporter.model.PrescribingGuidanceSource;
+import org.pharmgkb.pharmcat.stats.CalcAlleleFrequencies;
+import org.pharmgkb.pharmcat.stats.MergeCalls;
 
 /**
  * Runs PharmCAT many times in one process, because starting it takes seconds and one sample takes milliseconds.
  *
  * <p>Each line of standard input is a command line of pharmcat.jar, with tabs between its parts. The options are read like
  * PharmCAT.main does, and all runs share one Env like in BatchPharmCAT. The answer is "ok", or "error" and the stack trace with its
- * line ends written as \n. An option that is not listed here is an error, so that a harness cannot use it without effect.
+ * line ends written as \n. A line that starts with the name of another program of the jar runs its main method. An option that is not listed here is an error, so that a harness cannot use it without effect.
  */
 public class Server {
   public static void main(String[] args) throws Exception {
@@ -46,6 +50,16 @@ public class Server {
   }
 
   private static void run(Env env, String[] args) throws Exception {
+    String[] rest = Arrays.copyOfRange(args, 1, args.length);
+    switch (args[0]) {
+      case "BatchPharmCAT" -> BatchPharmCAT.main(rest);
+      case "stats.MergeCalls" -> MergeCalls.main(rest);
+      case "stats.CalcAlleleFrequencies" -> CalcAlleleFrequencies.main(rest);
+      default -> pharmcat(env, args);
+    }
+  }
+
+  private static void pharmcat(Env env, String[] args) throws Exception {
     Set<String> flags = new HashSet<>();
     Path vcf = null, phenotyperInput = null, reporterInput = null, output = null;
     String sample = null, base = null;

@@ -16,6 +16,7 @@ targets:
   lowest_function: {plateau_seconds: 3600, timeout: 120}
   recommendations: {plateau_seconds: 3600, timeout: 120}
   same_sample: {plateau_seconds: 3600, timeout: 120}
+  reports: {plateau_seconds: 3600, timeout: 120}
 known_issues: []
 known_when_written:
   # Seen in the first local runs of these harnesses, on PharmCAT 3.5.1.
@@ -27,3 +28,5 @@ known_when_written:
   - {match: "^wrong result: gene result: spelling of the phenotype$", how: local run, targets: [recommendations]}
   # An HLA diplotype with one of its phenotypes loses the gene results of the other alleles, so recommendations go missing.
   - {match: "^wrong result: gene result: HLA diplotype with its phenotype$", how: local run, targets: [recommendations]}
+  # The JSON report ignores --reporter-sources, which limits the recommendations of the HTML report.
+  - {match: "^wrong result: JSON report: sources$", how: read, targets: [reports]}

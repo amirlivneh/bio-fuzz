@@ -67,7 +67,7 @@ def main() -> None:
         shutil.copytree(source / "src" / "main" / "java", out / "source",
                         ignore=lambda at, names: [n for n in names if not Path(at, n).is_dir() and not n.endswith(".java")])
     subprocess.run(["javac", "-cp", str(out / "bin" / "pharmcat.jar"), "-d", str(out / "bin" / "server"),
-                    str(HERE / "Server.java")], check=True)
+                    str(HERE / "TestUtils.java"), str(HERE / "Server.java")], check=True)
     for name, url in AGENTS.items():
         fetch(url, out / "jacoco" / name)
     (out / "jacoco" / "options").write_text(OPTIONS)
