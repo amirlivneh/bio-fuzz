@@ -7,6 +7,8 @@ acids with one or three letters. Checks:
 1. The default parser and the pyparsing parser, which will replace it, give equal variants.
 2. The name is written as it was read, and with other formatting options it is still the same variant.
 3. ``length_change`` is the number of letters that the variant adds.
+4. Ranges with uncertain ends, conversions, copies, results without a protein, and names of a place without an edit are
+   read by both parsers and written again in the same way.
 """
 
 from biofuzz import harness
@@ -109,8 +111,63 @@ def protein(p):
     return write, change
 
 
+def rare(p):
+    """(rule of the parser, name) for the forms of a name that few variants have"""
+    t = p.pick("gcnmrp")
+    ac = {"g": "NC_000001.11", "m": "NC_012920.1", "p": "NP_000001.1", "c": "NM_000001.12"}.get(t, "NR_000001.1")
+    numbers = sorted({p.int(1, 9000) for _ in range(8)})
+    if len(numbers) < 4:
+        return None, None
+
+    def places(count):
+        out = [str(x) for x in numbers[:count]]
+        if t in "cnr" and p.bool():
+            out = [f"{x}{p.pick(['+', '-'])}{p.int(1, 90)}" if p.bool() else x for x in out]
+        if t == "c" and p.bool():
+            out = ["*" + x for x in out]
+        return out
+
+    def amino():
+        a, b = (THREE[p.pick(AMINO)] + str(x) for x in numbers[:2])
+        return p.pick([a, f"{a}_{b}"])
+
+    form = p.pick(["place", "place", "edit only", "uncertain", "uncertain", "uncertain", "con", "copy", "protein"])
+    harness.feature("rare name", form, t)
+    if form == "place":
+        where = amino() if t == "p" else p.pick([places(1)[0], "_".join(places(2))])
+        return "hgvs_position", f"{ac}:{t}.{where}"
+    if t == "p" or form == "protein":
+        return "hgvs_variant", "NP_000001.1:p." + p.pick(["=", "(=)", "0", "0?", "?", f"({amino()}del)", f"{amino()}dup", f"({amino()})del"])
+    a, b, c, d = places(4)
+    change = p.pick(["del", "dup", "del", "=", "delins" + ("AC" if t != "r" else "AU"), "inv"])
+    if form == "edit only":
+        return f"{t}_posedit", f"{p.pick([a, a + '_' + b])}{change}"
+    if form == "con" and t != "r":
+        return "hgvs_variant", f"{ac}:{t}.{a}_{b}conNM_000002.3:c.{numbers[0]}_{numbers[1]}"
+    if form == "copy" and t != "r":
+        return "hgvs_variant", f"{ac}:{t}.{a}_{b}copy{p.int(2, 9)}"
+    if t in "gcn":
+        if t != "n" and p.int(0, 3) == 0:
+            a, d = p.pick([("?", "?"), ("?", d), (a, "?")])
+        where = p.pick([f"({a}_{b})_({c}_{d})", f"({a}_{b})_({c}_{d})", f"{a.replace('?', '1')}_({c}_{d})", f"({a}_{b})_{c}", f"({b}_{c})"])
+    else:
+        where = f"({a}_{b})"
+    return "hgvs_variant", f"{ac}:{t}.{where}{change}"
+
+
 def test_one_input(data: bytes) -> None:
     p = harness.Params(data)
+    if p.int(0, 4) == 4:
+        rule, text = rare(p)
+        if not rule:
+            return
+        harness.note("name", text)
+        harness.code('parsers = [Parser(), Parser(grammar_fn="__pyparsing__")]', f"found = [x.parse_{rule}({text!r}) for x in parsers]", "print(found, [str(x) for x in found])", imports=["import hgvs", "from hgvs.parsers import Parser"])
+        one, two = (getattr(x, f"parse_{rule}")(text) for x in PARSERS.values())
+        harness.check(str(one) == str(two) and repr(one) == repr(two), f"The two parsers read {text} in different ways", check="parsers agree, rare names", expected=repr(one), got=repr(two),
+                      why="hgvs says that the parsers can be exchanged, and it will change the default.")
+        harness.check(str(one) == text, f"{text} is written as {one}", check="write, rare names", expected=text, got=str(one), why=WHY)
+        return
     t = p.pick(["p", "p", "c", "g", "n", "r", "m"])
     gene = p.pick(["", "", "", "(BRCA1)", "(HLA-DRB1)"])
     ac = {"p": "NP_000001.1", "g": p.pick(["NC_000001.11", "NG_007400.1"]), "m": "NC_012920.1"}.get(t, p.pick(["NM_000001.12", "ENST00000331789.5", "LRG_1t1"]))

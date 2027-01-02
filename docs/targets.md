@@ -401,8 +401,8 @@ archive ([`hgvsgen.py`](../projects/hgvs/harnesses/hgvsgen.py)). The checks read
 | `ranges` | Deletions and duplications whose ends are known only as a range, with question marks, on both strands |
 | `vcf` | `Babelfish`: VCF records with explicit and symbolic alleles describe the same variant as the name, and the way back |
 | `transcripts` | Several transcripts of one gene: `relevant_transcripts`, `Projector`, gene symbols, genes on both X and Y; `Validator` with right and wrong letters |
-| `names` | Both parsers give equal variants; names are written as they were read, with every formatting option; `length_change` |
-| `repeats` | The text display around tandem repeats: the numbers of copies written out in letters are the change of the variant |
+| `names` | Both parsers give equal variants; names are written as they were read, with every formatting option; `length_change`; uncertain ranges, conversions, copies and names of a place without an edit |
+| `repeats` | The text display around tandem repeats: the numbers of copies written out in letters are the change of the variant; the display of other variants, `full_house` and `format_sequence` |
 
 **bcftools**:
 

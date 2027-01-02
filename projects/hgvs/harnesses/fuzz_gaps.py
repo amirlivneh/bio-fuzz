@@ -69,7 +69,12 @@ def test_one_input(data: bytes) -> None:
             harness.check(back == text_g, f"{t}_to_g gives {want} the wrong name {back}", check=f"gaps: {t}_to_g, clear of the gap", expected=text_g, got=back, why=WHY)
         return
     if not covers or kind not in ("del", "delins") or edit[1] - edit[0] < 2:
-        return  # hgvs may write a variant beside or inside a gap in more than one way
+        # hgvs may write a variant beside or inside a gap in more than one way, so this is only about names that can be read
+        if kind != "inv" and all(1 <= x < len(gene.genome) for x in (first, last)):
+            got = str(getattr(mapper, f"g_to_{t}")(parse(text_g), gene.ac))
+            harness.check(got.endswith("delins") or g._NAME.match(got), f"g_to_{t} turns {text_g}, which is beside a gap of the alignment, into {got}", check="gaps: name of a variant beside the gap", got=got,
+                          why="No other program can read the name.")
+        return
     a, b = sorted((at[first], at[last]))
     if t == "c" and any(a <= x < b for x in gene.cds):
         return  # c. numbers have no 0, and hgvs counts over it, but few variants cover both a gap and the start or stop codon

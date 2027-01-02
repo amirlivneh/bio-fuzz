@@ -9,6 +9,8 @@ install:
 known_issues: []
 # Seen while the checks were written (see docs/adding-a-project.md).
 known_when_written:
+  - {match: "^TypeError in .*hgvs/utils/position.py:get_start_end_interbase", how: local run, targets: [gaps]}
+  - {match: "^HGVSInvalidVariantError in .*hgvs/validator.py:validate", how: local run, targets: [repeats]}
   - {match: "^wrong result: ranges: ", how: local run, targets: [ranges]}
   - {match: "^wrong result: gaps: variant over the gap \\(delins\\)$", how: read, targets: [gaps]}
   - {match: "^wrong result: gaps: name of a deletion over the gap$", how: local run, targets: [gaps]}
