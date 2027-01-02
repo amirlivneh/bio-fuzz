@@ -8,6 +8,9 @@ The last byte of the input picks the mode:
    Checks: one output channel set per prompt with the spatial shape of the image; the same call twice
    gives the same result; a batch of class prompts equals each class prompt alone; a batch of point
    prompts equals each point prompt alone; ``set_auto_grad`` switches gradients of the two heads.
+   ``windows``: one window of a larger image, as the sliding window inferer passes it. Checks: clicks in the image
+   equal the same clicks in the window; clicks outside of it add nothing; padding moves the clicks along; a kept image
+   embedding gives the result of a new one; points sampled from labels equal those points given by the caller.
 2. ``encoder``: ``DiffusionModelEncoder`` (2D and 3D, with class or context conditioning): output shape, and an
    item gives the same result alone and in a batch.
 3. ``swin``: ``SwinUNETR.load_from`` copies the weights of a self-supervised checkpoint into the encoder: after
@@ -135,6 +138,77 @@ def mode_vista(p, seed):
             same_missing = bool((torch.isnan(out[i]) == torch.isnan(alone[0])).all())
             check(same_missing and close(out[i][finite], alone[0][finite], 2e-3), "A VISTA3D prompt gives another mask in a batch of prompts than alone",
                   f"vista: prompt alone equals prompt in a batch ({kind})", "the same mask", f"largest difference {worst(out[i], alone[0]):.3g}")
+
+
+def mode_windows(p, seed):
+    key = (8, p.pick([6, 12]), 3)
+    net = vista(key)
+    g = torch.Generator().manual_seed(seed)
+    full = [p.pick([16, 24]) for _ in range(3)]
+    size = [8, p.pick([8, 16]), 8]
+    start = [p.int(0, (f - s) // 4) * 4 for f, s in zip(full, size)]
+    window = tuple([slice(0, 1), slice(None)] + [slice(a, a + s) for a, s in zip(start, size)])
+    image = torch.rand([1, 1, *full], generator=g)[window]
+    n, k = p.int(1, 2), p.int(1, 3)
+    inside = torch.tensor([[[float(a + p.int(1, s - 1)) for a, s in zip(start, size)] for _ in range(k)] for _ in range(n)])
+    labels = torch.tensor([[1] + [p.pick([0, 1]) for _ in range(k - 1)] for _ in range(n)])
+    classes = torch.tensor([p.int(0, key[1] - 1) for _ in range(n)])
+    kind = p.pick(["shifted", "outside", "padded", "kept", "sampled", "previous"])
+    harness.feature("windows", kind)
+    harness.note("settings", dict(kind=kind, image_shape=full, window=[[s.start, s.stop] for s in window[2:]], points=inside.tolist(), labels=labels.tolist(), classes=classes.tolist()))
+    local = inside - torch.tensor(start, dtype=torch.float32)
+    here = [tuple([slice(0, 1), slice(None)] + [slice(0, s) for s in size])]
+    with_class = p.bool() and kind in ("shifted", "outside", "padded")
+    extra = dict(class_vector=classes) if with_class else {}
+    prompt = classes.unsqueeze(-1)
+
+    def same(a, b, summary, name):
+        check(close(torch.nan_to_num(a, nan=-7777.0), torch.nan_to_num(b, nan=-7777.0), 1e-3), summary, name, "the same mask", f"largest difference {worst(a, b):.3g}")
+
+    with torch.no_grad():
+        if kind == "sampled":
+            truth = torch.zeros([1, 1, *full])
+            for c in range(1, n + 1):  # one block per class, inside the window
+                truth[window][0, 0, 2 * c:2 * c + 2, 2:6, 2:6] = c
+            names = list(range(1, n + 1))
+            coords, marks, _ = net.sample_points_patch_val(truth, window, names)
+            a = net(image, patch_coords=[window], labels=truth, label_set=names, point_coords=coords * 0)  # replaced by the points from the labels
+            b = net(image, point_coords=coords, point_labels=marks, prompt_class=torch.tensor(names).unsqueeze(-1))
+            same(a, b, "VISTA3D gives another mask for points sampled from the labels than for the same points from the caller", "windows: points from labels")
+            for c, (point, mark) in enumerate(zip(coords, marks), 1):
+                hit = [int(truth[window][0, 0][tuple(int(v) for v in q)]) for q, m in zip(point, mark) if m == 1]
+                check(hit and set(hit) == {c}, "VISTA3D samples a point outside of the class", "windows: sampled points", c, hit)
+            return
+        if kind == "previous":
+            before = torch.full([1, n, *full], -5.0)
+            before[window] = 5.0 * (torch.rand([1, n, *size], generator=g) > 0.5) - 2.5
+            part = before[window].clone()
+            a = net(image, patch_coords=[window], point_coords=inside, point_labels=labels, prompt_class=prompt, prev_mask=before)
+            b = net(image, patch_coords=here, point_coords=local, point_labels=labels, prompt_class=prompt, prev_mask=part)
+            same(a, b, "VISTA3D edits another part of the previous mask than the window", "windows: previous mask")
+            return
+        want = net(image, patch_coords=here, point_coords=local, point_labels=labels, prompt_class=prompt, **extra)
+        if kind == "shifted":
+            got = net(image, patch_coords=[window], point_coords=inside, point_labels=labels, prompt_class=prompt, **extra)
+            same(got, want, "VISTA3D places a click at another voxel of the window", "windows: clicks in the image")
+        elif kind == "outside":
+            far = torch.tensor([[[float(v + s + 1) for v, s in zip(start, size)]]] * n)
+            got = net(image, patch_coords=[window], point_coords=torch.cat([inside, far], 1), point_labels=torch.cat([labels, torch.ones(n, 1, dtype=labels.dtype)], 1), prompt_class=prompt, **extra)
+            same(got, want, "a click outside of the window changes the mask of VISTA3D", "windows: click outside")
+        elif kind == "padded":
+            pads = [p.int(0, 3) for _ in range(6)]  # last axis first, as torch.nn.functional.pad takes them
+            before = torch.tensor([pads[-2], pads[-4], pads[-6]], dtype=torch.float32)
+            got = net(image, patch_coords=[window], point_coords=inside - before, point_labels=labels, prompt_class=prompt, pad_size=pads, **extra)
+            same(got, want, "VISTA3D does not move the clicks with the padding", "windows: padding")
+        else:
+            net.image_embeddings = None
+            options = dict(patch_coords=here, point_labels=labels, prompt_class=prompt)
+            first = net(image, point_coords=local, keep_cache=True, **options)
+            moved = (local - 1).clamp(min=1)
+            again = net(image, point_coords=moved, keep_cache=True, **options)
+            net.image_embeddings = None
+            same(first, want, "keep_cache changes the mask of VISTA3D", "windows: keep_cache")
+            same(again, net(image, point_coords=moved, **options), "a kept image embedding gives another mask than a new one", "windows: keep_cache")
 
 
 def mode_encoder(p, seed):
@@ -272,7 +346,8 @@ def mode_affine(p, seed):
                   "affine: one matrix for the batch", out.tolist(), other.tolist(), why)
 
 
-RUN = {"vista": mode_vista, "encoder": mode_encoder, "swin": mode_swin, "affine": mode_affine}
+MODES.append("windows")
+RUN = {"windows": mode_windows, "vista": mode_vista, "encoder": mode_encoder, "swin": mode_swin, "affine": mode_affine}
 
 
 def test_one_input(data: bytes) -> None:

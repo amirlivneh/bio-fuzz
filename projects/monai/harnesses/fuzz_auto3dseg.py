@@ -37,6 +37,7 @@ with harness.instrumented_imports("monai"):
 
     from monai.apps.auto3dseg import DataAnalyzer
     from monai.auto3dseg import SegSummarizer
+    from monai.apps.auto3dseg.ensemble_builder import AlgoEnsembleBestByFold, AlgoEnsembleBestN, AlgoEnsembleBuilder
     from monai.auto3dseg.analyzer import FgImageStats, ImageHistogram, ImageStats, LabelStats
     from monai.auto3dseg.operations import SampleOperations, SummaryOperations
     from monai.auto3dseg.utils import (
@@ -551,6 +552,75 @@ def mode_utils(p, seed, work):
                  "utils: get_foreground_image", box, got)
 
 
+class Trained:
+    """A trained network: its score and its predictions are known"""
+
+    def __init__(self, score, maps, path):
+        self.score, self.maps, self.output_path, self.asked = score, maps, path, []
+
+    def get_score(self):
+        return self.score
+
+    def predict(self, predict_files, predict_params):
+        self.asked.append(dict(predict_params))
+        shift = predict_params.get("shift", 0.0)
+        return [torch.as_tensor(self.maps[f] + shift) for f in predict_files]
+
+
+def mode_ensemble(p, seed, work):
+    """The ensemble uses the best networks, and its maps are the mean or the vote of their maps"""
+    rng = np.random.default_rng(seed + 100 * p.int(0, 50))
+    nets, folds, channels, sigmoid = p.int(1, 3), p.int(1, 3), p.int(2, 3), p.bool()
+    files = [os.path.join(work, f"case{i}.nii.gz") for i in range(p.int(1, 3))]
+    scores = rng.permutation(nets * folds * 2)[: nets * folds] / 100 + 0.3  # no two networks have the same score
+    history, truth = [], {}
+    for i in range(nets * folds):
+        name = f"{['segresnet', 'dints', 'swinunetr'][i // folds]}_{i % folds}"
+        maps = {f: np.round(rng.random((channels, 3, 4, 2)), 3).astype(np.float32) for f in files}
+        truth[name] = (float(scores[i]), maps)
+        history.append({"identifier": name, "algo_instance": Trained(float(scores[i]), maps, work)})
+    config = os.path.join(work, "task.yaml")
+    with open(os.path.join(work, "data.json"), "w") as f:
+        json.dump({"testing": [{"image": os.path.basename(x)} for x in files], "training": []}, f)
+    with open(config, "w") as f:
+        f.write(f"dataroot: {work}\ndatalist: {os.path.join(work, 'data.json')}\n")
+    way = p.pick(["best n", "best n later", "best by fold"])
+    n = p.int(1, nets * folds + 1)
+    method, mode = AlgoEnsembleBestByFold(folds) if way == "best by fold" else AlgoEnsembleBestN(n if way == "best n" else 1), p.pick(["mean", "vote"])
+    harness.feature("ensemble", way, mode, sigmoid)
+    harness.note("networks", {k: v[0] for k, v in truth.items()})
+    harness.note("ensemble", dict(way=way, n=n, folds=folds, mode=mode, sigmoid=sigmoid))
+    builder = AlgoEnsembleBuilder(history, config)
+    builder.set_ensemble_method(method, **({"n_best": n} if way == "best n later" else {}))
+    ensemble = builder.get_ensemble()
+    chosen = [a["identifier"] for a in ensemble.get_algo_ensemble()]
+    ranked = sorted(truth, key=lambda k: -truth[k][0])
+    want = ranked[:n] if way != "best by fold" else [max((k for k in truth if k.endswith(f"_{f}")), key=lambda k: truth[k][0]) for f in range(folds)]
+    check(sorted(chosen) == sorted(want), "The ensemble uses other networks than those with the best scores", f"ensemble: {way}", sorted(want), sorted(chosen))
+    found_files = [f["image"] if isinstance(f, dict) else f for f in ensemble.infer_files]
+    check([os.path.basename(f) for f in found_files] == [os.path.basename(f) for f in files], "The ensemble reads other files than the data list names", "ensemble: files", files, found_files)
+    special = ranked[0].split("_")[0]
+    part = slice(0, p.int(1, len(files)))
+    shift = p.pick([0.0, 0.2])
+    params = {"infer_files": files, "files_slices": part, "mode": mode, "sigmoid": sigmoid, "algo_spec_params": {special.upper(): {"shift": shift}}, "other": 1}
+    out = ensemble(pred_param=params)
+    check(len(out) == len(files[part]), "The ensemble gives another number of maps than files", "ensemble: number of maps", len(files[part]), len(out))
+    for f, got in zip(files[part], out):
+        maps = np.stack([truth[k][1][f] + (shift if k.startswith(special) else 0.0) for k in chosen])
+        if mode == "mean":
+            mean = maps.mean(0)
+            result = (mean > 0.5).astype(int) if sigmoid else mean.argmax(0)[None]
+            sure = np.abs(mean - 0.5) > 1e-5 if sigmoid else (np.sort(mean, 0)[-1] - np.sort(mean, 0)[-2] > 1e-5)[None]
+        else:
+            votes = (maps > 0.5) if sigmoid else np.stack([maps.argmax(1) == c for c in range(channels)], 1)
+            share = votes.mean(0)
+            result = np.round(share).astype(int) if sigmoid else share.argmax(0)[None]
+            sure = np.abs(share - 0.5) > 1e-5 if sigmoid else (np.sort(share, 0)[-1] - np.sort(share, 0)[-2] > 1e-5)[None]
+        got = np.asarray(got).astype(int)
+        check(got.shape == result.shape and (got[sure] == result[sure]).all(), f"The ensemble map is not the {mode} of the maps of its networks", f"ensemble: {mode}", result, got)
+
+
+MODES.append("ensemble")
 RUN = {name: globals()["mode_" + name] for name in MODES}
 
 

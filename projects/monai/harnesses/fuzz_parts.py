@@ -87,7 +87,34 @@ def values(p, shape, seed_offset=0):
     return torch.randn(shape, generator=g)
 
 
+BAGS = {}
+
+
+def torchvision_bag(p):
+    """``MILModel`` with a named torchvision network, or with its default network and the pyramid of its layers"""
+    name = p.pick(["resnet18", "resnet34", "shufflenet_v2_x0_5", None])
+    mil_mode = "att_trans_pyramid" if name is None else p.pick(["mean", "max", "att"])
+    harness.feature("mil", str(name))
+    if (name, mil_mode) not in BAGS:
+        torch.manual_seed(5)
+        BAGS[name, mil_mode] = MILModel(num_classes=2, mil_mode=mil_mode, backbone=name, pretrained=False, trans_blocks=1).eval()
+    model = BAGS[name, mil_mode]
+    batch, bag = p.int(1, 2), p.int(1, 3)
+    harness.note("settings", dict(mil_mode=mil_mode, backbone=name, input_shape=[batch, bag, 3, 32, 32]))
+    x = values(p, (batch, bag, 3, 32, 32))
+    with torch.no_grad():
+        out = model(x)
+        check(tuple(out.shape) == (batch, 2), "MILModel returns another shape than (batch, classes)", "mil: output shape", [batch, 2], list(out.shape))
+        order = torch.randperm(bag, generator=torch.Generator().manual_seed(p.int(0, 99)))
+        check(close(model(x[:, order]), out, 1e-3), "The result of a bag changes with the order of its patches", "mil: patch order", out.tolist(), None)
+        alone = model(x[:1])
+        check(close(out[:1], alone, 1e-3), "A bag gives another result alone than in a batch", "mil: bag alone equals bag in a batch", out[:1].tolist(), alone.tolist())
+        check(close(model.calc_head(model(x, no_head=True)) if name else out, out, 1e-3), "The head of MILModel gives another result after the features than in one call", "mil: head after features", out.tolist(), None)
+
+
 def mode_mil(p):
+    if p.int(0, 3) == 0:
+        return torchvision_bag(p)
     mil_mode = p.pick(["mean", "max", "att", "att_trans"])
     classes, features = p.int(1, 3), p.pick([8, 16])
     channels, size = p.int(1, 3), p.pick([4, 6])

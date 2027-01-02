@@ -43,7 +43,7 @@ with harness.instrumented_imports("monai"):
 
     from monai import handlers as H
     from monai import metrics as M
-    from monai.data import DataLoader, Dataset
+    from monai.data import DataLoader, Dataset, MetaTensor
     from monai.engines import AdversarialTrainer, EnsembleEvaluator, GanTrainer, PrepareBatchExtraInput, SupervisedEvaluator, SupervisedTrainer
     from monai.engines.utils import default_make_latent
     from monai.handlers.utils import from_engine, stopping_fn_from_metric
@@ -213,6 +213,7 @@ def mode_evaluate(p, seed, work):
     name, kw, make_handler, make_metric, kind = metric_table(p)
     batch = p.int(1, count)
     ensemble = p.bool() and kind == "seg"
+    compiled = not ensemble and p.int(0, 2) == 0
     rng = np.random.default_rng(seed)
     if kind == "seg":
         classes = 2
@@ -225,10 +226,14 @@ def mode_evaluate(p, seed, work):
         preds = [torch.as_tensor(rng.random(2, dtype=np.float32)) for _ in range(count)]
         labels = [torch.as_tensor(np.eye(2, dtype=np.float32)[i % 2 if count > 1 else 0]) for i in range(count)]
     harness.note("metric handler", {name: kw})
-    harness.note("data", dict(samples=count, batch_size=batch, kind=kind, seed=seed, ensemble=ensemble))
+    harness.note("data", dict(samples=count, batch_size=batch, kind=kind, seed=seed, ensemble=ensemble, compiled=compiled))
+    if compiled:  # images with metadata: the evaluator takes it off for the compiled network and puts it back
+        preds, labels = [MetaTensor(q, affine=torch.diag(torch.tensor([2.0, 3.0, 4.0, 1.0]))) for q in preds], [MetaTensor(q) for q in labels]
     harness.note("predictions", [q.tolist() for q in preds])
     harness.note("labels", [q.tolist() for q in labels])
     items = [{"image": q, "label": lab, "image_meta_dict": {"filename_or_obj": f"case{i}.nii"}} for i, (q, lab) in enumerate(zip(preds, labels))]
+
+    affines = []
 
     def run(batch_size):
         data = DataLoader(Dataset(items), batch_size=batch_size, shuffle=False, num_workers=0)
@@ -242,7 +247,9 @@ def mode_evaluate(p, seed, work):
                                    postprocessing=MeanEnsembled(keys=["p0", "p1"], output_key="pred"), key_val_metric={name: make_handler(kw)}, val_handlers=extra)
         else:
             ev = SupervisedEvaluator(device=DEVICE, val_data_loader=data, network=torch.nn.Identity(), key_val_metric={name: make_handler(kw)}, val_handlers=extra,
-                                     decollate=True)
+                                     decollate=True, **(dict(compile=True, compile_kwargs={"backend": "eager"}) if compiled else {}))
+            if compiled:
+                ev.add_event_handler(Events.ITERATION_COMPLETED, lambda e: affines.extend(getattr(o["pred"], "affine", None) for o in e.state.output))
         ev.run()
         return ev.state.metrics[name], out_dir
 
@@ -255,6 +262,9 @@ def mode_evaluate(p, seed, work):
         direct = direct[0] if isinstance(direct, (list, tuple)) else direct
     if not r.ok:
         return
+    if compiled:
+        check(affines and all(a is not None and a.diagonal().tolist() == [2.0, 3.0, 4.0, 1.0] for a in affines), "the predictions of a compiled network lose the position of their image", "evaluate: metadata with compile",
+              [2.0, 3.0, 4.0, 1.0], [None if a is None else a.tolist() for a in affines])
 
     def close(a, b):
         a, b = torch.as_tensor(a, dtype=torch.float64).flatten(), torch.as_tensor(b, dtype=torch.float64).flatten()
