@@ -44,8 +44,12 @@ _default_hook = threading.excepthook
 
 
 def _quiet_hook(args):  # the injected error kills MONAI's background thread; don't spam the log
-    if not issubclass(args.exc_type, LoadError):
-        _default_hook(args)
+    exc = args.exc_value
+    while exc is not None:  # MONAI raises a RuntimeError from the injected error
+        if isinstance(exc, LoadError):
+            return
+        exc = exc.__cause__
+    _default_hook(args)
 
 
 threading.excepthook = _quiet_hook
