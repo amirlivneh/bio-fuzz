@@ -441,6 +441,8 @@ the same commit ([`biofuzz/programs.py`](../biofuzz/programs.py)). It counts bcf
 | `waveforms_overlays` | ECG samples in raw form and in their unit; overlay drawings, vs the arrays that were packed |
 | `fileset` | DICOMDIR file sets: the images, their patients, studies and series, and the files on the disk after adding, removing, writing, reading and copying |
 **PharmCAT**:
+| `tools` | `pydicom show`, private blocks of several makers, `leanread`, repair hooks, names from parts, the older pixel data handlers, pixel data from open files, strict validation, codes of structured reports, and the ways to walk, cut and list a data set |
+| `record_types` | DICOMDIR records of 27 kinds of files and of records that a user defines: type, level, elements and offsets, before and after the file set is read again |
 
 PharmCAT is a Java program. `install.py` builds the jar of the commit under test and a small resident server next to it, because
 starting the jar takes about three seconds and a harness runs hundreds of patients. The fuzzer is steered by the drawn genes,

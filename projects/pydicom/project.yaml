@@ -21,3 +21,7 @@ known_when_written:
   - {match: "^wrong result: twice: image$", how: read, targets: [compress]}
   - {match: "^wrong result: edit: pickle$", how: local run, targets: [dataset_edit]}
   - {match: "^KeyError in .*fileset.py:__delitem__", how: local run, targets: [fileset]}
+  - {match: "^wrong result: show: element with the value 0$", how: local run, targets: [tools]}
+  - {match: "^wrong result: codes: hash$", how: read, targets: [tools]}
+  - {match: "^wrong result: limits: writing_validation_mode invalid$", how: local run, targets: [tools]}
+  - {match: "^wrong result: limits: reading_validation_mode invalid$", how: local run, targets: [tools]}
