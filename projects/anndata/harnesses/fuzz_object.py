@@ -25,6 +25,10 @@ by NumPy and pandas from a copy taken before the operation:
    NumPy arrays and on its twin with JAX arrays: the operation runs on both and gives the same values.
 9. About fifty calls that anndata documents as refused (constructors, assignments, indexes, concat,
    reading and writing, accessors): each one raises the documented error type and message.
+10. Changes through accessors, through the tables of a view, of all layers and of X by one value reach the
+   right part and no other; ``concat`` of a dictionary equals ``concat`` with ``keys``.
+11. Awkward arrays of every layout keep their rows in subsets, copies, ``concat`` and files.
+12. Long runs of rows of a sparse matrix in a file, and ``as_dense``, give the stored values.
 """
 
 import os
@@ -1074,7 +1078,155 @@ def documented_refusals(p):
                   why="A documented refusal protects the user from a wrong data set. A call that passes hides the mistake.")
 
 
-MODES = [constructors, assignments, assignments, raw_access, categories, writeable, inspect, generated, helper_tools, view_parents, other_library]
+def edits(p, adata):
+    """Changes through accessors, through the tables of a view, of all layers, and of ``X`` by one value"""
+    n, m = adata.shape
+    gen = np.random.default_rng(p.int(0, 65535))
+    kind = p.pick(["view drop", "view index", "layers", "scalar", "accessor", "graph", "raw series", "mapping"])
+    harness.feature("edit", kind)
+    a = ad.AnnData(np.arange(float(n * m)).reshape(n, m), obs=pd.DataFrame({"one": np.arange(n), "two": [f"t{i % 2}" for i in range(n)]}, index=[f"c{i}" for i in range(n)]),
+                   var=pd.DataFrame({"len": np.arange(m)}, index=[f"g{i}" for i in range(m)]))
+    a.layers["counts"], a.layers["more"] = a.X + 1, sp.csr_matrix(a.X + 2)
+    before = a.copy()
+    setup = ["import numpy as np, pandas as pd, anndata as ad", "from anndata.acc import A",
+             f"a = ad.AnnData(np.arange({float(n * m)}).reshape({n}, {m}), obs=pd.DataFrame({{'one': np.arange({n}), 'two': [f't{{i % 2}}' for i in range({n})]}}, index=[f'c{{i}}' for i in range({n})]), var=pd.DataFrame(index=[f'g{{i}}' for i in range({m})]))"]
+    keep = sorted(gen.choice(n, p.int(1, n), replace=False).tolist())
+    if kind == "view drop":
+        inplace, view = p.bool(), a[keep]
+        harness.code(*setup, f"view = a[{keep}]", f"left = view.obs.drop(columns='one', inplace={inplace})", "print(left if left is not None else view.obs)")
+        left = view.obs.drop(columns="one", inplace=inplace)
+        left = view.obs if inplace else left
+        harness.check(list(left.columns) == ["two"] and list(left.index) == [f"c{i}" for i in keep], "Dropping a column of the table of a view gives another table", check=f"edits: {kind}", expected=["two"], got=list(left.columns), why=WHY)
+        harness.check(inplace or view.is_view and "one" in view.obs, "drop changes the view although inplace is False", check="edits: drop without inplace", why=WHY)
+        unchanged(before, a, "dropping a column of a view")
+    elif kind == "view index":
+        view, new = a[keep], [f"n{i}" for i in keep]
+        harness.code(*setup, f"view = a[{keep}]", f"view.obs.index = {new}", "print(view.obs_names, a.obs_names)")
+        view.obs.index = new
+        harness.check(list(view.obs_names) == new and list(view.obs["one"]) == keep, "New names in the table of a view do not reach the view", check=f"edits: {kind}", expected=new, got=list(view.obs_names), why=WHY)
+        aligned(view, "new names in the table of a view")
+        unchanged(before, a, "renaming the cells of a view")
+    elif kind == "layers":
+        way = p.pick(["clear", "keep", "drop", "delete"])
+        {"clear": lambda: a.layers.clear(), "keep": lambda: a.layers.clear(keep_x=True), "drop": lambda: a.layers.clear(keep_x=False), "delete": lambda: a.__delattr__("layers")}[way]()
+        left = [k for k in a.layers if k is not None]
+        harness.check(not left and (a.X is None) == (way == "drop"), "Clearing the layers keeps one, or X is not treated as the caller asks", check=f"edits: layers, {way}", expected="X is kept" if way != "drop" else "X is gone", got={"layers": left, "X": a.X is not None}, why=WHY)
+        harness.check(way == "drop" or np.array_equal(a.X, before.X), "Clearing the layers changes X", check="edits: layers keep X", why=WHY)
+    elif kind == "scalar":
+        value, target = p.pick([0.0, 1.5, 7]), a if p.bool() else a[keep]
+        rows = len(target)
+        target.X = value
+        harness.check(target.X.shape == (rows, m) and (np.asarray(target.X) == value).all(), "X does not hold the value that was set for all cells", check="edits: X from one value", expected=[rows, m, value], got=np.asarray(target.X).tolist(), why=WHY)
+        if target is not a:
+            unchanged(before, a, "setting X of a view to one value")
+    elif kind == "accessor":
+        fresh_names, scores = [f"k{i}" for i in range(n)], gen.random(n).round(3)
+        table = pd.DataFrame({"score": scores}, index=a.obs_names)
+        way = p.pick(["column", "index", "table"])
+        harness.code(*setup, {"column": f"a[A.obs['score']] = np.array({scores.tolist()})", "index": f"a[A.obs.index] = {fresh_names}", "table": f"a[A.obs] = pd.DataFrame({{'score': {scores.tolist()}}}, index=a.obs_names)"}[way], "print(a.obs)")
+        if way == "column":
+            a[A.obs["score"]] = scores
+            harness.check(a.obs["score"].tolist() == scores.tolist() and a.obs["one"].tolist() == list(range(n)), "An accessor sets another column", check="edits: accessor column", expected=scores.tolist(), got=a.obs.to_dict(), why=WHY)
+            harness.check(np.asarray(a[A.obs["score"]]).tolist() == scores.tolist(), "An accessor gives another column than it set", check="edits: accessor reads", why=WHY)
+        elif way == "index":
+            a[A.obs.index] = fresh_names
+            harness.check(list(a.obs_names) == fresh_names, "An accessor does not set the names", check="edits: accessor names", expected=fresh_names, got=list(a.obs_names), why=WHY)
+        else:
+            a[A.obs] = table
+            harness.check(a.obs.equals(table), "An accessor does not set the table", check="edits: accessor table", expected=table.to_dict(), got=a.obs.to_dict(), why=WHY)
+        aligned(a, "setting a part by its accessor")
+    elif kind == "graph":
+        g = np.where(gen.random((n, n)) < 0.5, gen.random((n, n)).round(2), 0)
+        a.obsp["g"] = p.pick([np.array, sp.csr_matrix, sp.csc_matrix, sp.csr_array])(g)
+        i = p.int(0, n - 1)
+        for name, ref, want in (("row", A.obsp["g"][f"c{i}", :], g[i]), ("column", A.obsp["g"][:, f"c{i}"], g[:, i])):
+            got = a[ref]
+            got = np.asarray(got.toarray() if sp.issparse(got) else got).reshape(-1)
+            harness.check(np.array_equal(got, want), f"The accessor of a graph gives another {name}", check=f"edits: graph {name}", expected=want.tolist(), got=got.tolist(), why=WHY)
+    elif kind == "raw series":
+        a.raw = a.copy()
+        mask = pd.Series(gen.random(n) < 0.6, index=a.obs_names)
+        genes = pd.Series(gen.random(m) < 0.6, index=a.var_names)
+        for name, index, want in (("cells", mask, before.X[mask.to_numpy()]), ("both", (mask, genes), before.X[mask.to_numpy()][:, genes.to_numpy()]), ("genes", (slice(None), genes), before.X[:, genes.to_numpy()])):
+            got = a.raw[index].X
+            harness.check(np.array_equal(np.asarray(got).reshape(want.shape), want), "raw indexed with a pandas mask gives other cells or genes", check=f"edits: raw mask of {name}", expected=want.tolist(), got=np.asarray(got).tolist(), why=WHY)
+    else:
+        parts = {f"b{i}": a[sorted(gen.choice(n, p.int(1, n), replace=False).tolist())].copy() for i in range(p.int(1, 3))}
+        joined = ad.concat(parts, label="batch", index_unique="-")
+        direct = ad.concat(list(parts.values()), keys=list(parts), label="batch", index_unique="-")
+        want = [f"{c}-{k}" for k, v in parts.items() for c in v.obs_names]
+        harness.check(list(joined.obs_names) == want and joined.obs["batch"].tolist() == [c.rsplit("-", 1)[1] for c in want], "concat of a dictionary labels the cells wrong", check="edits: concat of a dictionary", expected=want, got=list(joined.obs_names), why=WHY)
+        unchanged(direct, joined, "giving concat a dictionary")
+
+
+def ragged(p, adata):
+    """Awkward arrays of every layout as annotations: kept by subsets, copies, concat and files"""
+    import awkward as ak
+
+    n = adata.n_obs
+    gen = np.random.default_rng(p.int(0, 65535))
+    kind = p.pick(["lists", "regular", "records", "text", "mixed", "nested"])
+    make = {
+        "lists": lambda k: ak.Array([gen.integers(0, 9, gen.integers(0, 4)).tolist() for _ in range(k)]),
+        "regular": lambda k: ak.to_regular(ak.Array(gen.integers(0, 9, (k, 3)).tolist())),
+        "records": lambda k: ak.Array([{"a": int(gen.integers(9)), "b": gen.integers(0, 9, 2).tolist()} for _ in range(k)]),
+        "text": lambda k: ak.Array([["x" * int(s) for s in gen.integers(1, 4, gen.integers(1, 3))] for _ in range(k)]),
+        "mixed": lambda k: ak.Array([[1, 2] if i % 2 else ["a", "b"] for i in range(k)]),
+        "nested": lambda k: ak.Array([[[1.5] * int(i) for i in gen.integers(0, 3, 2)] for _ in range(k)]),
+    }[kind]
+    value = make(n)
+    harness.note("awkward array", {kind: value.to_list()})
+    a = ad.AnnData(np.ones((n, 2)), obs=pd.DataFrame(index=[f"c{i}" for i in range(n)]), obsm={"r": value})
+    want = value.to_list()
+    keep = sorted(gen.choice(n, p.int(1, n), replace=False).tolist())
+    harness.check(a[keep].obsm["r"].to_list() == [want[i] for i in keep], "A subset holds other rows of an awkward array", check=f"ragged: subset, {kind}", expected=[want[i] for i in keep], got=a[keep].obsm["r"].to_list(), why=WHY)
+    harness.check(a[keep].copy().obsm["r"].to_list() == [want[i] for i in keep], "A copy of a subset holds other rows of an awkward array", check=f"ragged: copy, {kind}", why=WHY)
+    other = ad.AnnData(np.ones((3, 2)), obs=pd.DataFrame(index=["x", "y", "z"]), obsm={"r": make(3)})
+    both = ad.concat([a, other], join=p.pick(["inner", "outer"]))
+    harness.check("r" in both.obsm and both.obsm["r"].to_list() == want + other.obsm["r"].to_list(), "concat changes the rows of an awkward array", check=f"ragged: concat, {kind}", expected=want, got=both.obsm["r"].to_list() if "r" in both.obsm else None, why=WHY)
+    path = os.path.join(TMP, "ragged.h5ad")
+    a.write_h5ad(path)
+    harness.check(ad.read_h5ad(path).obsm["r"].to_list() == want, "An awkward array is different after write and read", check=f"ragged: file, {kind}", expected=want, got=ad.read_h5ad(path).obsm["r"].to_list(), why=WHY)
+
+
+def runs(p, adata):
+    """Long runs of selected rows of a sparse matrix in a file, and sparse matrices written as full ones"""
+    gen = np.random.default_rng(p.int(0, 65535))
+    n, m = p.int(20, 60), p.int(1, 4)
+    dense = np.where(gen.random((n, m)) < 0.4, gen.integers(1, 9, (n, m)), 0).astype(np.float32)
+    mask, at = np.zeros(n, bool), p.int(0, 4)
+    while at < n:
+        size = p.int(8, 20)
+        mask[at : at + size] = True
+        at += size + p.int(1, 6)
+    fmt, kind = p.pick(["h5ad", "zarr"]), p.pick(["csr", "csc"])
+    harness.note("selected rows", np.flatnonzero(mask).tolist())
+    harness.note("call", {"format": fmt, "storage": kind, "shape": [n, m]})
+    path = os.path.join(TMP, "runs." + fmt)
+    shutil.rmtree(path, ignore_errors=True)
+    by_row = kind == "csr"
+    a = ad.AnnData((sp.csr_matrix if by_row else sp.csc_matrix)(dense if by_row else dense.T))
+    a.layers["full"] = a.X.copy()
+    (a.write_h5ad if fmt == "h5ad" else a.write_zarr)(path)
+    import h5py
+    import zarr
+
+    f = h5py.File(path, "r") if fmt == "h5ad" else zarr.open_group(path, mode="r")
+    stored = ad.io.sparse_dataset(f["X"])
+    got = stored[mask] if by_row else stored[:, mask]
+    want = dense[mask] if by_row else dense[mask].T
+    harness.check(np.array_equal(got.toarray(), want), "Long runs of rows of a sparse matrix in a file give other values", check=f"runs: {fmt}, {kind}", expected=want.tolist(), got=got.toarray().tolist(), why=WHY)
+    if fmt == "h5ad":
+        f.close()
+        full = os.path.join(TMP, "full.h5ad")
+        a.raw = a.copy()
+        a.write_h5ad(full, as_dense=["X", "raw/X"])
+        with h5py.File(full, "r") as g:
+            ok = isinstance(g["X"], h5py.Dataset) and isinstance(g["raw/X"], h5py.Dataset) and np.array_equal(g["X"][()], a.X.toarray()) and np.array_equal(g["raw/X"][()], a.X.toarray())
+        harness.check(ok, "as_dense writes another matrix", check=f"runs: as_dense, {kind}", why=WHY)
+
+
+MODES = [constructors, assignments, assignments, raw_access, categories, writeable, inspect, generated, helper_tools, view_parents, other_library, edits, ragged, runs]
 
 
 def test_one_input(data: bytes) -> None:
