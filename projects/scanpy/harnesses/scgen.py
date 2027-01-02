@@ -33,7 +33,7 @@ def use_preset(name: str) -> None:
         sc.settings.preset = name
 
 
-def warm_up(*, pynndescent: bool = False, layout: bool = False) -> None:
+def warm_up(*, pynndescent: bool = False, layout: bool = False, ingest: bool = False) -> None:
     """Compile UMAP's (and PyNNDescent's) Numba code before the first input runs.
 
     These libraries stay compiled while fuzzing (see ``harness.no_jit_when_fuzzing``). On a new
@@ -53,8 +53,13 @@ def warm_up(*, pynndescent: bool = False, layout: bool = False) -> None:
             sc.pp.neighbors(a, n_neighbors=4, use_rep="X")
             if pynndescent:
                 sc.pp.neighbors(a, n_neighbors=4, use_rep="X", transformer="pynndescent")
-            if layout:
+            if layout or ingest:
                 sc.tl.umap(a)
+            if ingest:  # a UMAP model places new cells with functions of its own
+                sc.pp.pca(a, n_comps=3)
+                a.obs["group"] = "a"
+                for method in ("pca", "umap"):
+                    sc.tl.ingest(a.copy(), a, obs="group", embedding_method=method)
         except Exception:  # noqa: BLE001 - only a head start; the targets report what is broken
             pass
 

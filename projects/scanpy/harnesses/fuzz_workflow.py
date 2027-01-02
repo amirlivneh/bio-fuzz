@@ -34,6 +34,8 @@ import anndata as ad  # noqa: E402
 import scgen  # noqa: E402
 from fuzz_rank_genes import reference_stats  # noqa: E402
 
+scgen.warm_up()
+
 warnings.filterwarnings("ignore")
 sc.settings.verbosity = 0
 PRESETS = ["scanpy-v1", "scanpy-v2-preview"]

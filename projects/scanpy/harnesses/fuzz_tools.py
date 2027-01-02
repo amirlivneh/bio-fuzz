@@ -49,7 +49,7 @@ import scgen  # noqa: E402
 
 warnings.filterwarnings("ignore")
 sc.settings.verbosity = 0
-scgen.warm_up()
+scgen.warm_up(pynndescent=True, layout=True)
 
 
 def close(a, b, rtol=1e-4, atol=1e-6):

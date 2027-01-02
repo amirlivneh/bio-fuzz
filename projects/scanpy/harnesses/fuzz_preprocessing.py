@@ -41,6 +41,8 @@ import anndata as ad  # noqa: E402
 
 import scgen  # noqa: E402
 
+scgen.warm_up()
+
 warnings.filterwarnings("ignore")
 sc.settings.verbosity = 0
 
