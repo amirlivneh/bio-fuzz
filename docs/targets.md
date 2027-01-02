@@ -413,14 +413,14 @@ the same commit ([`biofuzz/programs.py`](../biofuzz/programs.py)). It counts bcf
 
 | Target | What it checks |
 | --- | --- |
-| `norm` | Left alignment vs a second implementation; splitting, joining and atomizing keep the DNA of each chromosome copy; swapped REF letters and duplicates |
+| `norm` | Left alignment vs a second implementation; splitting, joining and atomizing keep the DNA of each chromosome copy; text that belongs to alleles; right alignment in genes; swapped REF letters, letter case and duplicates |
 | `consensus` | The sequence of one chromosome copy with `-H`, masks, marks and IUPAC codes, and the chain file, vs the variants applied in Python |
 | `csq` | The protein changes of substitutions, insertions and deletions in genes with several exons on both strands vs a translation of the changed gene |
-| `filter` | Expressions for `view`, `query`, `filter` and functions over samples vs the same conditions in Python; `-e` drops what `-i` keeps |
-| `merge` | `merge`, `isec` and `concat`: every sample keeps its genotypes and values, named by allele; sets of shared lines |
-| `annotate` | Regions and targets with each overlap mode, `sort`, values from tables, BED and VCF files, removed tags |
-| `stats` | `stats`, `gtcheck`, `+smpl-stats`, `+mendelian2`, `+trio-stats` and `+fill-tags` vs the same counts in Python |
-| `convert` | HAP, LEGEND and GEN files and back, `+tag2tag`, `+setGT`, and `view` with some of the samples and alleles |
+| `filter` | Expressions for `view`, `query`, `filter` and functions over samples vs the same conditions in Python; text, chosen samples and alleles, `binom` and `fisher`; `-e` drops what `-i` keeps |
+| `merge` | `merge`, `isec` and `concat`: every sample keeps its genotypes and values, named by allele; gVCF blocks, local alleles, and rules for INFO and FILTER; sets of shared lines |
+| `annotate` | Regions and targets with each overlap mode, `sort`, values from tables, BED and VCF files for lines, alleles and samples, marked lines, removed and renamed tags |
+| `stats` | `stats` of one and two files, `gtcheck`, `+smpl-stats`, `+mendelian2`, `+trio-stats` and `+fill-tags` vs the same counts in Python |
+| `convert` | HAP, LEGEND and GEN files and back, gVCF blocks as single lines, the fields that `query` prints, `+tag2tag`, `+setGT`, and `view` with some of the samples and alleles |
 | `reads` | `mpileup` counts with quality limits and flags vs the drawn reads; `call` gives the known genotypes and indels for error-free reads |
 | `genotype_plugins` | Plugins that change or count genotypes, such as `+setGT`, `+fixploidy`, `+fixref`, `+missing2ref`, `+dosage`, `+isecGT` and `+contrast`, vs the same rules in Python |
 | `site_plugins` | `+split-vep`, `+split`, `+scatter`, `+prune`, `+remove-overlaps`, `+variant-distance`, `roh`, `index`, `reheader`, and `concat` of phased and unphased pieces |

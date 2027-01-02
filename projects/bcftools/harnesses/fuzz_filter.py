@@ -5,6 +5,7 @@ Expressions compare columns, INFO and FORMAT values, genotypes, counts and funct
 ``|``. ``-e`` must drop exactly the lines that ``-i`` keeps.
 """
 
+import math
 import operator
 import statistics
 
@@ -12,7 +13,7 @@ import bcfgen as bg
 
 from biofuzz import harness
 
-MODES = ["sites", "samples", "functions", "soft", "genotypes"]
+MODES = ["sites", "samples", "functions", "soft", "genotypes", "statistics", "strings", "chosen", "mixed"]
 WHY = "Filters decide which variants a study or a clinic looks at. A wrong one drops a real variant or keeps a bad one, without a message."
 OPS = {">": operator.gt, ">=": operator.ge, "<": operator.lt, "<=": operator.le, "=": operator.eq, "==": operator.eq}
 
@@ -128,6 +129,202 @@ def site_expression(rng, depth: int = 2):
 FUNCTIONS = {"MAX": max, "MIN": min, "MEAN": statistics.fmean, "MEDIAN": statistics.median, "SUM": sum}
 
 
+SPREAD = {**FUNCTIONS, "STDEV": statistics.pstdev, "AVG": statistics.fmean}
+STRINGS = ["low", "mid", "high", "exon", "intron", "Exon2"]
+
+
+def binomial(a: int, b: int) -> float | None:
+    """The two-sided test of ``a`` and ``b`` reads when both are equally likely."""
+    n = a + b
+    if not n:
+        return None
+    return 1.0 if a == b else min(1.0, 2 * sum(math.comb(n, k) for k in range(min(a, b) + 1)) / 2 ** n)
+
+
+def fisher(a: int, b: int, c: int, d: int) -> float:
+    """The two-sided exact test of a table: the sum of the tables that are not more likely."""
+    rows, first, n = a + b, a + c, a + b + c + d
+    chance = lambda k: math.comb(first, k) * math.comb(n - first, rows - k) / math.comb(n, rows)  # noqa: E731
+    mine = chance(a)
+    return min(1.0, sum(x for k in range(max(0, rows + first - n), min(rows, first) + 1) if (x := chance(k)) <= mine * (1 + 1e-7)))
+
+
+ABSENT = "filter: part of a tag that a line does not have"
+
+
+def absent(v) -> bool:
+    """Whether a line has no AD values at all."""
+    return any(all(s["AD"] == "." for s in r.samples) for r in v.records)
+
+
+def numbers(p, rng, folder, v, source) -> None:
+    """The functions over a list of values, for a line and for each sample, as ``query`` prints them."""
+    name = p.pick(list(SPREAD))
+    f = lambda text: None if text == "." else float(SPREAD[name](ints(text)))  # noqa: E731
+    each = {  # an expression about each sample
+        f"s{name}(FMT/AD)": lambda r, s: f(s["AD"]),
+        "binom(FMT/AD)": lambda r, s: reads_of(s, "AD", binomial),
+        "binom(FMT/AD[:0],FMT/AD[:1])": lambda r, s: None if s["AD"] == "." else binomial(*ints(s["AD"])[:2]),
+        "fisher(FMT/ADF,FMT/ADR)": lambda r, s: reads_of(s, "ADF", lambda a, b: reads_of(s, "ADR", lambda c, d: fisher(a, b, c, d))),
+        "fisher(FMT/ADF[:0,1],FMT/ADR[:0,1])": lambda r, s: None if "." in (s["ADF"], s["ADR"]) else fisher(*ints(s["ADF"])[:2], *ints(s["ADR"])[:2]),
+        "fisher(FMT/DP4)": lambda r, s: None if s["DP4"] == "." else fisher(*ints(s["DP4"])),
+        "abs(FMT/DP-FMT/GQ)": lambda r, s: None if "." in (s["DP"], s["GQ"]) else abs(int(s["DP"]) - int(s["GQ"])),
+    }
+    whole = {  # an expression about the line
+        f"{name}(INFO/ADT)": lambda r: f(r.info.get("ADT", ".")),
+        f"{name}(FMT/DP)": lambda r: f(",".join(s["DP"] for s in r.samples if s["DP"] != ".") or "."),
+        f"{name}(s{name}(FMT/AD))": lambda r: None if all(s["AD"] == "." for s in r.samples) else float(SPREAD[name]([f(s["AD"]) for s in r.samples if s["AD"] != "."])),
+        "binom(INFO/ADT[0],INFO/ADT[1])": lambda r: binomial(*ints(r.info["ADT"])[:2]) if "ADT" in r.info else None,
+        "fisher(INFO/DP4)": lambda r: fisher(*ints(r.info["DP4"])) if "DP4" in r.info else None,
+        "strlen(REF)": lambda r: len(r.ref),
+        "strlen(ALT[0])": lambda r: len(r.alts[0]),
+        "abs(INFO/DP-QUAL)": lambda r: abs(int(r.info["DP"]) - float(r.qual)) if "DP" in r.info and r.qual != "." else None,
+    }
+    for tag in ("ADF", "ADR"):
+        v.format[tag] = ("R", "Integer")
+    v.format["DP4"] = v.info["DP4"] = ("4", "Integer")
+    for r in v.records:
+        four = lambda: ",".join(str(rng.choice([0, rng.randint(0, 9), rng.randint(0, 40)])) for _ in range(4))  # noqa: E731
+        if rng.random() < 0.8:
+            r.info["DP4"] = four()
+        for s in r.samples:
+            s.update({t: bg.value(rng, "R", "Integer", len(r.alts)) for t in ("ADF", "ADR")}, DP4=four())
+    folder.write("in.vcf", v.text())
+    text = p.pick([*each, *whole])
+    harness.note("expression", text)
+    harness.feature("statistics", text)
+    want = [[r.id, [each[text](r, s) for s in r.samples] if text in each else [whole[text](r)]] for r in v.records]
+    check = ABSENT if text == "binom(FMT/AD)" and absent(v) else f"filter: {text.replace(name, 'F')}"
+    if "fisher" in text:  # query has no %fisher(), so the value is compared with a limit
+        limit = rng.choice([0.01, 0.05, 0.3, 0.9])
+        low = [[i, [x is not None and x < limit for x in xs]] for i, xs in want]
+        if any(x is not None and abs(x - limit) < 1e-6 for _, xs in want for x in xs):
+            return
+        if text in each:
+            out = folder.run("query", "-i", f"{text}<{limit}", "-f", "[%ID %SAMPLE\\n]", "in.vcf").splitlines()
+            want = [f"{i} {n}" for i, xs in low for n, x in zip(v.samples, xs) if x]
+        else:
+            out = folder.run("query", "-i", f"{text}<{limit}", "-f", "%ID\\n", "in.vcf").splitlines()
+            want = [i for i, xs in low if xs[0]]
+        folder.check(out == want, f"{text}<{limit} selects the wrong lines or samples", check=check, expected=want, got=out, why=WHY, show="done.stdout.splitlines()")
+        return
+    out = folder.run("query", "-f", f"%ID[ %{text}]\\n" if text in each else f"%ID %{text}\\n", "in.vcf", refusal=None, dies=True)
+    folder.check(out is not None, f"bcftools query cannot print %{text} when a line has no value", check="filter: query of a function without values", expected=want, got=folder.stderr.strip()[-200:], why=WHY)
+    got = [[i, [None if x == "nan" else bg.number(x) for x in xs]] for i, *xs in (line.split() for line in out.splitlines())]
+    folder.check(len(got) == len(want) and all(a[0] == b[0] and bg.close(a[1], b[1], 1e-3) for a, b in zip(got, want)), f"bcftools query prints a wrong %{text}", check=check, expected=want, got=got, why=WHY)
+
+
+def reads_of(s: dict, tag: str, f):
+    """``f`` of the reads of both alleles of the genotype."""
+    calls = bg.genotype(s["GT"])
+    if s[tag] == "." or None in calls or len(calls) != 2:
+        return None
+    reads = ints(s[tag])
+    return f(reads[calls[0]], reads[calls[1]])
+
+
+def string_atom(rng, folder, v):
+    """An expression about text, and the function that calculates it."""
+    a, b = rng.sample(STRINGS, 2)
+    ids = rng.sample([r.id for r in v.records], rng.randint(1, len(v.records)))
+    k = rng.randint(0, 1)
+    words = lambda r: r.info["CLASS"].split(",") if "CLASS" in r.info else []  # noqa: E731
+    base = rng.choice("ACGT")
+    low = lambda x: x.lower()  # noqa: E731
+    if rng.random() < 0.15:
+        name = folder.write(f"ids{len(folder.steps)}.txt", "".join(x + "\n" for x in ids))
+        return rng.choice([(f"ID=@{name}", lambda r: r.id in ids), (f"ID!=@{name}", lambda r: r.id not in ids)])
+    return rng.choice([
+        (f'INFO/CLASS="{a}"', lambda r: low(a) in map(low, words(r))),
+        (f'INFO/CLASS="{a},{b}"', lambda r: any(low(w) in (low(a), low(b)) for w in words(r))),
+        (f'INFO/CLASS[{k}]="{a}"', lambda r: [low(a)] == [low(w) for w in words(r)[k:k + 1]]),
+        (f'INFO/CLASS~"{a[:2]}"', lambda r: any(a[:2] in w for w in words(r))),
+        (f'INFO/CLASS~"{a[:2].upper()}[a-z]/i"', lambda r: any(low(a[:2]) in low(w)[:-1] for w in words(r))),
+        (f'REF="{base}"', lambda r: r.ref == base),
+        (f'REF!="{base}"', lambda r: r.ref != base),
+        (f'ALT="{base}"', lambda r: base in r.alts),
+        (f'ALT[0]="{base}"', lambda r: r.alts[0] == base),
+        (f'REF~"^{base}"', lambda r: r.ref.startswith(base)),
+        ('CHROM="chr1"', lambda r: True),
+        (f'ID="{ids[0]}"', lambda r: r.id == ids[0]),
+        (f'ID~"^v{ids[0][1]}"', lambda r: r.id.startswith("v" + ids[0][1])),
+        ('INFO/DP="."', lambda r: "DP" not in r.info),
+        ('INFO/DP!="."', lambda r: "DP" in r.info),
+        ('INFO/CLASS="."', lambda r: "CLASS" not in r.info),
+        ('QUAL="."', lambda r: r.qual == "."),
+        (f'N_PASS(FT="{a}")>1', lambda r: sum(low(s["FT"]) == low(a) for s in r.samples) > 1),
+        (f'FMT/FT="{a}"', lambda r: any(low(s["FT"]) == low(a) for s in r.samples)),
+        (f'COUNT(FMT/FT~"{a[1:]}")=1', lambda r: sum(a[1:] in s["FT"] for s in r.samples) == 1),
+    ])
+
+
+def strings(p, rng, folder, v, source) -> None:
+    v.info["CLASS"], v.format["FT"] = (".", "String"), ("1", "String")
+    for r in v.records:
+        if rng.random() < 0.8:
+            r.info["CLASS"] = ",".join(rng.choice(STRINGS) for _ in range(rng.randint(1, 3)))
+        for s in r.samples:
+            s["FT"] = rng.choice(STRINGS)
+    folder.write("in.vcf", v.text())
+    text, f = string_atom(rng, folder, v)
+    if rng.random() < 0.3:
+        a, g, (b, h) = text, f, string_atom(rng, folder, v)
+        text, f = rng.choice([(f"{a} && {b}", lambda r: g(r) and h(r)), (f"{a} || {b}", lambda r: g(r) or h(r))])
+    lines(p, folder, v, "in.vcf", text, f, "filter: text")
+
+
+def lines(p, folder, v, source, text, f, check) -> None:
+    harness.note("expression", text)
+    harness.feature(check, "".join(c for c in text if not c.isdigit())[:20])
+    option = p.pick(["-i", "-e"])
+    out = folder.run("view", "-H", option, text, source)
+    got, want = [r[2] for r in bg.rows(out)], [r.id for r in v.records if f(r) == (option == "-i")]
+    folder.check(got == want, f"bcftools view {option} '{text}' keeps the wrong lines", check=check, expected=want, got=got, why=WHY, show="[f[2] for f in " + bg.ROWS + "]")
+
+
+def chosen(p, rng, folder, v, source) -> None:
+    """Conditions about some of the samples and some of the values."""
+    n = len(v.samples)
+    picks = sorted(rng.sample(range(n), rng.randint(1, n)))
+    a = rng.randrange(n)
+    b = rng.randint(a, n - 1)
+    which, samples = rng.choice([(str(a), [a]), (f"{a}-{b}", list(range(a, b + 1))), (f"{a}-", list(range(a, n))), (",".join(map(str, picks)), picks), ("@names.txt", picks), ("*", list(range(n)))])
+    if which[0] == "@":
+        folder.write("names.txt", "".join(v.samples[i] + "\n" for i in picks))
+    op, limit, k = rng.choice(list(OPS)), rng.choice([0, rng.randint(0, 60), rng.randint(0, 250)]), rng.randint(0, 1)
+    name = rng.choice(["ref", "alt", "het", "hom", "RA", "AA"])
+    values = lambda s, ks=None: [] if s["AD"] == "." else [x for i, x in enumerate(ints(s["AD"])) if ks is None or i in ks]  # noqa: E731
+    called = lambda s: [x for x in bg.genotype(s["GT"]) if x is not None]  # noqa: E731
+    text, f = rng.choice([
+        (f"FMT/DP[{which}]{op}{limit}", lambda s: compare(op, bg.number(s["DP"]), limit)),
+        (f"FMT/AD[{which}:{k}]{op}{limit}", lambda s: any(compare(op, x, limit) for x in values(s, [k]))),
+        (f"FMT/AD[{which}:*]{op}{limit}", lambda s: any(compare(op, x, limit) for x in values(s))),
+        (f"FMT/AD[{which}:0-1]{op}{limit}", lambda s: any(compare(op, x, limit) for x in values(s, [0, 1]))),
+        (f"FMT/AD[{which}:GT]{op}{limit}", lambda s: any(compare(op, x, limit) for x in values(s, called(s)))),
+        (f'GT[{which}]="{name}"', lambda s: genotype_class(name, bg.genotype(s["GT"]))),
+    ])
+    if "@" in which and ":" in text:
+        return
+    lines(p, folder, v, source, text, lambda r: any(f(r.samples[i]) for i in samples), "filter: values of the genotype" if ":GT]" in text else ABSENT if absent(v) and ":" in text else "filter: chosen samples")
+
+
+def mixed(p, rng, folder, v, source) -> None:
+    """A condition about the line together with one about each sample."""
+    (a, f), (b, g) = site_atom(rng), per_sample(rng)
+    if "ILEN[" in a or "N_PASS" in a or "COUNT" in a:
+        return
+    if p.bool():
+        text, ok = p.pick([f"{a} & {b}", f"{b} & {a}"]), lambda r, s: f(r) and g(s)
+    else:
+        text, ok = p.pick([f"{a} | {b}", f"{b} | {a}"]), lambda r, s: g(s)  # the manual: | selects only the samples that meet the condition about samples
+    harness.note("expression", text)
+    harness.feature("filter mixed", text[:12])
+    option = p.pick(["-i", "-e"])
+    out = folder.run("query", option, text, "-f", "[%ID %SAMPLE\\n]", source)
+    want = [f"{r.id} {name}" for r in v.records for name, s in zip(v.samples, r.samples) if ok(r, s) == (option == "-i")]
+    folder.check(out.splitlines() == want, f"bcftools query {option} '{text}' prints the wrong samples", check="filter: line and sample", expected=want, got=out.splitlines(), why=WHY, show="done.stdout.splitlines()")
+
+
 def test_one_input(data: bytes) -> None:
     if not bg.installed():
         return
@@ -153,7 +350,9 @@ def test_one_input(data: bytes) -> None:
             folder.write("in.vcf", v.text())
         elif folder.indexed("in.bcf", v, "b") is None:
             return
-        if mode == "sites":
+        if mode in MORE:
+            MORE[mode](p, rng, folder, v, source)
+        elif mode == "sites":
             text, f = site_expression(rng)
             harness.note("expression", text)
             harness.feature("filter", text.split("(")[0][:12], text.count("&&"), text.count("||"))
@@ -217,6 +416,9 @@ def test_one_input(data: bytes) -> None:
                 want.append([r.id, [s["GT"] if f(s) == (option == "-i") else "/".join([new] * len(bg.genotype(s["GT"]))) for s in r.samples]])
             plain = lambda x: [[i, [g.replace("|", "/") for g in gs]] for i, gs in x]  # noqa: E731
             folder.check(plain(got) == plain(want), f"bcftools filter -S {new} changes the wrong genotypes", check="filter: genotypes of failed samples", expected=want, got=got, why=WHY)
+
+
+MORE = {"statistics": numbers, "strings": strings, "chosen": chosen, "mixed": mixed}
 
 
 if __name__ == "__main__":

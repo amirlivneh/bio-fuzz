@@ -10,7 +10,7 @@ import bcfgen as bg
 
 from biofuzz import harness
 
-MODES = ["phased files", "gen files", "likelihoods", "local alleles", "subset", "set genotypes"]
+MODES = ["phased files", "gen files", "likelihoods", "local alleles", "subset", "set genotypes", "print", "gvcf"]
 WHY = "Phasing, imputation and association tools read these formats. A changed genotype gives a wrong result without a message."
 
 
@@ -30,7 +30,7 @@ def test_one_input(data: bytes) -> None:
     harness.note("mode", mode)
     harness.feature("convert", mode, len(v.samples))
     with bg.Folder() as folder:
-        {"phased files": hap, "gen files": gen, "likelihoods": likelihoods, "local alleles": local, "subset": subset, "set genotypes": set_genotypes}[mode](p, rng, folder, v)
+        {"phased files": hap, "gen files": gen, "likelihoods": likelihoods, "local alleles": local, "subset": subset, "set genotypes": set_genotypes, "print": printed, "gvcf": gvcf}[mode](p, rng, folder, v)
 
 
 def genotypes(records):
@@ -187,6 +187,109 @@ def set_genotypes(p, rng, folder, v) -> None:
     if new == "u" or new in "0Mm":  # the mark between two equal or missing alleles says nothing
         want, got = ([[a, [x.replace("|", "/") for x in b]] for a, b in t] for t in (want, got))
     folder.check(want == got, f"bcftools +setGT -t {target} -n {new} writes the wrong genotypes", check=f"setGT: -n {new}", expected=want, got=got, why=WHY, show="[[f[1], *f[3:]] for f in " + bg.GENOTYPES + "]")
+
+
+CODES = {"A": "A", "C": "C", "G": "G", "T": "T", "AC": "M", "AG": "R", "AT": "W", "CG": "S", "CT": "Y", "GT": "K"}
+TRANSITIONS = ({"A", "G"}, {"C", "T"})
+
+
+def kind_of(r: bg.Record) -> str:
+    """%TYPE: the different types of the ALT alleles."""
+    kinds = []
+    for alt in r.alts:
+        ref = r.ref
+        while len(ref) > 1 and len(alt) > 1 and ref[-1] == alt[-1]:
+            ref, alt = ref[:-1], alt[:-1]
+        while len(ref) > 1 and len(alt) > 1 and ref[0] == alt[0]:
+            ref, alt = ref[1:], alt[1:]
+        kinds.append("INDEL" if len(ref) != len(alt) else "SNP" if len(ref) == 1 else "MNP")
+    return ",".join(k for k in ("SNP", "MNP", "INDEL") if k in kinds)
+
+
+def called(s, r) -> str:
+    """%TGT: the letters of the genotype."""
+    return bg.re.sub(r"\d+", lambda m: r.alleles[int(m[0])], s["GT"])
+
+
+def printed(p, rng, folder, v) -> None:
+    """``query -f``: every kind of field next to the same value from the file."""
+    bg.add_info(rng, v, ["DP", "AF", "ADT", "CLASS", "DB"], 0.2)
+    bg.add_format(rng, v, ["DP", "AD", "FT", "PL", "VF"], 0.2)
+    v.filters = ["q10", "s50"]
+    for i, r in enumerate(v.records):
+        r.id = f"rs{rng.randint(1, 10 ** 6)}" if rng.random() < 0.9 else "."
+        r.qual, r.filter = rng.choice([".", str(rng.randint(0, 250))]), rng.choice(["PASS", "q10", "q10;s50", "."])
+    k = rng.randint(0, 3)
+    part = lambda text, k: "." if text == "." or k >= len(text.split(",")) else text.split(",")[k]  # noqa: E731
+    flag = lambda r, t: "1" if t in r.info else "."  # noqa: E731
+    site = {"%CHROM": lambda r: r.chrom, "%POS": lambda r: str(r.pos), "%POS0": lambda r: str(r.pos - 1), "%END": lambda r: str(r.end), "%END0": lambda r: str(r.end - 1), "%ID": lambda r: r.id, "%REF": lambda r: r.ref,
+            "%ALT": lambda r: ",".join(r.alts), "%FIRST_ALT": lambda r: r.alts[0], f"%ALT{{{k}}}": lambda r: part(",".join(r.alts), k), "%QUAL": lambda r: r.qual, "%FILTER": lambda r: r.filter, "%TYPE": kind_of,
+            "%INFO/DP": lambda r: r.info.get("DP", "."), "%INFO/AF": lambda r: r.info.get("AF", "."), f"%INFO/ADT{{{k}}}": lambda r: part(r.info.get("ADT", "."), k), f"%INFO/CLASS{{{k}}}": lambda r: part(r.info.get("CLASS", "."), k),
+            "%INFO/DB": lambda r: flag(r, "DB"), "%INFO": lambda r: r.text().split("\t")[7], "%LINE": lambda r: r.text(), 'x=%N_PASS(GT="alt")': lambda r: "x=" + str(sum(any(a for a in bg.genotype(s["GT"]) if a) and None not in bg.genotype(s["GT"]) for s in r.samples)),
+            "%IS_TS": lambda r: str(int(len(r.ref) == 1 and {r.ref, r.alts[0]} in TRANSITIONS)), "%RSX": lambda r: f"{int(r.id[2:]):08x}"}
+    each = {"%SAMPLE": lambda s, r, n: n, "%GT": lambda s, r, n: s["GT"], "%TGT": lambda s, r, n: called(s, r), "%DP": lambda s, r, n: s["DP"], "%AD": lambda s, r, n: s["AD"], f"%AD{{{k}}}": lambda s, r, n: part(s["AD"], k),
+            f"%VF{{{k}}}": lambda s, r, n: part(s["VF"], k), "%FT": lambda s, r, n: s["FT"], f"%PL{{{k}}}": lambda s, r, n: part(s["PL"], k), "%IUPACGT": lambda s, r, n: CODES["".join(sorted(set(called(s, r).replace("|", "/").split("/"))))],
+            "%CHROM:%POS": lambda s, r, n: f"{r.chrom}:{r.pos}", "%FORMAT": None}
+    one = all(len(r.ref) == len(a) == 1 for r in v.records for a in r.alts) and not any("." in s["GT"] for r in v.records for s in r.samples)
+    if not one:
+        del each["%IUPACGT"]
+    if any(r.id == "." for r in v.records):
+        del site["%RSX"]
+    if any(len(r.alts) > 1 or len(r.ref) != len(r.alts[0]) for r in v.records):
+        del site["%IS_TS"]
+    del each["%FORMAT"]
+    chosen, samples = rng.sample(list(site), p.int(1, 4)), rng.sample(list(each), p.int(0, 3))
+    source = p.pick(["in.vcf", "in.bcf"])
+    if source == "in.vcf":
+        folder.write("in.vcf", v.text())
+    else:
+        folder.indexed("in.bcf", v, "b")
+    text = "\\t".join(chosen) + (f"[\\t{';'.join(samples)}]" if samples else "") + "\\n"
+    harness.note("-f", text)
+    for x in (*chosen, *samples):
+        harness.feature("print", x)
+    out = folder.run("query", "-f", text, source)
+    got = out.splitlines()
+    want = []
+    for r in v.records:
+        want.append("\t".join([site[x](r) for x in chosen] + ([";".join(each[x](s, r, n) for x in samples) for s, n in zip(r.samples, v.samples)] if samples else [])))
+    for a, b in zip(got, want):
+        if a != b:
+            pieces = [x for x, y, z in zip(chosen, a.split("\t"), b.split("\t")) if y != z]
+            names = bg.re.sub(r"\{\d\}", "{N}", pieces[0] if pieces else ";".join(samples))
+            folder.check(False, f"bcftools query prints {names} wrongly", check=f"print: {names}", expected=b, got=a, why=WHY, show="done.stdout.splitlines()")
+    folder.check(len(got) == len(want), "bcftools query prints another number of lines", check="print: lines", expected=len(want), got=len(got), why=WHY)
+
+
+def gvcf(p, rng, folder, v) -> None:
+    """``--gvcf2vcf``: a block becomes one line for each base."""
+    seq = bg.genome(rng, 60)["chr1"]
+    v.contigs, v.records = {"chr1": 60}, []
+    v.info["END"], v.format["DP"] = ("1", "Integer"), bg.FORMAT["DP"]
+    at, symbol = rng.randint(1, 5), p.pick(["<*>", "<NON_REF>", "."])
+    want = []
+    limit = p.pick([None, 20])
+    while at <= 60:
+        samples = [{"GT": "0/0", "DP": str(rng.randint(1, 40))} for _ in v.samples]
+        r = bg.Record("chr1", at, ".", seq[at - 1], [] if symbol == "." else [symbol], str(rng.randint(1, 50)), samples=samples)
+        last = at
+        if rng.random() < 0.3:
+            r.alts = [bg.other_base(rng, seq[at - 1]), *r.alts]
+            r.samples[0]["GT"] = "0/1"
+        else:
+            last = min(60, at + rng.randint(0, 12))
+            r.info["END"] = str(last)
+        v.records.append(r)
+        if "END" in r.info and (limit is None or float(r.qual) > limit):
+            want += [[i, seq[i - 1], ",".join(r.alts) or ".", [s["GT"] + ":" + s["DP"] for s in samples]] for i in range(at, last + 1)]
+        else:
+            want.append([at, r.ref, ",".join(r.alts) or ".", [s["GT"] + ":" + s["DP"] for s in samples]])
+        at = last + 1 + (rng.randint(1, 5) if rng.random() < 0.2 else 0)
+    folder.fasta("ref.fa", {"chr1": seq})
+    folder.write("in.vcf", v.text())
+    out = folder.run("convert", "--no-version", "--gvcf2vcf", "-f", "ref.fa", *(["-i", f"QUAL>{limit}"] if limit else []), "in.vcf")
+    got = [[r.pos, r.ref, ",".join(r.alts) or ".", [s["GT"] + ":" + s["DP"] for s in r.samples]] for r in bg.read(out).records]
+    folder.check(got == want, "bcftools convert --gvcf2vcf writes the wrong lines", check="convert: gvcf2vcf", expected=want, got=got, why=WHY, show=bg.ROWS)
 
 
 if __name__ == "__main__":

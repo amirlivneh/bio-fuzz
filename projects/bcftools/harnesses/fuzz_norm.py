@@ -9,7 +9,7 @@ import bcfgen as bg
 
 from biofuzz import harness
 
-MODES = ["left", "split", "join", "atomize", "deatomize", "together", "swapped", "duplicates"]
+MODES = ["left", "split", "join", "atomize", "deatomize", "together", "swapped", "duplicates", "texts", "right", "copies", "letters"]
 KINDS = [["snp"], ["del", "ins"], ["snp", "del", "ins"], ["snp", "mnp", "del", "ins", "complex"]]
 SAME_DNA = "norm changes only how a variant is written. Another DNA sequence means other variants for every later step of a study."
 
@@ -66,7 +66,7 @@ def test_one_input(data: bytes) -> None:
     seqs = bg.genome(rng, p.pick([80, 200]), ("chr1", "chr2")[:p.int(1, 2)])
     v = bg.Variants({k: len(s) for k, s in seqs.items()}, [f"S{i + 1}" for i in range(p.int(1, 3))], [])
     v.format["GT"] = bg.FORMAT["GT"]
-    most_alts = 1 if mode in ("swapped", "deatomize") else p.pick([2, 1, 3])
+    most_alts = 1 if mode in ("swapped", "deatomize", "right", "copies") else p.pick([2, 1, 3])
     if mode == "deatomize" and "complex" in kinds:
         kinds = ["snp", "mnp", "del", "ins"]  # a complex change gives a new letter and an insertion at one position, which cannot be joined in one way
     count = p.int(1, 5)
@@ -244,6 +244,125 @@ def duplicates(p, rng, folder, seqs, v):
     got = [r.id for r in out.records]
     folder.check(want == got, "norm -d exact does not keep exactly the first line of each variant", check="duplicates", expected=want, got=got,
                  why="A duplicate that stays is counted twice, and a variant that goes is lost.", show="[r[2] for r in " + bg.ROWS + "]")
+
+
+def texts(p, rng, folder, seqs, v):
+    """Splitting and joining with text that belongs to alleles or genotypes, ``--keep-sum`` and ``--old-rec-tag``."""
+    tags = {"SA": "A", "SR": "R", "SG": "G", "S1": "1", "AD": "R"}
+    words = lambda n, alts: ",".join(rng.choice(bg.WORDS) for _ in range({"1": 1, "A": alts, "R": alts + 1, "G": len(bg.pairs(alts + 1))}[n]))  # noqa: E731
+    for t, n in tags.items():
+        v.format[t] = (n, "String" if t != "AD" else "Integer")
+        if t != "AD":
+            v.info["I" + t] = (n, "String")
+    for r in v.records:
+        for t, n in tags.items():
+            if t == "AD":
+                for s in r.samples:
+                    s[t] = ",".join(str(rng.randint(0, 50)) for _ in r.alleles)
+            else:
+                r.info["I" + t] = words(n, len(r.alts))
+                for s in r.samples:
+                    s[t] = words(n, len(r.alts))
+    keep = harness.setting("--keep-sum", p.bool(), False)
+    parts = norm(folder, v, "-m", "-any", "--old-rec-tag", "OLD", *(["--keep-sum", "AD"] if keep else []))
+    lines = iter(parts.records)
+    for r in v.records:
+        for k in range(1, len(r.alts) + 1):
+            new = next(lines, None)
+            folder.check(new is not None, "bcftools norm -m -any loses a line", check="text: lines", expected=[r.chrom, r.pos, r.alts], got=None, why=SAME_DNA)
+            old = f"{r.chrom}|{r.pos}|{r.ref}|{','.join(r.alts)}|{k}" if len(r.alts) > 1 else None
+            folder.check(new.info.get("OLD") == old, "bcftools norm --old-rec-tag writes the wrong line", check="text: --old-rec-tag", expected=old, got=new.info.get("OLD"), why="The tag says from which line a variant comes.", show=bg.ROWS)
+            for t, n in tags.items():
+                if t != "AD":
+                    want = split_values(r, t, n, r.info["I" + t], k)
+                    folder.check(new.info.get("I" + t, ".").strip(".,") == want.strip(".,"), f"bcftools norm -m -any gives the wrong text of INFO/I{t}", check=f"text: split of INFO Number={n}", expected=want, got=new.info.get("I" + t), why=OWN, show=bg.ROWS)
+                for a, b in zip(r.samples, new.samples):
+                    want = split_values(r, t, n, a[t], k, len(bg.genotype(a["GT"])) == 1)
+                    if keep and t == "AD":
+                        reads = list(map(int, a["AD"].split(",")))
+                        want = f"{sum(reads) - reads[k]},{reads[k]}"
+                    folder.check(b[t] == want, f"bcftools norm -m -any gives a sample the wrong {t}", check=f"text: {'--keep-sum' if keep and t == 'AD' else 'split of FORMAT Number=' + n}", expected=want, got=b[t], why=OWN, show=bg.ROWS)
+    if keep:
+        return
+    for r in parts.records:
+        r.info.pop("OLD", None)
+    parts.info.pop("OLD", None)
+    out = norm(folder, parts, "-m", "+any", name="split.vcf")
+    for r, new in zip(v.records, out.records):
+        for t, n in tags.items():
+            if t != "AD" and not (n == "G" and len(r.alts) > 1):
+                folder.check(new.info.get("I" + t) == r.info["I" + t], f"bcftools norm -m +any does not restore INFO/I{t}", check=f"text: joined INFO Number={n}", expected=r.info["I" + t], got=new.info.get("I" + t), why=OWN, show=bg.ROWS)
+            want, got = [s[t] for s in r.samples], [s[t] for s in new.samples]
+            if n == "G" and len(r.alts) > 1:  # the genotypes of two ALT alleles are in no line
+                known = [i for i, (a, b) in enumerate(bg.pairs(len(r.alleles))) if a == 0 or a == b]
+                want, got = ([[x[i] for i in known if i < len(x)] for x in (y.split(",") for y in z)] for z in (want, got))
+            folder.check(want == got, f"bcftools norm -m +any does not restore the {t} of the samples", check=f"text: joined FORMAT Number={n}", expected=want, got=got, why=OWN, show=bg.ROWS)
+
+
+OWN = "The values belong to an allele. A value at another allele is wrong without a message."
+
+
+def right(p, rng, folder, seqs, v):
+    """``-g``: in a gene of the forward strand, an insertion or a deletion goes to its last place."""
+    strand = {name: rng.choice("++-") for name in seqs}
+    gff = ["##gff-version 3"]
+    for i, (name, seq) in enumerate(seqs.items()):
+        ids = f"chr\t.\t{{}}\t1\t{len(seq)}\t.\t{strand[name]}\t{{}}\t"
+        gff += [(ids.format("gene", ".") + f"ID=gene:g{i};Name=g{i};biotype=protein_coding").replace("chr", name, 1),
+                (ids.format("mRNA", ".") + f"ID=transcript:t{i};Parent=gene:g{i};biotype=protein_coding").replace("chr", name, 1),
+                (ids.format("exon", ".") + f"Parent=transcript:t{i}").replace("chr", name, 1), (ids.format("CDS", "0") + f"Parent=transcript:t{i}").replace("chr", name, 1)]
+    folder.write("genes.gff", "\n".join(gff) + "\n")
+    out = norm(folder, v, "-f", "ref.fa", "-g", "genes.gff")
+    got, want = {r.id: [r.pos, r.ref, r.alts[0]] for r in out.records}, {}
+    for r in v.records:
+        seq = seqs[r.chrom]
+        pos, (ref, alt) = left_aligned(seq, r.pos, r.alleles)
+        if strand[r.chrom] == "+" and len(ref) != len(alt) and 1 in (len(ref), len(alt)) and ref[0] == alt[0]:
+            while True:  # one base further as long as the DNA stays the same
+                unit = (ref if len(ref) > 1 else alt)[1:]
+                if pos + len(ref) > len(seq) or unit[0] != seq[pos + len(ref) - 1]:
+                    break
+                pos += 1
+                unit = unit[1:] + unit[0]
+                ref, alt = (seq[pos - 1] + unit, seq[pos - 1]) if len(ref) > 1 else (seq[pos - 1], seq[pos - 1] + unit)
+        want[r.id] = [pos, ref, alt]
+    folder.check(got == want, "bcftools norm -g puts a variant at the wrong place", check="right: place", expected=want, got=got, why="HGVS names use the last possible place of a variant in the direction of the gene.", show=bg.ROWS)
+
+
+def copies(p, rng, folder, seqs, v):
+    """``-a`` with one ALT allele: each part of a variant has the values of the whole variant."""
+    bg.add_info(rng, v, ["DP", "AF", "ADT", "SVT", "CLASS"], 0.2)
+    bg.add_format(rng, v, ["DP", "AD", "VF", "FT", "PL"], p.pick([0, 0.2]))
+    for i, r in enumerate(v.records):
+        r.id, r.qual = f"v{i + 1}", str(rng.randint(1, 99))
+    out = norm(folder, v, "-a")
+    by = {r.id: r for r in v.records}
+    seen = set()
+    for new in out.records:
+        r = by[new.id]
+        seen.add(r.id)
+        if "*" in new.alts:
+            continue
+        for what, want, got in (("QUAL", r.qual, new.qual), *((f"INFO/{t}", r.info.get(t), new.info.get(t)) for t in v.info), *((f"FORMAT/{t}", [s[t] for s in r.samples], [s.get(t, ".") for s in new.samples]) for t in v.format)):
+            folder.check(want == got, f"bcftools norm -a changes {what} of {r.id}", check=f"copies: {what}", expected=want, got=got, why="Each part of the variant was seen in the same reads and the same samples.", show=bg.ROWS)
+    folder.check(seen == set(by), "bcftools norm -a loses a variant", check="copies: lines", expected=sorted(by), got=sorted(seen), why=SAME_DNA, show=bg.ROWS)
+
+
+def letters(p, rng, folder, seqs, v):
+    """``-c c`` and ``-c C``: small letters as in the reference, or capital letters everywhere."""
+    mixed = {n: "".join(b.lower() if (i // 9) % 2 else b for i, b in enumerate(s)) for n, s in seqs.items()}
+    folder.fasta("mixed.fa", mixed)
+    how = p.pick(["c", "C"])
+    harness.note("-c", how)
+    for r in v.records:
+        if p.bool():
+            r.ref, r.alts = r.ref.lower(), [a.lower() for a in r.alts]
+    out = norm(folder, v, "-N", "-f", "mixed.fa", "-c", how)
+    want, got = [], [[r.chrom, r.pos, r.ref, [a.upper() for a in r.alts] if how == "c" else r.alts] for r in out.records]
+    for r in v.records:
+        text = mixed[r.chrom][r.pos - 1:r.end]
+        want.append([r.chrom, r.pos, text if how == "c" else text.upper(), [a.upper() for a in r.alts]])
+    folder.check(got == want, f"bcftools norm -c {how} writes the wrong letters", check=f"letters: -c {how}", expected=want, got=got, why="Small letters mark repeats of the genome.", show=bg.ROWS)
 
 
 if __name__ == "__main__":

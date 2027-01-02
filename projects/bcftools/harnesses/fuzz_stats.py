@@ -11,7 +11,7 @@ import bcfgen as bg
 
 from biofuzz import harness
 
-MODES = ["stats", "samples", "family", "identity", "tags"]
+MODES = ["stats", "samples", "family", "identity", "tags", "pair"]
 WHY = "These numbers show whether a sample is good, whether two samples come from one person, and whether a child has a new variant."
 TRANSITIONS = {"AG", "GA", "CT", "TC"}
 
@@ -47,7 +47,7 @@ def test_one_input(data: bytes) -> None:
     harness.feature("stats", mode, count, len(kinds))
     with bg.Folder() as folder:
         folder.write("in.vcf", v.text())
-        {"stats": stats, "samples": samples, "family": family, "identity": identity, "tags": tags}[mode](p, rng, folder, v)
+        {"stats": stats, "samples": samples, "family": family, "identity": identity, "tags": tags, "pair": pair}[mode](p, rng, folder, v)
 
 
 def stats(p, rng, folder, v) -> None:
@@ -222,6 +222,65 @@ def tags(p, rng, folder, v) -> None:
                 want.append([x / sum(depth) for x in depth[1:]])
                 got.append(bg.vector(b.get("VAF", ".")))
         folder.check(all(bg.close(a, b) for a, b in zip(want, got)), f"bcftools +fill-tags writes a wrong FORMAT/VAF at {old.chrom}:{old.pos}", check="fill-tags: VAF", expected=want, got=got, why=WHY, show=bg.ROWS)
+
+
+CLASSES = ("RR Hom", "RA Het", "AA Hom", "AA Het", "missing")
+
+
+def pair(p, rng, folder, v) -> None:
+    """``stats A B``: lines of one file or both, and the same samples in both files."""
+    other = bg.Variants(v.contigs, rng.sample(v.samples, len(v.samples)), [], v.info, v.format)
+    for r in v.records:
+        new = bg.Record(r.chrom, r.pos, r.id, r.ref, r.alts, samples=[dict(r.samples[v.samples.index(n)]) for n in other.samples])
+        for s in new.samples:
+            if rng.random() < 0.3:
+                s["GT"] = rng.choice(["0/0", "0/1", "1/1", "./.", "1|0"])
+        where = rng.choice(["both", "both", "both", "first", "second"])
+        if where != "first":
+            other.records.append(new)
+        r.filter = "." if where != "second" else "gone"
+    mine = bg.Variants(v.contigs, v.samples, [r for r in v.records if r.filter != "gone"], v.info, v.format)
+    if not mine.records or not other.records:
+        return
+    a, b = folder.indexed("a.vcf.gz", mine), folder.indexed("b.vcf.gz", other)
+    out = folder.run("stats", "-s", "-", a, b)
+    lines = [line.split("\t") for line in out.splitlines() if line and line[0] != "#"]
+    second = {r.pos: r for r in other.records}
+    first = {r.pos: r for r in mine.records}
+    show = "[line.split('\\t') for line in done.stdout.splitlines() if line.startswith(('SN', 'GC', 'NRD'))]"
+
+    def check(name, want, got):
+        folder.check(want == got, f"bcftools stats of two files counts {name} wrongly", check=f"stats of two files: {name}", expected=want, got=got, why=WHY, show=show)
+
+    places = [first.keys() - second.keys(), second.keys() - first.keys(), first.keys() & second.keys()]
+    both = {**second, **first}
+    want = [[len(x), sum(len(both[i].ref) == len(both[i].alts[0]) for i in x)] for x in places]
+    check("lines", want, [[int(next(f[3] for f in lines if f[0] == "SN" and f[1] == str(k) and f[2] == f"number of {w}:")) for w in ("records", "SNPs")] for k in range(3)])
+
+    def kind(calls):
+        return "missing" if None in calls else CLASSES[sum(calls)]
+
+    for tag, snp in (("s", True), ("i", False)):
+        total = Counter()
+        for i, name in enumerate(v.samples):
+            c = Counter()
+            for at in places[2]:
+                r = first[at]
+                if (len(r.ref) == len(r.alts[0])) == snp:
+                    c[kind(calls_of(r, i)), kind(calls_of(second[at], other.samples.index(name)))] += 1
+            total += c
+            table = next((list(map(int, f[2:])) for f in lines if f[0] == f"GCT{tag}" and f[1] == name), [0] * 25)
+            check("pairs of genotypes", [c[x, y] for x in CLASSES for y in CLASSES], table)
+            same = [c[x, x] for x in CLASSES[:3]]
+            wrong = [sum(c[x, y] for y in CLASSES[:3] if y != x) for x in CLASSES[:3]]
+            rate = 100 * sum(wrong) / (sum(wrong) + same[1] + same[2]) if sum(wrong) + same[1] + same[2] else 0.0
+            row = next(([float(f[3]), *map(int, f[4:10])] for f in lines if f[0] == f"GC{tag}S" and f[2] == name), None)
+            want = [round(rate, 2), *same, *wrong]
+            check("concordance of a sample", want, row and [round(row[0], 2), *row[1:]])
+        wrong = sum(total[x, y] for x in CLASSES[:3] for y in CLASSES[:3] if x != y)
+        right = total["RA Het", "RA Het"] + total["AA Hom", "AA Hom"]
+        row = next((float(f[2]) for f in lines if f[0] == f"NRD{tag}"), 0.0)
+        check("discordance", round(100 * wrong / (wrong + right), 3) if wrong + right else 0.0, round(row, 3))
 
 
 if __name__ == "__main__":

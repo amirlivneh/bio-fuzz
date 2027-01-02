@@ -45,3 +45,14 @@ known_when_written:
   - {match: "^wrong result: remove-overlaps: overlap after the first chromosome$", how: local run, targets: [site_plugins]}
   - {match: "^wrong result: remove-overlaps: min\\(QUAL\\)$", how: local run, targets: [site_plugins]}
   - {match: "^wrong result: remove-overlaps: min\\(QUAL\\) after the first chromosome$", how: local run, targets: [site_plugins]}
+  # Seen on the same commit, 2027-01-02, second pass.
+  - {match: "^wrong result: filter: query of a function without values$", how: local run, targets: [filter]}
+  - {match: "^wrong result: filter: values of the genotype$", how: local run, targets: [filter]}
+  - {match: "^wrong result: filter: part of a tag that a line does not have$", how: local run, targets: [filter]}
+  - {match: "^wrong result: annotate: values of alleles with other samples$", how: local run, targets: [annotate]}
+  - {match: "^wrong result: annotate: missing values of alleles, or \\+TAG$", how: local run, targets: [annotate]}
+  - {match: "^wrong result: annotate: GT with the alleles in another order$", how: local run, targets: [annotate]}
+  - {match: "^wrong result: annotate: text of alleles in a table$", how: local run, targets: [annotate]}
+  - {match: "^wrong result: merge -g: PL of <\\*> for the alleles of other files$", how: local run, targets: [merge]}
+  - {match: "^wrong result: merge -g: lines of a base$", how: local run, targets: [merge]}
+  - {match: "^wrong result: merge -L: AD of a sample without AD$", how: local run, targets: [merge]}

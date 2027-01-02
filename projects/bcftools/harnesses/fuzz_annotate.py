@@ -10,7 +10,7 @@ import bcfgen as bg
 
 from biofuzz import harness
 
-MODES = ["regions", "table", "variants", "sort", "remove"]
+MODES = ["regions", "table", "variants", "sort", "remove", "formats", "alleles", "rename", "marks", "matches", "every"]
 WHY = "Annotations tell which genes and known variants a line belongs to. A wrong or missing one changes how a variant is judged."
 
 
@@ -29,7 +29,8 @@ def test_one_input(data: bytes) -> None:
     harness.note("mode", mode)
     harness.feature("annotate", mode, len(seqs), len(kinds))
     with bg.Folder() as folder:
-        {"regions": regions, "table": table, "variants": variants, "sort": sort, "remove": remove}[mode](p, rng, folder, v, seqs)
+        {"regions": regions, "table": table, "variants": variants, "sort": sort, "remove": remove, "formats": formats, "alleles": alleles, "rename": rename, "marks": marks, "matches": matches,
+         "every": every}[mode](p, rng, folder, v, seqs)
 
 
 def intervals(rng, seqs, count: int) -> list[tuple[str, int, int]]:
@@ -189,6 +190,219 @@ def remove(p, rng, folder, v, seqs) -> None:
                         [{k: x for k, x in s.items() if k not in lost} for s in r.samples])
         want.append(new.text().split("\t"))
     folder.check(bg.rows(out) == want, f"bcftools annotate -x {','.join(names)} changes something else", check="annotate: INFO tag with the name of a kept FORMAT tag" if same_name else "annotate: removed tags", expected=want, got=bg.rows(out), why=WHY, show=bg.ROWS)
+
+
+def named(r: bg.Record, s: dict, tag: str):
+    """A value of a sample, named by allele instead of by number."""
+    text = s.get(tag, ".")
+    if set(text) <= set(".,"):
+        return None
+    if tag == "GT":
+        calls = [None if c is None else r.alleles[c] for c in bg.genotype(text)]
+        return calls if "|" in text else sorted(calls, key=str)
+    if tag == "AD":
+        return {a: x for a, x in zip(r.alleles, text.split(",")) if x != "."}
+    if tag == "VF":
+        return {a: bg.number(x) for a, x in zip(r.alts, text.split(",")) if x != "."}
+    return text
+
+
+def formats(p, rng, folder, v, seqs) -> None:
+    """Values of samples from a second VCF, with the samples and the ALT alleles in another order."""
+    names = list(v.samples)
+    if others := p.bool():
+        names = rng.sample([*v.samples, "X1"], p.int(2, 3) if len(names) > 1 else 2)
+    if not set(names) & set(v.samples):
+        return
+    swapped = p.bool()
+    source = bg.Variants(v.contigs, names, [])
+    for r in v.records:
+        if rng.random() < 0.7:
+            alts = list(r.alts)
+            if swapped:
+                rng.shuffle(alts)
+            source.records.append(bg.Record(r.chrom, r.pos, ".", r.ref, alts))
+    if not source.records:
+        return
+    tags = ["DP", "AD", "FT", "VF"]
+    source.format["GT"] = bg.FORMAT["GT"]
+    bg.add_genotypes(rng, source.records, len(names), phased=p.pick([0, 0.5]))
+    sign = harness.setting("-c", p.pick(["", "", "+", "-"]), "")
+    bg.add_format(rng, source, tags, p.pick([0, 0.3]) if sign != "-" else 0)  # the manual does not say what -TAG does with a missing value
+    bg.add_format(rng, v, tags if p.bool() else ["DP"], p.pick([0, 0.3]))
+    chosen = [t for t in ["GT", *tags] if p.bool()] or ["DP"]
+    if sign == "-":
+        chosen = [t for t in chosen if t in v.format]
+    if not chosen:
+        return
+    a, b = folder.indexed("ann.vcf.gz", source), folder.indexed("in.vcf.gz", v)
+    out = folder.run("annotate", "--no-version", "-a", a, "-c", ",".join(f"{sign}FMT/{t}" for t in chosen), b, refusal=None, dies=True)
+    vectors = bool({"VF"} & set(chosen)) or "AD" in chosen and any(x.alts != r.alts for x in source.records for r in v.records if (r.chrom, r.pos) == (x.chrom, x.pos))
+    mixed_up = "annotate: values of alleles with other samples"  # wrong values and crashes have one cause
+    folder.check(out is not None, "bcftools annotate dies while it copies values of samples", check=mixed_up if vectors and others else "annotate: crash with values of samples", expected=0,
+                 got=[folder.returncode, folder.stderr.strip()[-200:]], why="The memory of the program is damaged, so a run that does not stop can give wrong values.")
+    known = {(r.chrom, r.pos): r for r in source.records}
+    for old, new in zip(v.records, bg.read(out).records):
+        s = known.get((old.chrom, old.pos))
+        for i, name in enumerate(v.samples):
+            want = {t: named(old, old.samples[i], t) for t in chosen}
+            if s and name in names:
+                for t in chosen:
+                    theirs = named(s, s.samples[names.index(name)], t)
+                    if theirs is not None and (sign == "" or (want[t] is None) == (sign == "+")):
+                        want[t] = theirs
+            got = {t: named(new, new.samples[i], t) for t in chosen}
+            for t in chosen:
+                check = f"annotate: {t} of a sample"
+                if t == "VF" or s and t in ("AD", "GT") and s.alts != old.alts:
+                    check = "annotate: GT with the alleles in another order" if t == "GT" else mixed_up if others else "annotate: missing values of alleles, or +TAG"
+                folder.check(got[t] == want[t], f"bcftools annotate gives sample {name} the wrong {t} at {old.chrom}:{old.pos} {old.ref}>{','.join(old.alts)}", check=check,
+                             expected=want[t], got=got[t], why="The values of a sample must come from the same sample and the same allele.", show=bg.ROWS)
+
+
+def alleles(p, rng, folder, v, seqs) -> None:
+    """A table that names REF and ALT: a value belongs to one allele."""
+    rows, by = [], {}
+    for r in v.records:
+        for a in r.alts:
+            if rng.random() < 0.6:
+                by[r.chrom, r.pos, a] = (str(rng.randint(0, 99)), rng.choice(bg.WORDS))
+                rows.append((r.chrom, r.pos, r.ref, a, *by[r.chrom, r.pos, a]))
+        if rng.random() < 0.3:
+            rows.append((r.chrom, r.pos, r.ref, r.ref + "TTTTTTTT", "1000", "wrong"))  # an allele that the file does not have
+    if not rows:
+        return
+    folder.write("ann.txt", "".join("\t".join(map(str, r)) + "\n" for r in rows))
+    for command in (["bgzip", "-f", "ann.txt"], ["tabix", "-s1", "-b2", "-e2", "ann.txt.gz"]):
+        bg.subprocess.run(command, cwd=folder.path, env=bg.ENV, check=True, timeout=60)
+        folder.steps.append(f"subprocess.run({command!r}, check=True)")
+    folder.write("header.txt", '##INFO=<ID=NUM,Number=A,Type=Integer,Description="n">\n##INFO=<ID=TXT,Number=A,Type=String,Description="t">\n')
+    folder.write("in.vcf", v.text())
+    out = folder.run("annotate", "--no-version", "-a", "ann.txt.gz", "-c", "CHROM,POS,REF,ALT,NUM,TXT", "-h", "header.txt", "in.vcf")
+    for old, new in zip(v.records, bg.read(out).records):
+        values = [by.get((old.chrom, old.pos, a), (".", ".")) for a in old.alts]
+        want = {t: [x[k] for x in values] for k, t in enumerate(("NUM", "TXT"))}
+        got = {t: new.info[t].split(",") if t in new.info else ["."] * len(old.alts) for t in ("NUM", "TXT")}
+        for t, kind in (("NUM", "numbers"), ("TXT", "text")):
+            folder.check(got[t] == want[t], f"bcftools annotate gives an allele at {old.chrom}:{old.pos} {old.ref}>{','.join(old.alts)} the wrong value", check=f"annotate: {kind} of alleles in a table", expected=want[t], got=got[t], why=WHY, show=bg.ROWS)
+
+
+def rename(p, rng, folder, v, seqs) -> None:
+    """New names for tags and chromosomes: everything else stays."""
+    bg.add_info(rng, v, ["DP", "AF", "DB", "CLASS"], 0.2)
+    bg.add_format(rng, v, ["DP", "AD"], 0.2)
+    v.filters = ["q10", "s50"]
+    for r in v.records:
+        r.filter = rng.choice(["PASS", "q10", "s50", "q10;s50"])
+    maps = {"INFO": {t: f"{t}x" for t in v.info if p.bool()}, "FORMAT": {t: f"{t}y" for t in v.format if t != "GT" and p.bool()}, "FILTER": {t: f"{t}z" for t in v.filters if p.bool()}}
+    if p.bool() and {"q10", "s50"} & set(maps["FILTER"]) == set():
+        maps["FILTER"] = {}
+    names = dict(zip(v.contigs, ["1", "two", "chr1"])) if p.bool() else {}
+    if "chr1" in names.values() and len(names) < 3:
+        return
+    options = []
+    if any(maps.values()):
+        options += ["--rename-annots", folder.write("tags.txt", "".join(f"{kind}/{a}\t{b}\n" for kind, m in maps.items() for a, b in m.items()))]
+    if names:
+        options += ["--rename-chrs", folder.write("chrs.txt", "".join(f"{a}\t{b}\n" for a, b in names.items()))]
+    if not options:
+        return
+    folder.write("in.vcf", v.text())
+    out = folder.run("annotate", "--no-version", *options, "in.vcf")
+    want = []
+    for r in v.records:
+        flt = ";".join(maps["FILTER"].get(x, x) for x in r.filter.split(";"))
+        want.append(bg.Record(names.get(r.chrom, r.chrom), r.pos, r.id, r.ref, r.alts, r.qual, flt, {maps["INFO"].get(k, k): x for k, x in r.info.items()},
+                              [{maps["FORMAT"].get(k, k): x for k, x in s.items()} for s in r.samples]).text().split("\t"))
+    folder.check(bg.rows(out) == want, "bcftools annotate does more or less than to rename", check="annotate: renamed tags and chromosomes", expected=want, got=bg.rows(out), why=WHY, show=bg.ROWS)
+    heads = {k: {names.get(a, a) if k == "contigs" else maps[k.upper()].get(a, a) for a in getattr(v, k)} for k in ("info", "format", "contigs")}
+    got = {k: set(getattr(bg.read(out), k)) for k in heads}
+    folder.check(got == heads, "bcftools annotate leaves the header with the wrong names", check="annotate: renamed header", expected={k: sorted(x) for k, x in heads.items()}, got={k: sorted(x) for k, x in got.items()}, why=WHY)
+
+
+def marks(p, rng, folder, v, seqs) -> None:
+    """``-m`` marks the lines that a list has, or does not have, and ``--min-overlap`` asks for a part of the region."""
+    places = intervals(rng, seqs, p.int(1, 8))
+    bed = p.bool()
+    name = "ann.bed.gz" if bed else "ann.txt.gz"
+    folder.table(name, [(c, a - bed, b) for c, a, b in places], bed)
+    folder.write("in.vcf", v.text())
+    sign = harness.setting("-m", p.pick(["+", "-"]), "+")
+    least = p.pick([None, "0.5", ":0.5", "0.5:0.5", "1:"]) if p.bool() else None
+    harness.note("--min-overlap", least)
+    out = folder.run("annotate", "--no-version", "-a", name, "-c", "CHROM,BEG,END", "-m", f"{sign}LISTED", *(["--min-overlap", least] if least else []), "in.vcf")
+    first, second = [float(x or 0) for x in ((least or "") + ":").split(":")[:2]]
+
+    def listed(r) -> bool:
+        for c, a, b in places:
+            shared = min(r.end, b) - max(r.pos, a) + 1
+            if c == r.chrom and shared > 0 and shared >= first * (b - a + 1) and shared >= second * len(r.ref):
+                return True
+        return False
+
+    got = [[r.id, "LISTED" in r.info] for r in bg.read(out).records]
+    want = [[r.id, listed(r) == (sign == "+")] for r in v.records]
+    folder.check(got == want, "bcftools annotate -m marks the wrong lines", check="annotate: marked lines" + (" with --min-overlap" if least else ""), expected=want, got=got, why=WHY, show=bg.ROWS)
+
+
+def matches(p, rng, folder, v, seqs) -> None:
+    """A condition that compares a value of the line with one of the table: ``-i 'CLASS={STR}'``."""
+    v.info["CLASS"], v.info["NS"] = ("1", "String"), ("1", "Integer")
+    rows = []
+    for r in v.records:
+        if rng.random() < 0.9:
+            r.info.update(CLASS=rng.choice(bg.WORDS[:3]), NS=str(rng.randint(0, 20)))
+        for _ in range(rng.choice([0, 1, 1, 2]) if rng.random() < 0.9 else 0):
+            if not any(x[:2] == (r.chrom, r.pos) for x in rows):  # several lines at one place are a matter of definition
+                rows.append((r.chrom, r.pos, rng.choice(bg.WORDS[:3]), rng.randint(0, 20), f"s{len(rows)}"))
+    if not rows:
+        return
+    folder.write("ann.txt", "".join("\t".join(map(str, r)) + "\n" for r in rows))
+    for command in (["bgzip", "-f", "ann.txt"], ["tabix", "-s1", "-b2", "-e2", "ann.txt.gz"]):
+        bg.subprocess.run(command, cwd=folder.path, env=bg.ENV, check=True, timeout=60)
+        folder.steps.append(f"subprocess.run({command!r}, check=True)")
+    folder.write("header.txt", '##INFO=<ID=SCORE,Number=1,Type=String,Description="s">\n')
+    folder.write("in.vcf", v.text())
+    text = p.pick(["CLASS={WORD}", "NS>{INT}", "NS<={INT}", "NS={INT}"])
+    word = "WORD" in text
+    text = text.replace("WORD", "STR")
+    columns = "CHROM,POS,~STR,-,SCORE" if word else "CHROM,POS,-,~INT,SCORE"
+    harness.note("-i", text)
+    out = folder.run("annotate", "--no-version", "-a", "ann.txt.gz", "-c", columns, "-h", "header.txt", "-i", text, "-k", "in.vcf")
+    ok = {"CLASS={STR}": lambda r, x: r.info.get("CLASS") == x[2], "NS>{INT}": lambda r, x: "NS" in r.info and int(r.info["NS"]) > x[3], "NS<={INT}": lambda r, x: "NS" in r.info and int(r.info["NS"]) <= x[3],
+          "NS={INT}": lambda r, x: "NS" in r.info and int(r.info["NS"]) == x[3]}[text]
+    want = [[r.id, next((x[4] for x in rows if x[:2] == (r.chrom, r.pos) and ok(r, x)), None)] for r in v.records]
+    got = [[r.id, r.info.get("SCORE")] for r in bg.read(out).records]
+    folder.check(got == want, f"bcftools annotate -i '{text}' gives the value to the wrong lines", check="annotate: condition with a value of the table", expected=want, got=got, why=WHY, show=bg.ROWS)
+
+
+def every(p, rng, folder, v, seqs) -> None:
+    """All INFO tags of a second VCF, all but one, one under a new name, and QUAL and FILTER."""
+    source = bg.Variants(v.contigs, [], [bg.Record(r.chrom, r.pos, ".", r.ref, list(r.alts), str(rng.randint(1, 90)), rng.choice(["PASS", "q10", "s50", "q10;s50"])) for r in v.records if rng.random() < 0.7], filters=["q10", "s50"])
+    if not source.records:
+        return
+    bg.add_info(rng, source, ["DP", "AF", "DB", "CLASS", "ADT"], p.pick([0, 0.2]))
+    bg.add_info(rng, v, ["DP", "CLASS"], 0.3)
+    for r in v.records:
+        r.qual = str(rng.randint(100, 200))
+    how = p.pick(["INFO", "^INFO/DP", "new name", "QUAL,FILTER"])
+    harness.note("-c", how)
+    a, b = folder.indexed("ann.vcf.gz", source), folder.indexed("in.vcf.gz", v)
+    out = folder.run("annotate", "--no-version", "-a", a, "-c", "INFO/NEW:=INFO/DP" if how == "new name" else how, b)
+    known = {(r.chrom, r.pos): r for r in source.records}
+    for old, new in zip(v.records, bg.read(out).records):
+        s = known.get((old.chrom, old.pos))
+        want = {**old.info, "QUAL": old.qual, "FILTER": old.filter}
+        if s and how == "INFO":
+            want.update(s.info)
+        elif s and how == "^INFO/DP":
+            want.update({k: x for k, x in s.info.items() if k != "DP"})
+        elif s and how == "new name":
+            want.update({"NEW": s.info["DP"]} if "DP" in s.info else {})
+        elif s and how == "QUAL,FILTER":
+            want.update(QUAL=s.qual, FILTER=s.filter)
+        got = {**new.info, "QUAL": new.qual, "FILTER": new.filter}
+        folder.check(got == want, f"bcftools annotate -c {how} writes the wrong values at {old.chrom}:{old.pos}", check=f"annotate: {how}", expected=want, got=got, why=WHY, show=bg.ROWS)
 
 
 if __name__ == "__main__":
