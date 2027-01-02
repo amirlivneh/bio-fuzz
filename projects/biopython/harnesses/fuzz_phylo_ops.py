@@ -663,6 +663,9 @@ def mode_nexus(p):
     names = TIPS[:n]
     rows = ["".join(p.pick("ACGTACGT-?N") for _ in range(length)) for _ in range(n)]
     text, info = nexus_text(p, names, rows)
+    labels = {i: f"site{i + 1}" for i in range(length) if p.bool()} if p.bool() else {}  # names of some columns
+    if labels:
+        text = text.replace("  matrix\n", "  charlabels " + ", ".join(f"{i + 1} {x}" for i, x in labels.items()) + ";\n  matrix\n", 1)
     harness.attach("matrix.nex", text)
     imports = ["import io", "from Bio.Nexus import Nexus"]
     harness.code("nex = Nexus.Nexus(open('matrix.nex').read())", imports=imports)
@@ -696,6 +699,10 @@ def mode_nexus(p):
         want = {name: "".join(c for i, c in enumerate(row) if i not in exclude) for name, row in model.items() if name not in delete}
         check(matrix_of(back) == want, "write_nexus_data writes other letters than the matrix without the deleted taxa and excluded columns",
               "nexus: written matrix", want, matrix_of(back))
+        kept = [i for i in range(length) if i not in exclude]
+        want_labels = {kept.index(i): x for i, x in labels.items() if i in kept}
+        if want_labels:
+            check(back.charlabels == want_labels, "The names of the columns that write_nexus_data writes do not point at the same columns after columns are excluded", "nexus: written column names", want_labels, back.charlabels)
         if kw["append_sets"] and not kw["mrbayes"]:
             kept = [i for i in range(length) if i not in exclude]
             want_sets = {k: [kept.index(i) for i in v if i in kept] for k, v in info["charsets"].items()}
@@ -722,6 +729,8 @@ def mode_nexus(p):
               "nexus: combine", want, matrix_of(both))
         check(list(both.charsets.get("a", [])) == list(range(length)) and list(both.charsets.get("b", [])) == list(range(length, length + len(rows2[0]))),
               "Nexus.combine does not add a character set for the columns of each matrix", "nexus: combine charsets")
+        if labels:
+            check(both.charlabels == labels, "Nexus.combine changes the names of the columns of the first matrix", "nexus: combine column names", labels, both.charlabels)
         if "first" in info["charsets"]:
             check(list(both.charsets.get("a.first", [])) == info["charsets"]["first"], "Nexus.combine changes a character set of the first matrix",
                   "nexus: combine keeps sets", info["charsets"]["first"], list(both.charsets.get("a.first", [])))
@@ -732,6 +741,9 @@ def mode_nexus(p):
             nex.insert_gap(pos, n=count, leftgreedy=left)
         if not r.ok:
             return
+        if labels:
+            moved = {i + count * (i >= pos): x for i, x in labels.items()}
+            check(nex.charlabels == moved, "After insert_gap the names of the columns point at other columns than before", "nexus: insert_gap column names", moved, nex.charlabels)
         want = {name: row[:pos] + "-" * count + row[pos:] for name, row in model.items()}
         check(matrix_of(nex) == want, "insert_gap does not put the gap columns at the position asked for", "nexus: insert_gap letters", want, matrix_of(nex))
         for name, cols in info["charsets"].items():
@@ -819,7 +831,7 @@ def mode_nexus(p):
                 written = nex.write_nexus_data_partitions(filename=os.path.join(folder, "part"), charpartition=nex.charpartitions["genes"],
                                                           interleave=p.bool(), blocksize=p.pick([None, 4]))
             if r.ok:
-                for (label, path), cols in zip(sorted(written), [info["charsets"]["first"], info["charsets"]["second"]]):
+                for (label, path), cols in zip(sorted(written.items()), [info["charsets"]["first"], info["charsets"]["second"]]):
                     back = Nexus.Nexus(open(path).read())
                     want = {name: "".join(row[i] for i in cols) for name, row in model.items()}
                     check(matrix_of(back) == want, "write_nexus_data_partitions writes a partition with other columns than its character set",

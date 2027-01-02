@@ -48,6 +48,10 @@ known_issues:
     targets: [sequtils]
 # Bugs that were known when their test was written: the issue says so (docs/adding-a-project.md).
 known_when_written:
+  - {match: "^wrong result: sam: topology of a reference$", how: read, targets: [align_write]}
+  - {match: "^wrong result: xml sequence: id$", how: local run, targets: [functions]}
+  - {match: "^NotImplementedError in .*(SeqRecord.py:__eq__|GenBank/__init__.py)", how: local run, targets: [functions]}
+  - {match: "^wrong result: nexus: combine column names$", how: local run, targets: [phylo_ops]}
   - {match: "^wrong result: phylip: no made-up sequences$", how: local run, targets: [align_files]}
   - {match: "^wrong result: flexibility windows$", how: local run, targets: [sequtils]}
   - {match: "^wrong result: flexibility window count$", how: local run, targets: [sequtils]}

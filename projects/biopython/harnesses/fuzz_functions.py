@@ -8,6 +8,16 @@
 5. ``domains``: a sequence feature keeps its place as a ``PhyloXML`` protein domain.
 6. ``ambiguous``: an ambiguous codon has an amino acid exactly when all its codons have that amino acid.
 7. ``stops``: ``list_ambiguous_codons`` adds exactly the ambiguous codons that stand for stop codons only.
+8. ``short_readers``: the readers and converters of plain sequences (``SimpleFastaParser``, ``AlignIO.convert``, ``seq_count``, GenBank ``Iterator``) give what
+   ``SeqIO`` gives for the same file.
+9. ``quality``: a QUAL file keeps names and values for every line width and title function.
+10. ``raw``: ``index_db`` over several files returns the text of each record, also when it may keep only one file open.
+11. ``feature_sets``: ``get_features`` of a genome diagram selects by every comparison.
+12. ``xml_sequence``: a record keeps its data as a ``PhyloXML`` sequence.
+13. ``disordered``: an atom or residue without one of its alternatives keeps the others.
+14. ``tables``: the printed codon table names the amino acid of every codon.
+15. ``joined``: two alignments put side by side keep rows, annotations and columns.
+16. ``positions``: every kind of inexact position is read from its text.
 """
 
 import io
@@ -22,15 +32,23 @@ import numpy as np
 from biofuzz import harness
 
 with harness.instrumented_imports("Bio"):
-    from Bio import Phylo
+    from Bio import AlignIO, GenBank, Phylo, SeqIO
+    from Bio.Align import Alignment
     from Bio.Data import CodonTable
     from Bio.Data.IUPACData import ambiguous_dna_values
+    from Bio.Graphics import GenomeDiagram
+    from Bio.PDB.Atom import Atom, DisorderedAtom
+    from Bio.PDB.Residue import DisorderedResidue, Residue
     from Bio.Phylo import PhyloXML
     from Bio.PopGen import GenePop
     from Bio.PopGen.GenePop import FileParser
     from Bio.Restriction import AllEnzymes
     from Bio.SearchIO import HSP, Hit, HSPFragment, QueryResult
-    from Bio.SeqFeature import SeqFeature, SimpleLocation
+    from Bio.Seq import Seq
+    from Bio.SeqFeature import AfterPosition, BeforePosition, OneOfPosition, Position, SeqFeature, SimpleLocation, UncertainPosition, UnknownPosition, WithinPosition
+    from Bio.SeqIO.FastaIO import SimpleFastaParser
+    from Bio.SeqIO.QualityIO import QualPhredWriter
+    from Bio.SeqRecord import SeqRecord
 
 warnings.filterwarnings("ignore")
 WHY = "The function has one documented result for these data."
@@ -181,7 +199,238 @@ def mode_stops(p, gen):
             harness.check(codon in found, "An ambiguous stop codon is missing", check="ambiguous stop codon: missing", expected=codon, got=found, why=WHY)
 
 
-MODES = ["populations", "populations", "enzymes", "hits", "phylogeny", "phylogeny", "domains", "ambiguous", "stops"]
+WORDS = ["kinase", "putative", "chain A", "subunit 2", "[Homo sapiens]", "len=42"]
+
+
+def records(p, gen, low=1, high=6, width=None):
+    out = []
+    for i in range(p.int(low, high)):
+        letters = "".join(gen.choice(list("ACGT"), width or int(gen.integers(1, 140))))
+        about = " ".join(gen.choice(WORDS, int(gen.integers(0, 4))))
+        out.append(SeqRecord(Seq(letters), id=f"s{i}.1", name=f"s{i}", description=f"s{i}.1 {about}".strip()))
+    return out
+
+
+def same(found, want, summary, name, why="Another way to read the same file must give the same records."):
+    harness.check(found == want, summary, check=name, expected=want, got=found, why=why)
+
+
+def mode_short_readers(p, gen):
+    how = p.pick(["fasta", "convert", "groups", "genbank"])
+    made = records(p, gen, 2, 6, width=int(gen.integers(5, 130)) if how in ("convert", "groups") else None)
+    harness.feature(how)
+    if how == "genbank":
+        for r in made:
+            r.annotations["molecule_type"] = "DNA"
+        text = "".join(r.format("genbank") for r in made)
+        harness.code(f"text = {text!r}", "iterator = GenBank.Iterator(io.StringIO(text))", "print([iterator.__next__() for _ in range(3)])", imports=["import io", "from Bio import GenBank"])
+        iterator = GenBank.Iterator(io.StringIO(text))
+        found = [iterator.__next__() for _ in range(len(made) + 1)]
+        same(found, [*(x + "//\n" for x in text.split("//\n")[:-1]), None], "GenBank.Iterator without a parser does not give the text of each record", "genbank iterator: text")
+        whole = p.bool()
+        harness.code(f"for record in GenBank.Iterator(io.StringIO(text), GenBank.{'FeatureParser' if whole else 'RecordParser'}()):", "    print(record.seq if hasattr(record, 'seq') else record.sequence)")
+        iterator = GenBank.Iterator(io.StringIO(text), GenBank.FeatureParser() if whole else GenBank.RecordParser())
+        same([(x.id, str(x.seq)) if whole else (x.version, x.sequence) for x in iterator], [(r.id, str(r.seq)) for r in made], "GenBank.Iterator with a parser gives other records", "genbank iterator: records")
+        return
+    text = "".join(r.format("fasta") for r in made)
+    plain = [(r.description, str(r.seq)) for r in made]
+    if how == "fasta":
+        text = text.replace("\n>", p.pick(["\n>", "\n\n>"]))
+        harness.code(f"text = {text!r}", "print(list(SimpleFastaParser(io.StringIO(text))))", imports=["import io", "from Bio.SeqIO.FastaIO import SimpleFastaParser"])
+        same(list(SimpleFastaParser(io.StringIO(text))), plain, "SimpleFastaParser gives other titles or letters", "SimpleFastaParser")
+    elif how == "convert":
+        target = harness.setting("format", p.pick(["clustal", "phylip", "stockholm", "fasta", "maf"]), "clustal")
+        harness.code(f"text = {text!r}", "out = io.StringIO()", f"print(AlignIO.convert(io.StringIO(text), 'fasta', out, {target!r}))", "print(out.getvalue())", imports=["import io", "from Bio import AlignIO"])
+        out = io.StringIO()
+        count = AlignIO.convert(io.StringIO(text), "fasta", out, target)
+        back = AlignIO.read(io.StringIO(out.getvalue()), target)
+        same((count, [(r.id, str(r.seq)) for r in back]), (1, [(r.id, str(r.seq)) for r in made]), f"AlignIO.convert to {target} changes the names or rows", "AlignIO.convert")
+    else:
+        size = p.int(2, 3)
+        made = (made * size)[: size * p.int(1, 3)]
+        text = "".join(r.format("fasta") for r in made)
+        harness.code(f"text = {text!r}", f"print([[r.id for r in x] for x in AlignIO.parse(io.StringIO(text), 'fasta', seq_count={size})])", imports=["import io", "from Bio import AlignIO"])
+        found = [[(r.id, str(r.seq)) for r in x] for x in AlignIO.parse(io.StringIO(text), "fasta", seq_count=size)]
+        flat = [(r.id, str(r.seq)) for r in made]
+        same(found, [flat[i : i + size] for i in range(0, len(flat), size)], "AlignIO.parse with seq_count gives other groups of sequences", "AlignIO.parse: seq_count")
+
+
+def mode_quality(p, gen):
+    made = records(p, gen)
+    values = [gen.integers(0, 94, len(r)).tolist() for r in made]
+    for r, v in zip(made, values):
+        r.letter_annotations["phred_quality"] = v
+    wrap = harness.setting("wrap", p.pick([60, 0, None, 1, 4, 5, 6, 10]), 60)
+    titled = harness.setting("record2title", p.bool(), False)
+    harness.code("out = io.StringIO()", f"record = SeqRecord(Seq({str(made[0].seq)!r}), id='s0.1', description='', letter_annotations={{'phred_quality': {values[0]}}})",
+                 f"QualPhredWriter(out, wrap={wrap}, record2title={'lambda r: r.id' if titled else None}).write_file([record])", "print(out.getvalue())",
+                 imports=["import io", "from Bio.Seq import Seq", "from Bio.SeqIO.QualityIO import QualPhredWriter", "from Bio.SeqRecord import SeqRecord"])
+    out = io.StringIO()
+    QualPhredWriter(out, wrap=wrap, record2title=(lambda r: r.id) if titled else None).write_file(made)
+    back = list(SeqIO.parse(io.StringIO(out.getvalue()), "qual"))
+    same([(r.description, r.letter_annotations["phred_quality"]) for r in back], [(r.id if titled else r.description, v) for r, v in zip(made, values)], "A QUAL file has other names or values than the records", "qual: line width")
+    if wrap and wrap > 5:
+        longest = max(len(x) for x in out.getvalue().splitlines() if x[:1] != ">")
+        harness.check(longest <= wrap, "A line of the QUAL file is longer than the wrap option allows", check="qual: longest line", expected=wrap, got=longest, why=WHY)
+
+
+def mode_raw(p, gen):
+    fmt = harness.setting("format", p.pick(["fasta", "genbank", "qual", "fastq", "tab"]), "fasta")
+    made = records(p, gen, 2, 8)
+    for r in made:
+        r.annotations["molecule_type"] = "DNA"
+        r.letter_annotations["phred_quality"] = gen.integers(0, 94, len(r)).tolist()
+    count = p.pick([1, 2, 3, 12])  # the index keeps at most ten files open
+    made = records(p, gen, 12, 16) if count > 10 else made
+    for r in made:
+        r.annotations["molecule_type"] = "DNA"
+        r.letter_annotations["phred_quality"] = gen.integers(0, 94, len(r)).tolist()
+    names, texts = [], [r.format(fmt) for r in made]
+    harness.code(f"texts = {texts!r}")
+    for i in range(count):
+        names.append(os.path.join(TMP, f"part{i}"))
+        with open(names[-1], "w") as handle:
+            handle.write("".join(texts[i::count]))
+    harness.code(f"names = [f'part{{i}}' for i in range({count})]", "for i, name in enumerate(names):", "    with open(name, 'w') as handle:", f"        handle.write(''.join(texts[i::{count}]))",
+                 f"index = SeqIO.index_db(':memory:', names, {fmt!r})", f"print([index.get_raw(name) for name in {[r.id for r in made]!r}])", imports=["from Bio import SeqIO"])
+    index = SeqIO.index_db(":memory:", names, fmt)
+    try:
+        order = [int(i) for i in gen.permutation(len(made))]
+        found = [(index.get_raw(made[i].id).decode(), str(index[made[i].id].seq) if fmt != "qual" else "") for i in order]
+        same(found, [(texts[i], str(made[i].seq) if fmt != "qual" else "") for i in order], f"index_db gives another text or record ({fmt})", "index_db: several files", "A large file is read one record at a time through this index.")
+    finally:
+        index.close()
+
+
+def mode_feature_sets(p, gen):
+    features = GenomeDiagram.FeatureSet(name="set")
+    given = [(str(gen.choice(["gene", "geneB", "CDS", "myCDS"])), int(gen.choice([1, -1]))) for _ in range(p.int(1, 8))]
+    for kind, strand in given:
+        features.add_feature(SeqFeature(SimpleLocation(0, 9, strand), type=kind), name=kind)
+    attribute, value, how = p.pick([("name", "gene", None), ("name", "gene", "not"), ("name", "gene", "startswith"), ("name", "CDS", "like"), ("name", "^CDS", "like"), ("strand", -1, None), ("strand", 1, "not"), (None, None, None)])
+    harness.code("features = GenomeDiagram.FeatureSet()", f"for kind, strand in {given}:", "    features.add_feature(SeqFeature(SimpleLocation(0, 9, strand), type=kind), name=kind)",
+                 f"print([(x.name, x.strand) for x in features.get_features({attribute!r}, {value!r}, {how!r})])", imports=["from Bio.Graphics import GenomeDiagram", "from Bio.SeqFeature import SeqFeature, SimpleLocation"])
+    test = {None: lambda x: x == value, "not": lambda x: x != value, "startswith": lambda x: x.startswith(value), "like": lambda x: value.strip("^") in x and (value[0] != "^" or x.startswith(value[1:]))}[how]
+    want = [x for x in given if attribute is None or test(x[attribute == "strand"])]
+    same([(x.name, x.strand) for x in features.get_features(attribute, value, how)], want, f"get_features selects other features (comparator {how})", "get_features", WHY)
+
+
+def mode_xml_sequence(p, gen):
+    record = records(p, gen, 1, 1)[0]
+    molecule = p.pick(["DNA", "RNA", "protein", None])
+    if molecule:
+        record.annotations["molecule_type"] = molecule
+    extra = {}
+    if p.bool():
+        extra["location"] = "chr1:1-20"
+    if p.bool():
+        extra["uri"] = {"value": "http://example.org/1", "desc": "entry", "type": "source"}
+    if p.bool():
+        extra["annotations"] = [{"ref": f"GO:{i:07d}", "source": "UniProt", "confidence": [0.5, "probability"],
+                                 "properties": [{"value": "1200", "ref": "AFFY:expression", "applies_to": "annotation", "datatype": "xsd:double"}]} for i in range(p.int(1, 3))]
+    record.annotations.update(extra)
+    if p.bool():
+        a = int(gen.integers(0, len(record)))
+        record.features.append(SeqFeature(SimpleLocation(a, len(record)), id="BIR"))
+    harness.code(f"record = SeqRecord(Seq({str(record.seq)!r}), id={record.id!r}, name={record.name!r}, description={record.description!r})", f"record.annotations.update({record.annotations!r})",
+                 "back = PhyloXML.Sequence.from_seqrecord(record).to_seqrecord()", "print(back.id, back.name, back.description, back.seq, back.annotations)",
+                 imports=["from Bio.Phylo import PhyloXML", "from Bio.Seq import Seq", "from Bio.SeqRecord import SeqRecord"])
+    back = PhyloXML.Sequence.from_seqrecord(record).to_seqrecord()
+    same((back.name, back.description, str(back.seq)), (record.name, record.description, str(record.seq)), "A record changes as a PhyloXML sequence", "xml sequence: names and letters", WHY)
+    for key, value in extra.items():
+        got = back.annotations.get(key)
+        if isinstance(value, dict):
+            got = {k: (got or {}).get(k) for k in value}
+        elif isinstance(value, list):
+            got = [{k: list(x.get(k) or []) if k == "confidence" else [{a: y.get(a) for a in value[0]["properties"][0]} for y in x.get(k) or []] if k == "properties" else x.get(k) for k in value[0]} for x in got or []]
+        same(got, value, f"The annotation {key} changes as a PhyloXML sequence", f"xml sequence: {key}", WHY)
+    same(back.id, record.id, "The id of a record changes as a PhyloXML sequence", "xml sequence: id", WHY)
+
+
+def mode_disordered(p, gen):
+    names = [str(x) for x in gen.permutation(list("ABCD"))[: p.int(2, 4)]]
+    shares = [float(x) for x in gen.permutation([0.1, 0.2, 0.3, 0.4])[: len(names)]]
+    gone = p.pick(names)
+    left = [x for x in names if x != gone]
+    if p.bool():
+        atom = DisorderedAtom("CA")
+        for name, share in zip(names, shares):
+            atom.disordered_add(Atom("CA", np.zeros(3), 1.0, share, name, " CA ", 1, "C"))
+        harness.code("atom = DisorderedAtom('CA')", f"for name, share in {list(zip(names, shares))}:", "    atom.disordered_add(Atom('CA', np.zeros(3), 1.0, share, name, ' CA ', 1, 'C'))", f"atom.disordered_remove({gone!r})",
+                     "print(atom.disordered_get_id_list(), atom.get_altloc(), atom.get_occupancy())", imports=["import numpy as np", "from Bio.PDB.Atom import Atom, DisorderedAtom"])
+        atom.disordered_remove(gone)
+        same(sorted(atom.disordered_get_id_list()), sorted(left), "disordered_remove of an atom leaves other alternatives", "disordered atom: alternatives", WHY)
+        harness.check(atom.get_altloc() in left, "The selected alternative of the atom is one that was removed", check="disordered atom: selected", expected=left, got=atom.get_altloc(), why=WHY)
+    else:
+        kinds = dict(zip(names, ["SER", "THR", "ALA", "GLY"]))
+        residue = DisorderedResidue((" ", 1, " "))
+        for name in names:
+            residue.disordered_add(Residue((" ", 1, " "), kinds[name], " "))
+        harness.code("residue = DisorderedResidue((' ', 1, ' '))", f"for name in {list(kinds.values())}:", "    residue.disordered_add(Residue((' ', 1, ' '), name, ' '))", f"residue.disordered_remove({kinds[gone]!r})",
+                     "print(residue.disordered_get_id_list(), residue.get_resname())", imports=["from Bio.PDB.Residue import DisorderedResidue, Residue"])
+        residue.disordered_remove(kinds[gone])
+        want = sorted(kinds[x] for x in left)
+        same(sorted(residue.disordered_get_id_list()), want, "disordered_remove of a residue leaves other alternatives", "disordered residue: alternatives", WHY)
+        harness.check(residue.get_resname() in want, "The selected alternative of the residue is one that was removed", check="disordered residue: selected", expected=want, got=residue.get_resname(), why=WHY)
+
+
+def mode_tables(p, gen):
+    number, kind = p.pick(sorted(CodonTable.unambiguous_dna_by_id)), p.pick(["dna", "rna"])
+    table = getattr(CodonTable, f"unambiguous_{kind}_by_id")[number]
+    harness.code(f"print(CodonTable.unambiguous_{kind}_by_id[{number}])", imports=["from Bio.Data import CodonTable"])
+    lines = [x.split("|") for x in str(table).splitlines() if x[2:3] == "|" and x[:1].strip()]
+    bases, found = "TCAG" if kind == "dna" else "UCAG", {}
+    for cells in lines:
+        for cell in cells[1:5]:
+            codon, *rest = cell.split() or [""]
+            if len(codon) == 3 and set(codon) <= set(bases) and rest:
+                found[codon] = (rest[0][:4] if rest[0].startswith("Stop") else rest[0][0], "(s)" in cell)
+    want = {}
+    for codon in map("".join, itertools.product(bases, repeat=3)):
+        want[codon] = ("Stop" if codon in table.stop_codons else table.forward_table[codon], codon in table.start_codons and codon not in table.stop_codons)
+    found = {k: (v[0], v[1] if k not in table.stop_codons else False) for k, v in found.items()}
+    same(found, want, "The printed codon table gives another amino acid or start codon", "codon table: text", "People look up codons in this table.")
+
+
+def mode_joined(p, gen):
+    rows, parts = p.int(1, 4), []
+    for _ in range(2):
+        width = int(gen.integers(1, 30))
+        text = ["".join(gen.choice(list("ACGT-"), width, p=[0.2, 0.2, 0.2, 0.2, 0.2])) for _ in range(rows - 1)] + ["".join(gen.choice(list("ACGT"), width))]
+        sequences, coordinates = Alignment.parse_printed_alignment([x.encode() for x in text])
+        part = Alignment([SeqRecord(Seq(x.decode()), id=f"s{i}", description="") for i, x in enumerate(sequences)], coordinates)
+        part.annotations = {"tool": "test", "run": int(gen.integers(0, 2))}
+        part.column_annotations = {"state": "".join(gen.choice(list("HE."), width)), "depth": [int(x) for x in gen.integers(0, 9, width)]}
+        parts.append((text, part))
+    (a, left), (b, right) = parts
+    harness.note("left", a), harness.note("right", b)
+    joined = left + right
+    same([str(joined[i]) for i in range(rows)], [x + y for x, y in zip(a, b)], "Two alignments side by side have other rows", "joined: rows", WHY)
+    same(joined.annotations, {k: v for k, v in left.annotations.items() if right.annotations[k] == v}, "Two alignments side by side keep other annotations than the common ones", "joined: annotations", WHY)
+    same({k: list(v) for k, v in joined.column_annotations.items()}, {k: list(v) + list(right.column_annotations[k]) for k, v in left.column_annotations.items()}, "Two alignments side by side have other annotations of the columns", "joined: columns", WHY)
+    total = len(a[0]) + len(b[0])
+    pick = sorted(int(x) for x in gen.choice(total, int(gen.integers(1, total + 1)), replace=False))
+    part = joined[:, pick]
+    same([str(part[i]) for i in range(rows)], ["".join((x + y)[k] for k in pick) for x, y in zip(a, b)], "Chosen columns of an alignment have other letters", "columns: rows", WHY)
+    same("".join(part.column_annotations["state"]), "".join(joined.column_annotations["state"][k] for k in pick), "Chosen columns of an alignment have the annotations of other columns", "columns: annotations", WHY)
+
+
+def mode_positions(p, gen):
+    numbers = sorted(int(x) for x in gen.choice(900, 3, replace=False) + 2)
+    start = p.bool()
+    move = -1 if start else 0
+    a, b, c = (x + move for x in numbers)
+    x, y, z = numbers
+    pick = (min if start else max)((a, b, c))
+    text, want = p.pick([("?", UnknownPosition()), (f"?{x}", UncertainPosition(a)), (f"<{x}", BeforePosition(a)), (f">{x}", AfterPosition(a)), (f"({x}.{y})", WithinPosition(a if start else b, a, b)),
+                         (f"one-of({x},{y},{z})", OneOfPosition(pick, [a, b, c])), (str(x), a)])
+    harness.code(f"position = Position.fromstring({text!r}, {move})", "print(repr(position))", imports=["from Bio.SeqFeature import Position"])
+    got = Position.fromstring(text, move)
+    shown = lambda v: (type(v).__name__ if isinstance(v, Position) and type(v).__name__ != "ExactPosition" else "exact", str(v) if isinstance(v, UnknownPosition) else int(v), str(v) if not isinstance(v, int) or "of" in str(v) or "." in str(v) else "")  # noqa: E731
+    same(shown(got), shown(want), "A position is read as another position", "position: text", "Feature tables state inexact ends in this form.")
+
+
+MODES = ["short_readers", "short_readers", "quality", "raw", "feature_sets", "xml_sequence", "disordered", "tables", "joined", "positions", "populations", "populations", "enzymes", "hits", "phylogeny", "phylogeny", "domains", "ambiguous", "stops"]
 
 
 def test_one_input(data: bytes) -> None:

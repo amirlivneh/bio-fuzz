@@ -294,15 +294,25 @@ def mode_aligner(p):
     elif change == "flanks":
         dna = "GG" + dna + "C"
     frameshift = harness.setting("frameshift_score", p.pick([-3.0, -1.0, -10.0]), -3.0)
+    options = {"frameshift_score": frameshift}
+    short = p.pick([None, None, "f", "n", "p", "o", "t", "m"])  # the short names of the scores
+    if short == "m":
+        options = {"m": (1.0, 0.0)}
+    elif short:
+        options = {short: frameshift}
+    own = harness.setting("codon_table", p.bool(), False)
+    kinds = harness.setting("type of the sequences", p.pick(["str", "str", "Seq", "SeqRecord"]), "str")
+    wrap = {"str": str, "Seq": Seq, "SeqRecord": lambda s: SeqRecord(Seq(s), id="x")}[kinds]
+    given = ", ".join([*(["codon_table=CodonTable.generic_by_id[1]"] if own else []), *(f"{k}={v!r}" for k, v in options.items())])
+    shown = {"str": "{!r}", "Seq": "Seq({!r})", "SeqRecord": "SeqRecord(Seq({!r}), id='x')"}[kinds]
     harness.note("protein", protein)
     harness.note("nucleotides", dna)
     harness.note("change", change)
-    harness.code(f"aligner = CodonAligner(frameshift_score={frameshift})", f"alignments = aligner.align({protein!r}, {dna!r})", imports=["from Bio.Align import CodonAligner"])
+    harness.code(f"aligner = CodonAligner({given})", f"protein, nucleotides = {shown.format(protein)}, {shown.format(dna)}", "print(aligner.score(protein, nucleotides))", "alignments = aligner.align(protein, nucleotides)", "print(alignments[0])", imports=["from Bio.Align import CodonAligner", "from Bio.Data import CodonTable", "from Bio.Seq import Seq", "from Bio.SeqRecord import SeqRecord"])
     with harness.rejects(strict=True) as r:
-        aligner = CodonAligner()
-        aligner.frameshift_score = frameshift
-        score = aligner.score(protein, dna)
-        alignments = aligner.align(protein, dna)
+        aligner = CodonAligner(*([TABLE] if own else []), **options)
+        score = aligner.score(wrap(protein), wrap(dna))
+        alignments = aligner.align(wrap(protein), wrap(dna))
         first = alignments[0] if len(alignments) else None
         text = str(first) if first is not None else ""
     if not r.ok:

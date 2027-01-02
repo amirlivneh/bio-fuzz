@@ -27,6 +27,9 @@ Checks:
 9. A protein aligned to DNA, written as an Exonerate line, reads back with the same coordinates.
 10. An alignment from ``PairwiseAligner`` or from a file, written in another multiple alignment
     format, reads back with the same rows and names (the usual format conversion).
+11. SAM tags, mate positions and the details of the reference sequences are read back as they were given.
+12. A bigBed file keeps the score, the thick region, the color and any further declared columns.
+13. Quality, status and empty lines of a MAF block survive writing as MAF and as bigMaf.
 """
 
 import io
@@ -40,7 +43,7 @@ with harness.instrumented_imports("Bio"):
     import numpy as np
 
     from Bio import Align
-    from Bio.Align import Alignment, Alignments
+    from Bio.Align import Alignment, Alignments, bigbed
     from Bio.Nexus.Nexus import NexusError
     from Bio.Seq import Seq
     from Bio.SeqRecord import SeqRecord
@@ -638,9 +641,166 @@ def test_converted(p):
     check(ids == names, f"The sequence names change when an alignment is converted to {fmt}", f"converted to {fmt}: names", names, ids)
 
 
+def one_match(p, strand=True):
+    """A target, a query and one alignment with a gap on each side or none"""
+    chrom = dna(p, p.int(20, 60))
+    a = p.int(0, 5)
+    first, gap, second = p.int(1, 6), p.pick([0, 2, -2]), p.int(1, 6)
+    steps = [(a, 0), (a + first, first)]
+    if gap > 0:
+        steps.append((steps[-1][0] + gap, steps[-1][1]))
+    elif gap < 0:
+        steps.append((steps[-1][0], steps[-1][1] - gap))
+    steps.append((steps[-1][0] + second, steps[-1][1] + second))
+    query = dna(p, steps[-1][1])
+    target, letters = [x[0] for x in steps], [x[1] for x in steps]
+    if strand and p.bool():
+        letters = [len(query) - x for x in letters]
+    return chrom, query, [target, letters]
+
+
+def test_sam_tags(p):
+    """What belongs to an alignment or a reference, and not to the coordinates"""
+    chrom, query, coordinates = one_match(p)
+    tags = {"NM": p.int(0, 9), "XS": p.pick("+-A"), "de": p.int(1, 99) / 100, "XT": p.pick(["unique", "a:b", "two words"]), "XN": -p.int(1, 9)}
+    tags = {k: v for k, v in tags.items() if p.bool()}
+    about = {"alternate_locus": "*", "names": ["1", "NC_000001.11"], "assembly": "GRCh38", "MD5": "6aef897c3d6ff0c78aff06ac189178dd", "species": "human", "topology": p.pick(["linear", "circular"]),
+             "URI": "ftp://example.org/x.fa"}
+    about = {k: v for k, v in about.items() if p.bool()}
+    mate = p.pick([None, "chr1", "chr2"])
+    target = SeqRecord(Seq(chrom), id="chr1", description=p.pick(["", "first chromosome"]), annotations=about)
+    other = SeqRecord(Seq(None, length=90), id="chr2")
+    alignment = Alignment([target, SeqRecord(Seq(query), id="read1")], np.array(coordinates))
+    alignment.annotations, alignment.score = dict(tags), float(p.int(0, 99))
+    quality = harness.setting("mapq", p.pick([None, 0, 60]), None)
+    if quality is not None:
+        alignment.mapq = quality
+    if mate:
+        alignment.rnext, alignment.pnext = mate, p.int(0, 15)
+    harness.code(f"target = SeqRecord(Seq({chrom!r}), id='chr1', description={target.description!r}, annotations={about!r})", "other = SeqRecord(Seq(None, length=90), id='chr2')",
+                 f"alignment = Alignment([target, SeqRecord(Seq({query!r}), id='read1')], np.array({coordinates!r}))", f"alignment.annotations, alignment.score = {tags!r}, {alignment.score}",
+                 *([f"alignment.mapq = {quality}"] if quality is not None else []), *([f"alignment.rnext, alignment.pnext = {mate!r}, {alignment.pnext}"] if mate else []),
+                 "alignments = Alignments([alignment])", "alignments.targets = [target, other]", "stream = io.StringIO()", "Align.write(alignments, stream, 'sam')", "print(stream.getvalue())", "stream.seek(0)",
+                 "back = Align.parse(stream, 'sam')", "print(back.targets[0].annotations)", "print(next(back).annotations)", imports=IMPORTS)
+    data = Alignments([alignment])
+    data.targets = [target, other]
+    stream = io.StringIO()
+    Align.write(data, stream, "sam")
+    stream.seek(0)
+    back = Align.parse(stream, "sam")
+    got = back.targets[0]
+    check((got.id, got.description, len(got), [t.id for t in back.targets]) == ("chr1", target.description, len(chrom), ["chr1", "chr2"]), "The reference sequences of a SAM file change", "sam: references",
+          ("chr1", target.description, len(chrom)), (got.id, got.description, len(got)))
+    for key, value in about.items():
+        check(got.annotations.get(key) == value, f"The {key} of a reference changes when a SAM file is written and read back", f"sam: {key} of a reference", value, got.annotations)
+    found = next(back)
+    check(getattr(found, "annotations", {}) == tags, "The tags of an alignment change when it is written as SAM and read back", "sam: tags", tags, getattr(found, "annotations", {}))
+    check(found.score == alignment.score, "The score of an alignment changes when it is written as SAM and read back", "sam: score", alignment.score, found.score)
+    if mate:
+        check((found.rnext, found.pnext) == (mate, alignment.pnext), "The position of the mate changes when an alignment is written as SAM and read back", "sam: mate", (mate, alignment.pnext), (found.rnext, found.pnext))
+    if quality is not None:
+        check(found.mapq == quality, "The mapping quality changes when an alignment is written as SAM and read back", "sam: mapping quality", quality, found.mapq)
+
+
+COLUMNS = [("string", "chrom"), ("uint", "chromStart"), ("uint", "chromEnd"), ("string", "name"), ("uint", "score"), ("char[1]", "strand"), ("uint", "thickStart"), ("uint", "thickEnd"), ("uint", "reserved"),
+           ("int", "blockCount"), ("int[blockCount]", "blockSizes"), ("int[blockCount]", "chromStarts")]
+
+
+def test_bed_columns(p):
+    """Columns of a bigBed file beyond the region"""
+    chrom, query, coordinates = one_match(p)
+    bed = harness.setting("bedN", p.pick([12, 12, 9, 8, 6, 5, 4]), 12)
+    more = {"string note": p.pick(["kinase", "two words"]), "int count": p.int(-9, 9), "float share": p.int(0, 99) / 4, "int[2] pair": [p.int(0, 9), p.int(0, 9)], "lstring text": "x" * p.int(1, 300)}
+    more = {k: v for k, v in more.items() if p.bool()}
+    table = 'table bed "test" ( ' + " ".join(f'{t} {n}; "{n}"' for t, n in COLUMNS[:bed]) + " " + " ".join(f'{k}; "{k}"' for k in more) + " )"
+    extra = {k.split()[1]: v for k, v in more.items()}
+    lo, hi = coordinates[0][0], coordinates[0][-1]
+    thick = sorted((p.int(lo, hi), p.int(lo, hi)))
+    given = {"score": p.int(0, 1000), "thickStart": thick[0], "thickEnd": thick[1], "itemRgb": p.pick(["255,0,0", "0", "12,34,56"])}
+    kept = {k: v for k, v in given.items() if bed >= {"score": 5, "thickStart": 8, "thickEnd": 8, "itemRgb": 9}[k]}
+    index = ["name"] if bed > 3 and p.bool() else []
+    harness.setting("extraIndex", index, [])
+    alignment = Alignment([SeqRecord(Seq(chrom), id="chr1"), SeqRecord(Seq(query), id="q1")], np.array(coordinates))
+    alignment.annotations = extra
+    for key, value in kept.items():
+        setattr(alignment, key, value)
+    harness.code(f"alignment = Alignment([SeqRecord(Seq({chrom!r}), id='chr1'), SeqRecord(Seq({query!r}), id='q1')], np.array({coordinates!r}))", f"alignment.annotations = {extra!r}",
+                 *(f"alignment.{k} = {v!r}" for k, v in kept.items()), f"declaration = bigbed.AutoSQLTable.from_string({table!r})", "alignments = Alignments([alignment])", "alignments.targets = [alignment.target]",
+                 "stream = tempfile.TemporaryFile()", f"Align.write(alignments, stream, 'bigbed', bedN={bed}, declaration=declaration, extraIndex={index})", "stream.seek(0)", "back = next(Align.parse(stream, 'bigbed'))",
+                 "print(back.coordinates.tolist(), vars(back))", imports=[*IMPORTS, "from Bio.Align import bigbed"])
+    data = Alignments([alignment])
+    data.targets = [alignment.target]
+    with tempfile.TemporaryFile() as stream:
+        Align.write(data, stream, "bigbed", bedN=bed, declaration=bigbed.AutoSQLTable.from_string(table), extraIndex=index)
+        stream.seek(0)
+        back = next(Align.parse(stream, "bigbed"))
+        names = [f.name for f in Align.parse(stream, "bigbed").declaration] if stream.seek(0) == 0 else []
+    check(names == [n for _, n in COLUMNS[:bed]] + list(extra), "The declared columns of a bigBed file change", "bigbed: declaration", list(extra), names)
+    for key, value in kept.items():
+        got = getattr(back, key, None)
+        check(got == value, f"The {key} of an alignment changes when it is written as bigBed and read back", f"bigbed: {key}", value, got)
+    got = {k: back.annotations.get(k) for k in extra} if extra else {}
+    check(got == extra, "The further columns of a bigBed file change when it is written and read back", "bigbed: further columns", extra, got)
+
+
+def test_maf_lines(p):
+    """The lines of a MAF block that do not hold letters"""
+    n, width = p.int(2, 4), p.int(3, 20)
+    rows = ["".join(p.pick("ACGT") for _ in range(width))] + ["".join(p.pick("ACGT-") for _ in range(width - 1)) + "A" for _ in range(n - 1)]
+    lines = [f"a score={p.int(1, 99)}.000000" + p.pick(["", " pass=2"])]
+    for i, row in enumerate(rows):
+        size = len(row.replace("-", ""))
+        name, start = f"sp{i}.chr{i + 1}", p.int(0, 9)
+        lines.append(f"s {name} {start} {size} {'+' if i == 0 else p.pick('+-')} {start + size + p.int(0, 9)} {row}")
+        if i and p.bool():
+            lines.append(f"q {name} " + "".join("-" if c == "-" else p.pick("0123456789F") for c in row))
+        if i and p.bool():
+            lines.append(f"i {name} {p.pick('CINnMT')} {p.int(0, 99)} {p.pick('CINnMT')} {p.int(0, 99)}")
+    for i in range(p.int(0, 2)):
+        lines.append(f"e sp{n + i}.chr{n + i} {p.int(0, 20)} {p.int(1, 30)} {p.pick('+-')} {60 + p.int(0, 9)} {p.pick('CIMn')}")
+    text = "##maf version=1 scoring=multiz\n" + "\n".join(lines) + "\n\n"
+    fmt = p.pick(["maf", "bigmaf"])
+    target = lines[1].split()
+    harness.code(f"text = {text!r}", "alignment = next(Align.parse(io.StringIO(text), 'maf'))", "alignments = Alignments([alignment])", f"alignments.targets = [SeqRecord(Seq(None, length={target[5]}), id={target[1]!r})]",
+                 f"stream = {'tempfile.TemporaryFile()' if fmt == 'bigmaf' else 'io.StringIO()'}", f"Align.write(alignments, stream, {fmt!r})", "stream.seek(0)", f"back = next(Align.parse(stream, {fmt!r}))",
+                 "for x in (alignment, back):", "    print(x.annotations, [s.annotations for s in x.sequences])", imports=IMPORTS)
+    alignment = next(Align.parse(io.StringIO(text), "maf"))
+    data = Alignments([alignment])
+    data.targets = [SeqRecord(Seq(None, length=int(target[5])), id=target[1])]
+
+    def facts(x):
+        about = dict(x.annotations)
+        empty = [(r.id, len(r.seq), tuple(int(v) for v in part), status) for r, part, status in about.pop("empty", [])]
+        return {"score": x.score, "annotations": about, "empty lines": empty, "names": [s.id for s in x.sequences], "sequence annotations": [s.annotations for s in x.sequences], "rows": [str(x[i]) for i in range(len(x))],
+                "coordinates": x.coordinates.tolist()}
+
+    want = facts(alignment)
+    check(want["rows"] == rows, "The rows of a MAF block change when it is read", "maf block: rows", rows, want["rows"])
+    given = [x.split() for x in lines]
+    quality = {x[1]: x[2].replace("-", "") for x in given if x[0] == "q"}
+    status = {x[1]: (x[2], int(x[3]), x[4], int(x[5])) for x in given if x[0] == "i"}
+    got = [{s.id: s.annotations["quality"] for s in alignment.sequences if "quality" in s.annotations},
+           {s.id: tuple(s.annotations[k] for k in ("leftStatus", "leftCount", "rightStatus", "rightCount")) for s in alignment.sequences if "leftStatus" in s.annotations}]
+    check(got == [quality, status], "The quality or status lines of a MAF block are read wrong", "maf block: quality and status", [quality, status], got)
+    with (tempfile.TemporaryFile() if fmt == "bigmaf" else io.StringIO()) as stream:
+        Align.write(data, stream, fmt)
+        stream.seek(0)
+        found = facts(next(Align.parse(stream, fmt)))
+    for key, value in want.items():
+        check(found[key] == value, f"The {key} of a MAF block change when it is written as {fmt} and read back", f"{fmt} block: {key}", value, found[key])
+
+
+EXTRA = [test_sam_tags, test_bed_columns, test_maf_lines]
+
+
 def test_one_input(data: bytes) -> None:
     p = harness.Params(data)
-    kind, fmt = p.pick(MODES)
+    k = p.int(0, len(MODES) + len(EXTRA) - 1)
+    if k >= len(MODES):
+        harness.feature("extra", k)
+        EXTRA[k - len(MODES)](p)
+        return
+    kind, fmt = MODES[k]
     harness.feature("mode", kind, fmt)
     {"pairwise": test_pairwise, "multiple": test_multiple, "rewrite": test_rewrite}[kind](p, fmt)
     if p.remaining() and p.int(0, 3) == 3:  # after all other draws, so that saved inputs decode as before
@@ -653,7 +813,7 @@ def seeds():
     """Per format, short inputs (defaults) and long inputs with mixed bytes, so that every option of a writer has a seed."""
     short = [bytes([j * 37 % 256] * (8 + 5 * j)) for j in range(4)]
     mixed = [bytes((j * 53 + k * (2 * j + 7) + (k * k) % 11) % 256 for k in range(60 + 30 * j)) for j in range(8)]
-    return [fill + bytes([i]) for i in range(len(MODES)) for fill in short + mixed]
+    return [fill + bytes([i]) for i in range(len(MODES) + len(EXTRA)) for fill in short + mixed]
 
 
 if __name__ == "__main__":
