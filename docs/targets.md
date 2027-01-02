@@ -329,6 +329,8 @@ Every Scanpy target fuzzes the settings preset too (`scanpy-v1` and `scanpy-v2-p
 | `logfiles` | Elekta log files, iCOM streams and Monaco plan files written from a known delivery: every column, field, angle and opening |
 | `contours` | `merge_contours`: outlines stay on their image, enclose the same area, and the input does not change |
 | `electron_inserts` | the width of an insert vs the largest circle within it (Shapely), its length vs its area; perimeter to area of the ellipse; the factor model vs a smooth plane and vs models without one point |
+| `dicom_edits` | functions that write a changed DICOM dataset: `anonymise` gives every listed attribute at every depth its dummy value and changes nothing else; `pseudonymise` hides each value, gives one value one pseudonym and keeps the days between dates; new machine names and electron densities; extended CT series; sums of plan doses |
+| `deidentify` | the de-identification engine, which upstream runs through a pilot command and has not enabled in `pymedphys`, on edited files of upstream's synthetic collection: no name, identifier or comment of the patient comes out, pixels, doses and geometry stay, references between files still fit, dates move together. This target loads the engine without Atheris, because its tracing makes one run take half a minute |
 
 **scikit-bio**:
 
@@ -440,9 +442,10 @@ the same commit ([`biofuzz/programs.py`](../biofuzz/programs.py)). It counts bcf
 | `luts` | palettes (plain, segmented, by name), modality, VOI and presentation tables, windows and color conversion vs the formulas of PS3.3 and ITU-T T.871 |
 | `waveforms_overlays` | ECG samples in raw form and in their unit; overlay drawings, vs the arrays that were packed |
 | `fileset` | DICOMDIR file sets: the images, their patients, studies and series, and the files on the disk after adding, removing, writing, reading and copying |
-**PharmCAT**:
 | `tools` | `pydicom show`, private blocks of several makers, `leanread`, repair hooks, names from parts, the older pixel data handlers, pixel data from open files, strict validation, codes of structured reports, and the ways to walk, cut and list a data set |
 | `record_types` | DICOMDIR records of 27 kinds of files and of records that a user defines: type, level, elements and offsets, before and after the file set is read again |
+
+**PharmCAT**:
 
 PharmCAT is a Java program. `install.py` builds the jar of the commit under test and a small resident server next to it, because
 starting the jar takes about three seconds and a harness runs hundreds of patients. The fuzzer is steered by the drawn genes,
@@ -456,3 +459,4 @@ The samples and the independent caller are in [`harnesses/pharmgen.py`](../proje
 | `lowest_function` | DPYD and RYR1, the genes called from the function of single variants: the activity score and the phenotype of the report vs the two variants with the lowest function (per strand when the data is phased), the malignant hyperthermia variants of RYR1 first, and HapB3 read from its intronic variant |
 | `recommendations` | Gene results and drug recommendations for calls from another tool (`-po`): the phenotype, activity score and lookup key of a diplotype, phenotype or activity score, and every CPIC, DPWG and FDA recommendation of the report vs an independent lookup in PharmCAT's own guidance data |
 | `same_sample` | The same patient written in other ways: the chromosomes in another order, the two strands of phased data swapped, every ALT allele of the definition listed, a second patient in the file, one gene alone, and the three steps run one after another (`-matcher`, `-phenotyper -pi`, `-reporter -ri`) vs one run |
+| `reports` | The HTML and TSV reports vs the JSON report of the same run: genes, genotypes, phenotypes, scores and recommendations, also with `-rs`. `BatchPharmCAT` vs one run per patient, `MergeCalls` vs the reports of the patients, and the counts and frequencies of `CalcAlleleFrequencies` vs the merged table, also per group of patients |

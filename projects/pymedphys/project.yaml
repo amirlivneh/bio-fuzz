@@ -6,9 +6,14 @@ branch: main
 packages: [pymedphys]
 install:
   - pip install "pymedphys[user] @ git+https://github.com/pymedphys/pymedphys@{commit}"
+# One run of the de-identification engine takes seconds, so this target needs more time between new results.
+targets:
+  deidentify: {plateau_seconds: 3600, timeout: 120}
 known_issues: []
 # Seen while the checks were written (see docs/adding-a-project.md). "reported": upstream issues 2605 and 2346.
 known_when_written:
   - {match: "^wrong result: merge_contours: (area|image position)$", how: reported, targets: [contours]}
   - {match: "^wrong result: merge_contours: input unchanged$", how: local run, targets: [contours]}
   - {match: "^wrong result: parameterise_insert: width$", how: reported, targets: [electron_inserts]}
+  - {match: "^ValueError in .*pseudonymisation/strategy.py:_pseudonymise_DS", how: read, targets: [dicom_edits]}
+  - {match: "^UnboundLocalError in .*pseudonymisation/strategy.py:_pseudonymise_AS", how: read, targets: [dicom_edits]}
