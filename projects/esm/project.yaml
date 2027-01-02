@@ -58,4 +58,6 @@ known_when_written:
   - {match: "^wrong result: modified residues: from_mmcif$", how: local run, targets: [modified_residues]}
   - {match: "^wrong result: modified residues: from_pdb$", how: local run, targets: [modified_residues]}
   - {match: "^wrong result: msa formats: stockholm deletions$", how: local run, targets: [msa_formats]}
+  - {match: "^wrong result: stored: the complex stays$", how: read, targets: [complex]}
+  - {match: "^wrong result: stored: the chain stays$", how: read, targets: [structure]}
   - {match: "^wrong result: packed proteins: structures$", how: read, targets: [packed_proteins]}

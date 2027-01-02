@@ -104,9 +104,12 @@ def blob(p, chain, lines):
     harness.code(*lines, f"back = ProteinChain.from_blob(chain.to_blob(backbone_only={backbone_only}))",
                  imports=esmgen.IMPORTS)
     with harness.rejects(strict=True) as r:
+        count = int(chain.atom37_mask.sum())
         back = ProteinChain.from_blob(chain.to_blob(backbone_only=backbone_only))
     if not r.ok:
         return
+    harness.check(int(chain.atom37_mask.sum()) == count, "Storing only the backbone removes the side chains from the chain of the caller", check="stored: the chain stays", expected=count, got=int(chain.atom37_mask.sum()),
+                  why="The side chains are gone for every later step, and no message says so.")
     want = chain
     if backbone_only:  # to_blob keeps only N, CA, C
         mask = want.atom37_mask.copy()

@@ -163,6 +163,30 @@ def slicing(p, parts, pc, lines):
                   got=got.atom37_positions.shape[0], why=WHY)
 
 
+def stored(p, parts, pc, lines):
+    """Storing a complex leaves it alone; its JSON form, with a confidence per atom, reads back"""
+    import json
+
+    backbone_only, plain = p.bool(), p.bool()
+    if p.bool():
+        scores = np.where(pc.atom37_mask, np.round(np.linspace(0, 1, pc.atom37_mask.size), 3).reshape(pc.atom37_mask.shape), np.nan).astype(np.float32)
+        pc = dataclasses.replace(pc, atom37_confidence=scores)
+    mask, positions = pc.atom37_mask.copy(), pc.atom37_positions.copy()
+    harness.note("call", {"backbone_only": backbone_only, "json_serializable": plain, "confidence per atom": pc.atom37_confidence is not None})
+    harness.code(*lines, "before = int(complex.atom37_mask.sum())", f"complex.state_dict(backbone_only={backbone_only}, json_serializable={plain})", "print(before, int(complex.atom37_mask.sum()))", imports=IMPORTS)
+    state = pc.state_dict(backbone_only=backbone_only, json_serializable=plain)
+    harness.check(np.array_equal(pc.atom37_mask, mask) and np.array_equal(pc.atom37_positions, positions, equal_nan=True), "Storing only the backbone removes the side chains from the complex of the caller", check="stored: the complex stays",
+                  expected=int(mask.sum()), got=int(pc.atom37_mask.sum()), why="The side chains are gone for every later step, and no message says so.")
+    if plain:
+        state = json.loads(json.dumps(state))
+    back = ProteinComplex.from_state_dict(state)
+    want = mask & (np.arange(37) < 3) if backbone_only else mask
+    harness.check(back.sequence == pc.sequence and np.array_equal(back.atom37_mask, want), "A stored complex reads back with other atoms", check="stored: atoms", expected=int(want.sum()), got=int(back.atom37_mask.sum()), why=WHY)
+    harness.check(esmgen.close(back.atom37_positions[want], positions[want], rtol=2e-3, atol=2e-3), "A stored complex reads back with moved atoms", check="stored: coordinates", expected=positions[want], got=back.atom37_positions[want], why=WHY)
+    if pc.atom37_confidence is not None:
+        harness.check(back.atom37_confidence is not None and esmgen.close(back.atom37_confidence[want], scores[want], rtol=2e-3, atol=2e-3), "A stored complex loses the confidence of its atoms", check="stored: confidence per atom", expected=scores[want], got=None if back.atom37_confidence is None else back.atom37_confidence[want], why=WHY)
+
+
 def round_trip(p, parts, pc, lines):
     """A complex written out and read back is the same complex."""
     which = p.pick(["blob", "state_dict"])
@@ -335,7 +359,7 @@ def text(p, parts, pc, lines):
                       check="complex mmcif residues", expected=written, got=len(back), why=WHY)
 
 
-FUNCTIONS = [joining, iteration, slicing, round_trip, adjacency, scores, molecular, text]
+FUNCTIONS = [joining, iteration, slicing, round_trip, adjacency, scores, molecular, text, stored]
 
 
 def test_one_input(data: bytes) -> None:

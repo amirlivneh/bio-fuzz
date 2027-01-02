@@ -701,8 +701,52 @@ def residue_sites(p, model):
                   expected=[True] + [False] * length + [True], got=t.get_special_tokens_mask(encoded).tolist(), why=why)
 
 
+def tracks(p, model):
+    """Sampling of every track at once keeps what was given, and returns values of each track's own kind"""
+    length = p.int(2, 8)
+    item, kwargs = protein(p, length, masked=True)
+    chosen = [t for t in ("sequence", "structure", "secondary_structure", "sasa", "function") if p.int(0, 2)] or ["sasa"]
+    for track in ("secondary_structure", "sasa"):
+        if track in chosen and track not in kwargs:
+            kwargs[track] = "_" * length if track == "secondary_structure" else [None] * length
+    item = ESMProtein(**kwargs)
+    settings = dict(temperature=p.pick([1.0, 0.0, 0.7]), only_sample_masked_tokens=p.bool())
+    seed = p.int(0, 99)
+    harness.note("sampled tracks", {"tracks": chosen, **settings, "seed": seed})
+    harness.code(f"protein = ESMProtein(**{kwargs!r})", f"torch.manual_seed({seed})", "tokens = model.encode(protein)",
+                 f"config = SamplingConfig(**{{t: SamplingTrackConfig(**{settings!r}) for t in {chosen!r}}})", "out = model.forward_and_sample(tokens, config)")
+    t = tokenizers()
+    with harness.rejects(strict=True) as r, torch.no_grad():
+        tokens = model.encode(item)
+        if tokens.structure is None and "structure" in chosen:
+            tokens.structure = torch.full((length + 2,), t.structure.mask_token_id)
+            tokens.structure[0], tokens.structure[-1] = t.structure.bos_token_id, t.structure.eos_token_id
+        before = {k: None if getattr(tokens, k) is None else getattr(tokens, k).clone() for k in ("sequence", "structure", "secondary_structure", "sasa", "function", "residue_annotations")}
+        torch.manual_seed(seed)
+        out = model.forward_and_sample(tokens, SamplingConfig(**{k: SamplingTrackConfig(**settings) for k in chosen}))
+    if not r.ok:
+        return
+    new = out.protein_tensor
+    for name, old in before.items():
+        value = getattr(tokens, name)
+        harness.check((value is None) == (old is None) and (old is None or torch.equal(value, old)), "forward_and_sample changes the tokens of the caller", check=f"tracks: input {name}", expected=old, got=value, why=WHY)
+        if name not in chosen and name != "residue_annotations":
+            value = getattr(new, name)  # a track that was not given comes back filled with its default tokens
+            harness.check(old is None or (value is not None and torch.equal(value, old)), "forward_and_sample changes a track that it was not asked to sample", check=f"tracks: kept {name}", expected=old, got=value, why=WHY)
+    for name in ("sequence", "structure", "secondary_structure"):
+        if name in chosen and settings["only_sample_masked_tokens"] and before[name] is not None:
+            known = before[name] != getattr(t, name).mask_token_id
+            harness.check(torch.equal(getattr(new, name)[known], before[name][known]), "forward_and_sample changes a position that was not masked", check=f"tracks: unmasked {name}", expected=before[name].numpy(), got=getattr(new, name).numpy(), why=WHY)
+    if "sasa" in chosen:
+        value = new.sasa
+        inside = value[1:-1]
+        harness.check(value.shape == (length + 2,) and bool(((inside >= 0) | torch.isinf(inside)).all()), "A sampled surface area is negative or not a number", check="tracks: surface areas", expected="zero or more", got=value.numpy(), why=WHY)
+    if "function" in chosen:
+        harness.check(new.function.shape[0] == length + 2 and new.residue_annotations.shape[0] == length + 2, "The sampled annotations have another length than the protein", check="tracks: annotations", expected=length + 2, got=(tuple(new.function.shape), tuple(new.residue_annotations.shape)), why=WHY)
+
+
 FUNCTIONS = [batching, rigid, round_trip, generation, sampling, logits, structure_decoding, conversions,
-             annotations, residue_sites]
+             annotations, residue_sites, tracks]
 
 
 def test_one_input(data: bytes) -> None:

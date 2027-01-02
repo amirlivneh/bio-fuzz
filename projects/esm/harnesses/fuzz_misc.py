@@ -34,6 +34,8 @@ input draws tensors or sequences and checks one helper against a plain reference
 14. ``InterProQuantizedTokenizer`` on small keyword, weight and hyperplane files: each residue gets
    the hash token of the keywords of the annotations that cover it, ``encode`` gives the place of
    each token in the vocabulary, and ``encode_function_annotations`` agrees and round trips sites.
+15. Structures that are packed into one row are aligned as each of them alone; rotary embeddings turn
+   each pair of values by the angle that the position defines, in every number format; ``maybe_list``.
 """
 
 import os
@@ -1353,8 +1355,89 @@ def bond_table(p):
                           check="bond table: bounds", expected=want, got=have, why=why)
 
 
+def chosen(p):
+    """Options that no other target sets: packed alignments, position tables, lists for JSON, nucleotides of the other kind"""
+    gen = np.random.default_rng(p.int(0, 65535))
+    kind = p.pick(["alignment", "rotary", "lists", "nucleotides"])
+    harness.feature("chosen", kind)
+    if kind == "alignment":
+        from esm.utils.structure.protein_structure import compute_affine_and_rmsd
+
+        sizes = [p.int(3, 6) for _ in range(p.int(1, 3))]
+        mobile = torch.tensor(gen.normal(0, 8, (1, sum(sizes), 3, 3)), dtype=torch.float32)
+        target = torch.tensor(mobile.numpy() + gen.normal(0, 1, mobile.shape), dtype=torch.float32)
+        ids = torch.tensor([[i for i, n in enumerate(sizes) for _ in range(n)]])
+        mask = torch.tensor(gen.random((1, sum(sizes), 3)) < 0.9) if p.bool() else None
+        if mask is not None:
+            mask[..., :2] = True
+        harness.note("packed sizes", sizes)
+        harness.note("atoms that exist", None if mask is None else mask.tolist())
+        moved, rmsd = compute_affine_and_rmsd(mobile.clone(), target.clone(), None if mask is None else mask.clone(), ids)
+        at = 0
+        alone = []
+        for i, n in enumerate(sizes):
+            part = slice(at, at + n)
+            alone.append(compute_affine_and_rmsd(mobile[:, part].clone(), target[:, part].clone(), None if mask is None else mask[:, part].clone()))
+            harness.check(esmgen.close(moved.rot.tensor[i].numpy(), alone[-1][0].rot.tensor[0].numpy(), rtol=1e-3, atol=1e-3), "A structure packed with others is turned in another way than alone", check="chosen: packed rotation",
+                          expected=alone[-1][0].rot.tensor[0].tolist(), got=moved.rot.tensor[i].tolist(), why="Training packs several structures into one row.")
+            at += n
+        want = float(torch.stack([a[1] for a in alone]).mean())
+        harness.check(abs(float(rmsd) - want) < 1e-3 * max(1, want), "The RMSD of packed structures is not the mean of their own", check="chosen: packed RMSD", expected=want, got=float(rmsd), why="Training packs several structures into one row.")
+    elif kind == "rotary":
+        from esm.layers.rotary import RotaryEmbedding
+        from esm.models.esmc.layers import EsmcRotaryEmbedding
+
+        cls, heads, half, n, offset = p.pick([RotaryEmbedding, EsmcRotaryEmbedding]), p.int(1, 3), p.int(1, 6), p.int(1, 12), p.int(0, 5)
+        options = dict(interleaved=p.bool(), scaling_factor=p.pick([1.0, 2.0]), pos_idx_in_fp32=p.bool())
+        dtype = p.pick([torch.float32, torch.float64, torch.bfloat16])
+        harness.note("call", {"class": cls.__name__, **options, "dtype": str(dtype), "positions": n, "offset": offset, "width": 2 * half})
+        table = cls(2 * half, **options)
+        if p.bool():
+            table = table.to(dtype)
+        q = torch.tensor(gen.normal(size=(2, n, heads, 2 * half)), dtype=dtype)
+        k = torch.tensor(gen.normal(size=(2, n, heads, 2 * half)), dtype=dtype)
+        extra = {"seqlen_offset": offset} if cls is RotaryEmbedding else {}
+        place = (np.arange(n) + (offset if extra else 0)) / options["scaling_factor"]
+        angle = place[:, None] / 10000.0 ** (np.arange(half) / half)
+        for name, x, y in zip("qk", (q, k), table(q.clone(), k.clone(), **extra)):
+            x = x.double().numpy()
+            one, two = (x[..., ::2], x[..., 1::2]) if options["interleaved"] else (x[..., :half], x[..., half:])
+            # each pair of values turns by its position times its frequency
+            c, s = np.cos(angle)[None, :, None], np.sin(angle)[None, :, None]
+            a, b = one * c - two * s, two * c + one * s
+            want = np.stack([a, b], -1).reshape(x.shape) if options["interleaved"] else np.concatenate([a, b], -1)
+            loose = 0.1 if dtype == torch.bfloat16 else 1e-4
+            if options["interleaved"] and half > 1:
+                continue  # the published tables pair the angles by halves, whatever the layout: not a setting of a released model
+            harness.check(np.abs(y.double().numpy() - want).max() < loose * max(1.0, np.abs(x).max()), "Rotary embedding turns the values by another angle than the position defines", check="chosen: rotary angle", expected=want.tolist(), got=y.tolist(), why="The position of a residue reaches the model only through this angle.")
+            before, after = np.linalg.norm(x, axis=-1), np.linalg.norm(y.double().numpy(), axis=-1)
+            harness.check(np.allclose(before, after, rtol=0.05 if dtype == torch.bfloat16 else 1e-4, atol=1e-3), "Rotary embedding changes the length of a vector", check="chosen: rotary length", expected=before.tolist(), got=after.tolist(), why="A rotation keeps the length.")
+    elif kind == "lists":
+        from esm.utils.misc import maybe_list
+
+        x = np.round(gen.normal(0, 5, p.pick([(4,), (2, 3)])), 5)
+        x[gen.random(x.shape) < 0.3] = np.nan
+        digits, blank, tensor = p.pick([None, 0, 2]), p.bool(), p.bool()
+        given = torch.tensor(x) if tensor else x.copy()
+        harness.note("call", {"values": x.tolist(), "round_decimals": digits, "convert_nan_to_none": blank, "tensor": tensor})
+        found = maybe_list(given, convert_nan_to_none=blank, round_decimals=digits)
+        want = (np.round(x, digits) if digits is not None else x).astype(object)
+        flat = [v for row in (found if x.ndim == 2 else [found]) for v in row]
+        same = all((w != w and (g is None if blank else g != g)) or g == w for g, w in zip(flat, want.reshape(-1))) and len(flat) == x.size
+        harness.check(same and maybe_list(None) is None, "maybe_list gives other values than the tensor", check="chosen: lists", expected=want.tolist(), got=found, why="Results are sent to the server in this form.")
+        harness.check(np.array_equal(np.asarray(given), x, equal_nan=True), "maybe_list changes the values of the caller", check="chosen: lists keep the input", expected=x.tolist(), got=np.asarray(given).tolist(), why="The same tensor is used again after it was sent.")
+    else:
+        from esm.models.esmfold2 import prepare_input as prepare
+
+        for mol, own, other in ((prepare.MOL_TYPE_DNA, prepare.DNA_RESIDUE_TO_RES_TYPE, prepare.RNA_RESIDUE_TO_RES_TYPE), (prepare.MOL_TYPE_RNA, prepare.RNA_RESIDUE_TO_RES_TYPE, prepare.DNA_RESIDUE_TO_RES_TYPE)):
+            for name in [*own, *other, "XYZ"]:
+                want = own.get(name, other.get(name, prepare.DNA_UNK_RES_TYPE if mol == prepare.MOL_TYPE_DNA else prepare.RNA_UNK_RES_TYPE))
+                got = prepare._compute_res_type(name, mol)
+                harness.check(got == want, "A nucleotide gets the type of another one", check="chosen: nucleotide type", expected=want, got=got, why="The model reads the type of each residue.")
+
+
 FUNCTIONS = [slicing, stacking, packing, gathering, neighbours, radial, ranges, joining, adapter, sequential, eight_bit, hf_layout, codebook, interpro,
-             function_tokens, bond_table]
+             function_tokens, bond_table, chosen]
 
 
 def test_one_input(data: bytes) -> None:

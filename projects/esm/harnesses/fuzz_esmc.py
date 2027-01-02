@@ -550,7 +550,28 @@ def legacy(p, config, model):
                       check="legacy hidden layer", expected=want.numpy(), got=out.hidden_states.numpy(), why=WHY)
 
 
-FUNCTIONS = [padding, batching, packing, states, weights, backends, heads, pretrained, sae, legacy]
+def masks(p, config, model):
+    """Chain ids together with a mask equal chain ids with the padding marked; a tuple holds the same outputs"""
+    sizes = [p.int(1, 4) for _ in range(p.int(1, 3))]
+    extra, n = p.int(1, 3), sum(sizes)
+    ids = token_ids(p, config, n)
+    chain = [i for i, size in enumerate(sizes) for _ in range(size)]
+    harness.note("chains", sizes)
+    harness.note("padding", extra)
+    other = token_ids(p, config, extra)
+    marked = run(model, [ids + other], sequence_id=[chain + [-1] * extra], output_hidden_states=True)
+    both = run(model, [ids + other], mask=[[True] * n + [False] * extra], sequence_id=[chain + [len(sizes) - 1] * extra], output_hidden_states=True)
+    harness.check(allclose(marked.last_hidden_state[0, :n], both.last_hidden_state[0, :n]), "A mask together with chain ids gives another output than chain ids that mark the padding", check="masks: chain ids and mask",
+                  expected=marked.last_hidden_state[0, :n].numpy(), got=both.last_hidden_state[0, :n].numpy(), why=WHY)
+    plain = run(model, [ids], sequence_id=[chain]).last_hidden_state
+    harness.check(allclose(plain[0], both.last_hidden_state[0, :n]), "Padding reaches the residues of the last chain", check="masks: padding of the last chain", expected=plain[0].numpy(), got=both.last_hidden_state[0, :n].numpy(), why=WHY)
+    parts = run(model, [ids], sequence_id=[chain], output_hidden_states=True, return_dict=False)
+    whole = run(model, [ids], sequence_id=[chain], output_hidden_states=True)
+    harness.check(isinstance(parts, tuple) and len(parts) == 2 and torch.equal(parts[0], whole.last_hidden_state) and torch.equal(parts[1], whole.hidden_states), "The outputs as a tuple differ from the named outputs", check="masks: outputs as a tuple",
+                  expected="last_hidden_state, hidden_states", got=[tuple(x.shape) for x in parts], why=WHY)
+
+
+FUNCTIONS = [padding, batching, packing, states, weights, backends, heads, pretrained, sae, legacy, masks]
 
 
 def test_one_input(data: bytes) -> None:

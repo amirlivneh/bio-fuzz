@@ -604,7 +604,29 @@ def records(p):
                   expected=mc.metadata.chain_lookup, got=other.metadata.chain_lookup, why=why)
 
 
-FUNCTIONS = [building, mmcif, storage, scores, indexing, proteins, wrapper, damaged, atom_arrays, outputs, records]
+def unnamed(p):
+    """A complex without atom names, elements or hetero flags still writes every atom at its place"""
+    drawn = complex_(p)
+    if drawn is None:
+        return
+    import dataclasses
+
+    mc = drawn[0]
+    left_out = [k for k in ("atom_names", "atom_elements", "atom_hetero") if p.bool()] or ["atom_names"]
+    harness.note("left out", left_out)
+    bare = dataclasses.replace(mc, **{k: None for k in left_out})
+    harness.code(f"import dataclasses\nbare = dataclasses.replace(mc, **{{k: None for k in {left_out!r}}})", "back = MolecularComplex.from_mmcif(bare.to_mmcif())")
+    with harness.rejects(strict=True) as r:
+        text = bare.to_mmcif()
+        back = MolecularComplex.from_mmcif(text)
+    if not r.ok:
+        return
+    harness.check(list(back.sequence) == list(mc.sequence), "A complex without atom names is written with other residues", check="unnamed: residues", expected=list(mc.sequence), got=list(back.sequence), why=WHY)
+    want, got = np.sort(mc.atom_positions, axis=0), np.sort(back.atom_positions, axis=0)
+    harness.check(want.shape == got.shape and esmgen.close(got, want, rtol=0, atol=2e-3), "A complex without atom names is written with other atoms", check="unnamed: atoms", expected=want, got=got, why=WHY)
+
+
+FUNCTIONS = [building, mmcif, storage, scores, indexing, proteins, wrapper, damaged, atom_arrays, outputs, records, unnamed]
 
 
 def test_one_input(data: bytes) -> None:
