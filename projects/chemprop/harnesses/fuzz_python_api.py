@@ -35,6 +35,7 @@ from pathlib import Path
 from biofuzz import harness
 
 with harness.instrumented_imports("chemprop"):
+    from chemprop.uncertainty.estimator import UncertaintyEstimatorRegistry
     import numpy as np
     import pandas as pd
     import torch
@@ -355,6 +356,25 @@ def mode_models(p):
     want = ((None, atom_tasks * per_task, 2 if has_bond else None), (None, atom_tasks, 2 if has_bond else None))
     got = (mab_model.output_dimss, mab_model.n_taskss)
     check(got == want and mab_model.n_targetss[0] is None, "MolAtomBondMPNN reports other output sizes than its predictors", "atom and bond model sizes", want, got)
+
+    if "dirichlet" in kind:
+        return  # these estimators fail for every atom and bond model: the mab_cli target reports it
+    # the uncertainty of an atom and bond model comes from the same outputs as its predictions
+    name = {"regression": "none", "regression-mve": "mve", "regression-evidential": p.pick(["evidential-total", "evidential-epistemic", "evidential-aleatoric"]),
+            "multiclass": "classification"}.get(kind, kind)
+    full = [models.MolAtomBondMPNN(nn.MABBondMessagePassing(d_h=d_h, depth=2), nn.MeanAggregation() if p.bool() else None,
+                                   mol_predictor=None, atom_predictor=cls(n_tasks=atom_tasks, input_dim=d_h, hidden_dim=8, **extra),
+                                   bond_predictor=cls(n_tasks=1, input_dim=2 * d_h, hidden_dim=8, **extra)).eval() for _ in range(p.int(1, 2))]
+    mab_ds = data.MolAtomBondDataset([data.MolAtomBondDatapoint.from_smi(s) for s in smis])
+    mab_loader = data.build_dataloader(mab_ds, batch_size=64, shuffle=False, drop_last=False)
+    with torch.no_grad():
+        direct = [[torch.cat(part) for part in list(zip(*[m(b.bmg, b.V_d, b.E_d, b.X_d)[1:] for b in mab_loader]))] for m in full]
+    (_, *found), (_, *doubt) = UncertaintyEstimatorRegistry[name]()(mab_loader, full, trainer())
+    for where, values, spread, index in zip(("atom", "bond"), found, doubt, (0, 1)):
+        raw = torch.stack([d[index] for d in direct])
+        check(values.shape[1] == raw.shape[1] and bool(torch.isfinite(values).all()), f"The uncertainty estimator gives another number of {where}s than the model", f"uncertainty of {where}s: size", raw.shape[1], tuple(values.shape))
+        if kind in ("regression", "multiclass", "classification"):
+            check(bool(torch.allclose(values.reshape(raw.shape), raw, atol=1e-5)), f"The uncertainty estimator gives other predictions for the {where}s than the model", f"uncertainty of {where}s: predictions", raw, values)
 
 
 # --------------------------------------------------------------------------- pieces
