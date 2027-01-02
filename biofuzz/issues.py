@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -124,8 +125,21 @@ KIND_TEXT = {
 }
 
 
+READ_WAITS = (5, 20)  # seconds before the second and the third try of a read
+
+
+def _temporary(error: Exception) -> bool:
+    """Whether a read that failed like this can work a moment later: a cut connection or a GitHub outage."""
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code >= 500
+    return isinstance(error, (OSError, http.client.HTTPException))
+
+
 def github_api(repo: str, token: str, base: str = "https://api.github.com") -> Api:
-    """Calls to GitHub's REST API. Text for an issue or a comment is sent with quiet links (:mod:`biofuzz.links`)."""
+    """Calls to GitHub's REST API. Text for an issue or a comment is sent with quiet links (:mod:`biofuzz.links`).
+
+    A read that fails for a temporary reason is tried again. A write is not, because GitHub may have done it
+    before the connection broke, and a second try would then open a second issue."""
     def call(method: str, path: str, body: Optional[dict] = None):
         url = path if path.startswith("http") else f"{base}/repos/{repo}/{path}"
         if body and isinstance(body.get("body"), str):
@@ -138,9 +152,17 @@ def github_api(repo: str, token: str, base: str = "https://api.github.com") -> A
         req.add_header("X-GitHub-Api-Version", "2022-11-28")
         if data is not None:
             req.add_header("Content-Type", "application/json")
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            text = resp.read().decode()
-            return json.loads(text) if text else None
+        for wait in (*READ_WAITS, None) if method == "GET" else (None,):
+            try:
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    text = resp.read().decode()
+                break
+            except (OSError, http.client.HTTPException) as e:
+                if wait is None or not _temporary(e):
+                    raise
+                print(f"GitHub did not answer ({e!r}); trying again in {wait} s", flush=True)
+                time.sleep(wait)
+        return json.loads(text) if text else None
 
     return call
 

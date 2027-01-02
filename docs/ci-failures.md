@@ -72,6 +72,7 @@ so that the next check skips the run.
 | Many "out-of-memory" restarts on inputs of a few bytes | A damaged file gives a huge number of atoms, and the project makes room for them | The harness skips such a file (`promises_too_much`) |
 | `deploy` fails with "Artifact could not be deployed ... total size is less than 10GB" | GitHub Pages counts the size before compression. The coverage pages of all projects had 11.2 GB | `dashboard/build.py` removes unneeded markup from the pages and warns above 8.5 GB |
 | `bisect pharmcat` fails with HTTP 429 from Maven Central | The job installed a project that is tested as a release and has no commits to search | `bisect.yml` starts no job for a project with `release_command` |
+| `file-issues` fails with `RemoteDisconnected` or `IncompleteRead` while it lists the issues | GitHub closed the connection during one of many large reads | Reads are tried up to three times, writes are not (`READ_WAITS` in `biofuzz/issues.py`) |
 
 Add a row for each new cause.
 
