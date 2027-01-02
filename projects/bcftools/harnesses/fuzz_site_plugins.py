@@ -328,6 +328,8 @@ def join(p, rng, folder) -> None:
         out = folder.run("concat", "--no-version", "-a", *p.pick([["-D"], ["-d", "exact"]]), *files)
         want = [line(r) for r in v.records if any(r in part for part in parts)]
     got = lines(bg.read(out))
+    if how == "duplicates":  # a chromosome that the first file does not have comes after the others, which the format allows
+        got.sort(key=lambda x: x[0])
     folder.check(want == got, f"bcftools concat loses or changes lines ({how})", check=f"concat: {how}", expected=want, got=got, why=WHY, show=SITES)
 
 
@@ -337,7 +339,10 @@ def correlation(a: list[int], b: list[int]) -> float:
 
 
 def linked(p, rng, folder) -> None:
-    """How strongly the genotypes of two sites go together: r2, Lewontin's D' and the estimate of Ragsdale and Gravel (2019)."""
+    """How strongly the genotypes of two sites go together: r2, Lewontin's D' and the estimate of Ragsdale and Gravel (2019).
+
+    D' is D divided by the largest value of the same sign that the allele frequencies allow, so it is never negative.
+    """
     size = p.int(6, 20)
     v = drawn(p, rng, size, (3, 9), alts=1, kinds=("snp",))
     base = [[rng.random() < 0.5, rng.random() < 0.5] for _ in range(size)]
@@ -362,11 +367,11 @@ def linked(p, rng, folder) -> None:
             n = [[sum(x == i and y == m for x, y in zip(a, b)) for m in range(3)] for i in range(3)]
             rd = ((n[0][0] + n[0][1] / 2 + n[1][0] / 2 + n[1][1] / 4) * (n[1][1] / 4 + n[1][2] / 2 + n[2][1] / 2 + n[2][2])
                   - (n[0][1] / 2 + n[0][2] + n[1][1] / 4 + n[1][2] / 2) * (n[1][0] / 2 + n[1][1] / 4 + n[2][0] + n[2][1] / 2)) / (size * (size + 1))
-            for name, x in zip(best, (cor * cor, max(-1.0, min(1.0, d / most)), rd)):
+            for name, x in zip(best, (cor * cor, min(1.0, abs(d) / most), rd)):
                 best[name] = x if best[name] is None else max(best[name], x)
         for name in best:
             value = bg.number(got[k].info.get(name, "."))
-            folder.check(value is not None and abs(value - best[name]) < 2e-3, f"bcftools +prune -a {name} writes a wrong value at {got[k].chrom}:{got[k].pos}", check=f"prune: {name}", expected=best[name], got=value, why="Studies use these values to keep variants that are independent of each other.", show="[[f[1], f[7]] for f in " + bg.ROWS + "]")
+            folder.check(value is not None and abs(value - best[name]) < 2e-3, f"bcftools +prune -a {name} writes a wrong value at {got[k].chrom}:{got[k].pos}", check=f"prune: {name}", expected=float(f"{best[name]:.6g}"), got=value, why="Studies use these values to keep variants that are independent of each other.", show=f"float(dict(x.split('=') for x in {bg.ROWS}[{k}][7].split(';'))[{name!r}])")
     limit = p.pick([0.2, 0.5, 0.8])
     out = folder.run("+prune", "--no-version", "-w", near, "-m", f"r2={limit}", "in.vcf")
     kept: list[int] = []
@@ -424,7 +429,8 @@ def crowded(p, rng, folder) -> None:
         kept = [[r for r in rows if r.id in got] for rows in where]
         # the manual promises at most N sites in every window; which windows are looked at is not described
         crowd = max((sum(a.pos <= x.pos < a.pos + window for x in rows) for rows in kept for a in rows), default=0)
-        folder.check(crowd <= most, "bcftools +prune -n leaves more sites in a window than asked for", check=f"prune: -n with -N {'1st' if way == 'first' else 'maxAF'}", expected=f"at most {most}", got=crowd, why=WHY, show=SITES)
+        folder.check(crowd <= most, "bcftools +prune -n leaves more sites in a window than asked for", check=f"prune: -n with -N {'1st' if way == 'first' else 'maxAF'}", expected=f"at most {most}", got=crowd, why=WHY,
+                     show=f"max(sum(a[0] == x[0] and 0 <= int(x[1]) - int(a[1]) < {window} for x in sites) for sites in [{bg.ROWS}] for a in sites)")
 
 
 def reach(r: bg.Record) -> tuple[int, int]:
@@ -442,9 +448,11 @@ def overlaps(p, rng, folder) -> None:
             v.records.insert(v.records.index(r) + 1, other)
     for r, q in zip(v.records, rng.sample(range(1, 999), len(v.records))):
         r.qual = str(q)
-    folder.write("in.vcf", v.text())
     way = p.pick(["dup", "overlap", "min(QUAL)"])
     mark, reverse = p.bool(), way != "min(QUAL)" and p.bool()
+    if way == "min(QUAL)" and p.bool():
+        v.records = [r for r in v.records if r.chrom == v.records[0].chrom]
+    folder.write("in.vcf", v.text())
     harness.feature("overlaps", way, mark, reverse)
     out = folder.run("+remove-overlaps", "--no-version", "-m", way, *(["-M", "HIT"] if mark else []), *(["--reverse"] if reverse else []), "in.vcf")
     records = bg.read(out).records
@@ -468,9 +476,22 @@ def overlaps(p, rng, folder) -> None:
     if way != "dup" and any(near(a, b) and not touch(a, b) for a in v.records for b in v.records):
         return
     first = {r.id for r in v.records if r.chrom == v.records[0].chrom}
-    show = SITES if not mark else "[[f[2], f[7]] for f in " + bg.ROWS + "]"
-    for part, name in ((first, ""), ({r.id for r in v.records} - first, " after the first chromosome")):
-        folder.check(want & part <= hit and hit & part <= most, f"bcftools +remove-overlaps -m '{way}' finds the wrong sites{name}", check=f"remove-overlaps: {way}{name}", expected=sorted(want & part), got=sorted(hit & part), why=WHY, show=show)
+    everything = {r.id for r in v.records}
+    parts = [(first, ""), (everything - first, " after the first chromosome")]
+    if way == "min(QUAL)":
+        # sites after the first chromosome fail because their overlaps are not found, which the check of "overlap" reports
+        parts = parts[:1]
+        if first == everything:
+            last: list = []  # the sites at the end of the file that overlap each other
+            for r in v.records:
+                last = [*last, r] if any(near(x, r) for x in last) else [r]
+            end = {r.id for r in last}
+            parts = [(first - end, ""), (end, " at the end of the file")]
+    marked = " if 'HIT' in f[7]" if mark else ""
+    shown = f"{{f[2] for f in {bg.ROWS}{marked}}}"
+    for part, name in parts:
+        folder.check(want & part <= hit and hit & part <= most, f"bcftools +remove-overlaps -m '{way}' finds the wrong sites{name}", check=f"remove-overlaps: {way}{name}", expected=sorted(want & part), got=sorted(hit & part), why=WHY,
+                     show=f"[x for x in {sorted(part)} if x {'in' if mark != reverse else 'not in'} {shown}]")
 
 
 def homozygous(p, rng, folder) -> None:

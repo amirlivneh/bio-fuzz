@@ -17,6 +17,8 @@ from biofuzz import harness
 MODES = ["change", "ploidy", "strand", "fasta", "dosage", "compare", "groups", "phase", "imputed", "census"]
 WHY = "These plugins prepare the genotypes of a study. A changed genotype or a wrong count gives a wrong result without a message."
 CALLS = "[[int(f[1]), f[3], f[4], [s.split(':')[0] for s in f[9:]]] for f in " + bg.ROWS + "]"
+SORTED = "[[int(f[1]), f[3], f[4], ['/'.join(sorted(s.split(':')[0].replace('|', '/').split('/'))) for s in f[9:]]] for f in " + bg.ROWS + "]"
+NAMED = "[[int(f[1]), f[3], f[4], [[{'0': 'ref', '1': 'alt'}.get(a) for a in s.split(':')[0].replace('|', '/').split('/')] for s in f[9:]]] for f in " + bg.ROWS + "]"
 ORDINARY = ["snp", "snp", "mnp", "del", "ins"]
 
 
@@ -146,7 +148,7 @@ def ploidy(p, rng, folder) -> None:
         want.append([r.pos, r.ref, ",".join(r.alts), row])
     got = [[r.pos, r.ref, ",".join(r.alts), ["/".join(sorted(s["GT"].replace("|", "/").split("/"))) for s in r.samples]] for r in bg.read(out).records]
     name = "missing2ref" if how in ("missing", "major") else "fixploidy"
-    folder.check(want == got, f"bcftools +{name} writes the wrong genotypes", check=f"{name}: {how}", expected=want, got=got, why=WHY, show=CALLS)
+    folder.check(want == got, f"bcftools +{name} writes the wrong genotypes", check=f"{name}: {how}", expected=want, got=got, why=WHY, show=SORTED)
 
 
 AMBIGUOUS = ({"A", "T"}, {"C", "G"})
@@ -215,7 +217,7 @@ def strand(p, rng, folder) -> None:
     out = folder.run("+fixref", "--no-version", "in.vcf", "--", "-f", "ref.fa", "-m", mode)
     got = [[r.pos, r.ref, r.alts[0], [[None if a is None else ("ref", "alt")[a] for a in bg.genotype(s["GT"])] for s in r.samples]] for r in bg.read(out).records]
     name = "haploid lines" if any(len(gt(r, 0)) == 1 for r in v.records) else f"-m {mode}"
-    folder.check(want == got, f"bcftools +fixref -m {mode} gives wrong alleles or genotypes", check=f"fixref: {name}", expected=want, got=got, why=WHY, show=CALLS)
+    folder.check(want == got, f"bcftools +fixref -m {mode} gives wrong alleles or genotypes", check=f"fixref: {name}", expected=want, got=got, why=WHY, show=NAMED)
 
 
 def fasta(p, rng, folder) -> None:
@@ -347,7 +349,8 @@ def groups(p, rng, folder) -> None:
     if rare:
         line = [x for x in folder.stderr.splitlines() if x.startswith("max_AC")]
         got = [int(x) for x in line[0].split("\t")[4].split(",")] if line else None
-        folder.check(got == total, f"bcftools +contrast -f {rare} counts other rare alleles than asked for", check=f"contrast: -f as {'a frequency' if isinstance(rare, float) else 'a count'}", expected=total, got=got, why=WHY, show="done.stderr")
+        folder.check(got == total, f"bcftools +contrast -f {rare} counts other rare alleles than asked for", check=f"contrast: -f as {'a frequency' if isinstance(rare, float) else 'a count'}", expected=total, got=got, why=WHY,
+                     show="[int(x) for line in done.stderr.splitlines() if line.startswith('max_AC') for x in line.split('\\t')[4].split(',')]")
 
 
 def fisher(a: int, b: int, c: int, d: int) -> float:

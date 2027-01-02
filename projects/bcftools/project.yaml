@@ -44,7 +44,7 @@ known_when_written:
   - {match: "^wrong result: concat: -G with BCF$", how: local run, targets: [site_plugins]}
   - {match: "^wrong result: remove-overlaps: overlap after the first chromosome$", how: local run, targets: [site_plugins]}
   - {match: "^wrong result: remove-overlaps: min\\(QUAL\\)$", how: local run, targets: [site_plugins]}
-  - {match: "^wrong result: remove-overlaps: min\\(QUAL\\) after the first chromosome$", how: local run, targets: [site_plugins]}
+  - {match: "^wrong result: remove-overlaps: min\\(QUAL\\) at the end of the file$", how: read, targets: [site_plugins]}
   # Seen on the same commit, 2027-01-02, second pass.
   - {match: "^wrong result: filter: query of a function without values$", how: local run, targets: [filter]}
   - {match: "^wrong result: filter: values of the genotype$", how: local run, targets: [filter]}
