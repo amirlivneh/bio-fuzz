@@ -165,6 +165,7 @@ input, or a bug that only empty, tiny or contrived input shows. These causes wer
 | The model gives a new item the place after the last one, but the project takes the first free place | Follow the rule of the format. See `place` in `projects/pydicom/harnesses/fuzz_dataset_edit.py` |
 | The test puts an element at the end of a file, but the format puts another one after it, such as the digital signatures after the pixel data of a DICOM file | Compare in the order of the format, and expect nothing after the point where the documentation says that reading stops. See `in_order` in `projects/pydicom/harnesses/fuzz_file_roundtrip.py` |
 | One slow file opens two hang issues, because the reader runs several loops over the same number from the file and the timer stops in any of them: the number of sequences in a PHYLIP header | Name the hang after the reader. See `READER_STEPS` in `biofuzz/harness.py` |
+| The test plants a strong signal in random data and expects it to win, but in a few cells another gene separates the groups better by chance | When the planted answer does not win, compare with the same statistic from another library. See `top_gene` in `projects/scanpy/harnesses/fuzz_marker_groups.py` |
 
 The daily review closes such issues and fixes their harness: [Reviewing new issues](issue-review.md).
 

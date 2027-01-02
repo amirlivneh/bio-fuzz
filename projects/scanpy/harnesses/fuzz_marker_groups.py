@@ -11,6 +11,7 @@ import warnings
 import numpy as np
 import pandas as pd
 import scipy.sparse as sp
+from scipy import stats
 
 from biofuzz import harness
 
@@ -22,6 +23,23 @@ warnings.filterwarnings("ignore")
 sc.settings.verbosity = 0
 IMPORTS = ["import numpy as np", "import pandas as pd", "import scanpy as sc", "import scipy.sparse as sp"]
 METHODS = ["t-test", "t-test_overestim_var", "wilcoxon", "logreg", "logreg", "wilcoxon_illico"]
+
+
+def top_gene(adata, name: str, found: str, method: str, reference: str | None) -> str:
+    """The gene with the highest statistic of SciPy for one group, against the reference or all other cells.
+
+    Returns ``found`` when that gene shares the highest statistic.
+    """
+    X = adata.X.toarray() if sp.issparse(adata.X) else np.asarray(adata.X)
+    X, group = X.astype("float64"), np.asarray(adata.obs["group"]).astype(str)
+    cells, others = X[group == name], X[group == reference if reference else group != name]
+    if method.startswith("wilcoxon"):
+        score = stats.mannwhitneyu(cells, others, method="asymptotic").statistic
+    else:  # t-test_overestim_var divides the variance of the other cells by the size of the group
+        size = len(cells) if method == "t-test_overestim_var" else len(others)
+        score = stats.ttest_ind_from_stats(cells.mean(0), cells.std(0, ddof=1), len(cells), others.mean(0), others.std(0, ddof=1), size, equal_var=False).statistic
+    best, genes = np.nanmax(score), [str(g) for g in adata.var_names]
+    return found if score[genes.index(found)] >= best - 1e-5 * abs(best) else genes[int(np.nanargmax(score))]
 
 
 def test_one_input(data: bytes) -> None:
@@ -66,6 +84,9 @@ def test_one_input(data: bytes) -> None:
     table = space["adata"].uns["rank_genes_groups"]["names"]
     first = {name: str(table[name][0]) for name in table.dtype.names}
     want = {name: f"marker_{name}" for name in first}
+    if first != want and method != "logreg":
+        # By chance, another gene can separate two groups of ten cells better than the marker does.
+        want = {name: top_gene(space["adata"], name, first[name], method, kw.get("reference")) for name in first}
     two = method == "logreg" and len(kw.get("groups", names)) == 2
     harness.check(first == want, "logreg with two groups lists the genes of the second group under the name of the first" if two else f"rank_genes_groups ({method}) does not put the marker gene of a group first",
                   check="marker genes: logreg, two groups" if two else "marker genes", expected=want, got=first,
