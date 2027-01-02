@@ -16,7 +16,7 @@ def test_pairs_are_read():
 
 
 def test_the_line_is_written_once_kept_and_taken_away():
-    line = known.block([("org/demo", 5, False, False), ("org/other", 6, True, False)], "org/demo")
+    line = known.block([known.Report("org/demo", 5), known.Report("org/other", 6, pull=True)], "org/demo")
     text = known.write(TEXT, line)
     assert text == (f"<!-- biofuzz-format: 2 -->\n{TOP}\n\n<!-- biofuzz-known:start -->\n**Known upstream:** [issue #5]({WEB}/org/demo/issues/5), "
                     f"[other pull request #6]({WEB}/org/other/pull/6).\n<!-- biofuzz-known:end -->\n\n### What goes wrong\n\nx\n")
@@ -27,7 +27,7 @@ def test_the_line_is_written_once_kept_and_taken_away():
 
 def test_only_open_reports_are_linked():
     tracker = {n: {"number": n, "body": TEXT, "labels": [{"name": "project: demo"}]} for n in (1, 2, 3)}
-    tracker[3]["body"], tracker[3]["labels"] = known.write(TEXT, known.block([("org/demo", 5, False, False)], "org/demo")), [
+    tracker[3]["body"], tracker[3]["labels"] = known.write(TEXT, known.block([known.Report("org/demo", 5)], "org/demo")), [
         {"name": "project: demo"}, {"name": known.LABEL}]
     sent = []
 
@@ -49,7 +49,7 @@ def test_only_open_reports_are_linked():
 
 
 def test_our_own_reports_get_their_own_label():
-    issue = {"number": 1, "body": known.write(TEXT, known.block([("org/demo", 5, False, False)], "org/demo")),
+    issue = {"number": 1, "body": known.write(TEXT, known.block([known.Report("org/demo", 5)], "org/demo")),
              "labels": [{"name": "project: demo"}, {"name": known.LABEL}]}
     reports = {"issues/5": {"state": "open", "user": {"login": "me"}},
                "issues/6": {"state": "open", "user": {"login": "other"}, "pull_request": {}}}
@@ -65,7 +65,7 @@ def test_our_own_reports_get_their_own_label():
 
 
 def test_a_renewed_text_keeps_the_link():
-    line = known.block([("org/demo", 5, False, False)], "org/demo")
+    line = known.block([known.Report("org/demo", 5)], "org/demo")
     finding = {"target": "io", "kind": "crash", "signature": "KeyError in demo/a.py:f", "exception": "KeyError", "message": "k",
                "input_b64": "AA==", "hits": 1}
     report = {"project": "demo", "repo": "https://github.com/org/demo", "upstream_commit": "a" * 40,
@@ -84,3 +84,54 @@ def test_a_renewed_text_keeps_the_link():
 
         issues.file_issues(report, api)
         assert bodies and line in bodies[-1] and "Not filed upstream" not in bodies[-1]
+
+
+MERGE, OLD, NEW = "a" * 40, "b" * 40, "c" * 40
+
+
+def refreshed(reports, body=TEXT, labels=(), last_seen=OLD, base="main"):
+    """The lines and the labels of an issue that links to pull requests 5 and 6 of org/demo, after a refresh."""
+    line = known.block([known.Report("org/demo", n, pull=True) for n in reports], "org/demo")
+    names = {"project: demo", known.LABEL, *labels}
+    issue = {"number": 1, "body": known.write(body, line) + f"\n- Last seen: [run](x) at demo commit [`b`]({WEB}/org/demo/commit/{last_seen})\n"}
+
+    def api(method, path, body):
+        if method == "GET":
+            data = {**issue, "labels": [{"name": n} for n in sorted(names)]}
+            return [data] if path.startswith("issues?") else data
+        if method == "PATCH" and path == "issues/1":
+            issue.update(body)
+        elif method == "POST" and path == "issues/1/labels":
+            names.update(body["labels"])
+        elif method == "DELETE":
+            names.remove(path.rsplit("/", 1)[1])
+
+    def upstream(method, path, body):
+        if path.startswith("issues/"):
+            return reports[int(path[7:])]
+        if path.startswith("pulls/"):
+            return {"merge_commit_sha": MERGE, "base": {"ref": base, "repo": {"default_branch": "main"}}}
+        return {"status": {OLD: "behind", NEW: "ahead", "main": "diverged"}[path.split("...")[1].split("?")[0]]}
+
+    assert known.refresh(api, lambda repo: upstream, {"demo": "org/demo"}.get, "me", pause=0) == []
+    return known._BLOCK.search(issue["body"]).group(0).strip().splitlines()[1:-1], names & known.LOOKS.keys()
+
+
+MERGED = {"state": "closed", "pull_request": {"merged_at": "2027-01-02T08:12:12Z"}}
+PR5, PR6 = (f"[pull request #{n}]({WEB}/org/demo/pull/{n})" for n in (5, 6))
+
+
+def test_a_merge_changes_the_line_and_the_label():
+    assert refreshed({5: MERGED}) == ([f"**Fixed upstream by:** {PR5} (merged 2027-01-02). bio-fuzz has not confirmed the fix yet."], set())
+    assert refreshed({5: MERGED, 6: {"state": "open", "pull_request": {}}}, labels=[issues.STALE_LABEL]) == (
+        [f"**Fixed upstream by:** {PR5} (merged 2027-01-02). The saved input no longer fails.", "", f"**Known upstream:** {PR6}."], {known.LABEL})
+
+
+def test_a_merge_that_did_not_help_is_not_called_a_fix():
+    assert refreshed({5: MERGED}, last_seen=NEW) == (
+        [f"**Merged upstream, but the bug still occurred afterwards:** {PR5} (merged 2027-01-02)."], set())
+    assert refreshed({5: MERGED}, base="feature") == ([f"**Known upstream:** {PR5} (merged into `feature` only)."], {known.LABEL})
+
+
+def test_a_report_closed_without_a_merge_loses_the_label():
+    assert refreshed({5: {"state": "closed", "pull_request": {"merged_at": None}}}) == ([f"**Closed upstream:** {PR5} (not merged)."], set())

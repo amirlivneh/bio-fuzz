@@ -373,8 +373,10 @@ def cmd_known_upstream(a) -> int:
     """Label issues whose bug has an open report upstream, and link to it (see biofuzz.known)."""
     repos = {p.name: p.repo.removesuffix(".git").split("github.com/")[1] for p in all_projects()}
     token = issues.token_from_env()
-    refused = known.mark(_api(a), lambda repo: issues.github_api(repo, token), repos.__getitem__,
-                         known.parse(" ".join(a.pairs)), a.repo.split("/")[0], pause=a.pause, dry_run=a.dry_run)
+    args = (_api(a), lambda repo: issues.github_api(repo, token), repos.__getitem__)
+    owner, options = a.repo.split("/")[0], {"pause": a.pause, "dry_run": a.dry_run}
+    pairs = known.parse(" ".join(a.pairs))
+    refused = known.mark(*args, pairs, owner, **options) if pairs else known.refresh(*args, owner, **options)
     if refused:
         print("refused: " + " ".join(f"#{n}" for n in refused))
     return 1 if refused else 0
@@ -457,7 +459,7 @@ def main(argv=None) -> int:
     s.set_defaults(fn=cmd_refile_issues, dry_run=False)
 
     s = sub.add_parser("known-upstream", help="label issues whose bug has an open issue or pull request upstream, and link to it")
-    s.add_argument("pairs", nargs="+", help="ISSUE:NUMBER[,NUMBER...]; owner/repo#NUMBER for another repository; ISSUE:none takes the mark away")
+    s.add_argument("pairs", nargs="*", help="none: read the reports of all marked issues again. ISSUE:NUMBER[,NUMBER...]; owner/repo#NUMBER for another repository; ISSUE:none takes the mark away")
     s.add_argument("--repo", required=True)
     s.add_argument("--pause", type=float, default=5.0, help="seconds between two edits")
     s.add_argument("--dry-run", action="store_true")

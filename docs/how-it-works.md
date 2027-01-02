@@ -272,7 +272,7 @@ an issue can also move to `upstream-candidate`, `reported-upstream` or `fixed-up
 
 `known-upstream` says that somebody else has an open upstream issue or pull request for the same bug.
 `submitted-upstream` says that the owner of this repository has one. The text of the issue links to it. The review sets
-the labels and the link with the `known-upstream` workflow ([how](issue-review.md#look-for-an-upstream-report)).
+the labels and the link with the `known-upstream` workflow ([how](issue-review.md#look-for-an-upstream-report)), which also follows merges.
 
 ## No traces on upstream pages
 

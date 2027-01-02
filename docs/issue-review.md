@@ -104,6 +104,12 @@ matter whether the report came before the bio-fuzz issue.
 Do not set the label or write the line by hand. Never comment on, react to or link from an upstream page. Closed
 reports do not count: check whether they fixed the bug.
 
+Every three hours the workflow reads the linked reports again. When a pull request is merged, the issue says "Fixed
+upstream by" and the label goes, unless another report is still open. When fuzzing saw the bug on code that has the
+merged change, the issue says so instead: then the merge did not fix this bug, or only a part of it. Such an issue is
+worth a new search. A merge alone is no reason to close an issue: run its script first
+([how](#issues-that-closed-as-fixed)).
+
 ## Fix the harness
 
 * Change the harness, not the list of issues: narrow the input, correct the reference, or set the tolerance from

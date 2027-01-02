@@ -1,15 +1,18 @@
 # Mark issues whose bug has an open issue or pull request upstream: the label known-upstream
 # (somebody else opened it) or submitted-upstream (the owner of this repository did), and a link in the text that adds no
 # "mentioned this" entry to the upstream page (biofuzz/known.py). The issue review starts this.
+# Every three hours it reads the linked reports again: after a merge, the issue says "Fixed upstream by".
 
 name: known-upstream
 
 on:
+  schedule:
+    - cron: "37 */3 * * *"
   workflow_dispatch:
     inputs:
       pairs:
-        description: "ISSUE:NUMBER[,NUMBER...] separated by spaces, such as 2729:2346,2527. owner/repo#NUMBER for another repository, ISSUE:none to take the mark away"
-        required: true
+        description: "ISSUE:NUMBER[,NUMBER...] separated by spaces, such as 2729:2346,2527. owner/repo#NUMBER for another repository, ISSUE:none to take the mark away. Empty: read the reports of all marked issues again"
+        default: ""
       dry_run:
         description: Only check, and list what would change
         type: boolean
@@ -19,7 +22,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: known-upstream
+  # A newer waiting run replaces an older one of its group. Runs with pairs must all happen.
+  group: known-upstream-${{ inputs.pairs && github.run_id || 'refresh' }}
 
 jobs:
   mark:
