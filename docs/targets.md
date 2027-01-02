@@ -420,6 +420,8 @@ the same commit ([`biofuzz/programs.py`](../biofuzz/programs.py)). It counts bcf
 | `stats` | `stats`, `gtcheck`, `+smpl-stats`, `+mendelian2`, `+trio-stats` and `+fill-tags` vs the same counts in Python |
 | `convert` | HAP, LEGEND and GEN files and back, `+tag2tag`, `+setGT`, and `view` with some of the samples and alleles |
 | `reads` | `mpileup` counts with quality limits and flags vs the drawn reads; `call` gives the known genotypes and indels for error-free reads |
+| `genotype_plugins` | Plugins that change or count genotypes, such as `+setGT`, `+fixploidy`, `+fixref`, `+missing2ref`, `+dosage`, `+isecGT` and `+contrast`, vs the same rules in Python |
+| `site_plugins` | `+split-vep`, `+split`, `+scatter`, `+prune`, `+remove-overlaps`, `+variant-distance`, `roh`, `index`, `reheader`, and `concat` of phased and unphased pieces |
 
 **pydicom**:
 

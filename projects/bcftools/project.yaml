@@ -20,6 +20,8 @@ targets:
   stats: {plateau_seconds: 1800, timeout: 120}
   convert: {plateau_seconds: 1800, timeout: 120}
   reads: {plateau_seconds: 1800, timeout: 120}
+  genotype_plugins: {plateau_seconds: 1800, timeout: 120}
+  site_plugins: {plateau_seconds: 1800, timeout: 120}
 known_issues: []
 known_when_written:
   # Seen in random files on bcftools 552ac1d before this project was added.
@@ -32,3 +34,14 @@ known_when_written:
   - {match: "^wrong result: smpl-stats: haploid genotypes$", how: local run, targets: [stats]}
   - {match: "^wrong result: convert: missing genotypes in a gen file$", how: local run, targets: [convert]}
   - {match: "^wrong result: convert: missing genotypes of a haploid chromosome$", how: local run, targets: [convert]}
+  # Seen on the same commit, 2027-01-02.
+  - {match: "^wrong result: fixref: haploid lines$", how: local run, targets: [genotype_plugins]}
+  - {match: "^wrong result: fixploidy: table$", how: local run, targets: [genotype_plugins]}
+  - {match: "^wrong result: contrast: -f as a frequency$", how: local run, targets: [genotype_plugins]}
+  - {match: "^wrong result: prune: LD$", how: local run, targets: [site_plugins]}
+  - {match: "^wrong result: prune: count without samples$", how: local run, targets: [site_plugins]}
+  - {match: "^wrong result: prune: -n with -N maxAF$", how: local run, targets: [site_plugins]}
+  - {match: "^wrong result: concat: -G with BCF$", how: local run, targets: [site_plugins]}
+  - {match: "^wrong result: remove-overlaps: overlap after the first chromosome$", how: local run, targets: [site_plugins]}
+  - {match: "^wrong result: remove-overlaps: min\\(QUAL\\)$", how: local run, targets: [site_plugins]}
+  - {match: "^wrong result: remove-overlaps: min\\(QUAL\\) after the first chromosome$", how: local run, targets: [site_plugins]}
