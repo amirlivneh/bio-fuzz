@@ -113,6 +113,34 @@ def pairs(p, gen):
         equal(dm.condensed_form(), squareform(data), "condensed_form differs from SciPy", "matrix condensed_form", WHY)
 
 
+def rebuilt(p, gen):
+    """A matrix built from another matrix, with other names or another diagonal"""
+    old, data, names = draw(p, gen)
+    triangle = bool(np.allclose(data, data.T))
+    kinds = {"PairwiseMatrix": PairwiseMatrix}
+    if triangle:
+        kinds["SymmetricMatrix"] = SymmetricMatrix
+        if not np.diag(data).any():
+            kinds["DistanceMatrix"] = DistanceMatrix
+    kind = p.pick(list(kinds))
+    options, want = {}, data.copy()
+    if p.bool():
+        names = [f"new{i}" for i in range(len(names))]
+        options["ids"] = names
+    if kind != "PairwiseMatrix":
+        options["condensed"] = harness.setting("condensed", p.bool(), False)
+        if kind == "SymmetricMatrix" and getattr(old, "_flags", {}).get("CONDENSED") and p.bool():  # refused for a full matrix
+            value = np.round(gen.random(len(names)), 3)
+            options["diagonal"] = value
+            np.fill_diagonal(want, value)
+    harness.setting("built from", type(old).__name__, None)
+    extra = "".join(f", {k}={text(v) if k == 'diagonal' else repr(v)}" for k, v in options.items())
+    harness.code(f"new = {kind}(dm{extra})", "print(new.ids, new.redundant_form().tolist())")
+    new = kinds[kind](old, **options)
+    exact(list(new.ids), names, f"{kind} of another matrix has other names", "matrix of another matrix: names", WHY)
+    equal(full(new), want, f"{kind} of another matrix has other values", "matrix of another matrix", WHY)
+
+
 def _gap(a, b):
     return abs(a - b)
 
@@ -156,7 +184,7 @@ def files(p, gen):
     equal(full(again), data, f"a matrix written as {fmt} and read again has other values", f"{fmt}: values", WHY, rtol=1e-9)
 
 
-MODES = [select, select, reorder, pairs, build, files, files]
+MODES = [select, select, reorder, pairs, build, files, files, rebuilt]
 
 
 def test_one_input(data: bytes) -> None:

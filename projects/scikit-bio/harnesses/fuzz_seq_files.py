@@ -15,7 +15,7 @@ import io
 from Bio import AlignIO, SeqIO
 from Bio.Align import MultipleSeqAlignment
 from Bio.Seq import Seq
-from Bio.SeqFeature import AfterPosition, BeforePosition, CompoundLocation, SeqFeature, SimpleLocation
+from Bio.SeqFeature import AfterPosition, BeforePosition, CompoundLocation, Reference, SeqFeature, SimpleLocation
 from Bio.SeqRecord import SeqRecord
 from skgen import aligned, exact, ids, rng, sequence
 
@@ -115,6 +115,14 @@ def flat_files(p, gen):
         if kind == "CDS":
             qualifiers["codon_start"] = [int(gen.integers(1, 4))]
         record.features.append(SeqFeature(location(gen, length), type=kind, qualifiers=qualifiers))
+    papers = []
+    for i in range(p.pick([0, 0, 1, 3])):
+        paper = Reference()
+        paper.authors, paper.title, paper.journal = f"Doe J.{i + 1}, Roe R.", f"Study {i + 1} of {words(gen, 1, 12)}", f"Nature {i + 1}:1-9(2020)."
+        paper.location = [SimpleLocation(0, length)]
+        papers.append(paper)
+    if papers:
+        record.annotations["references"] = papers
     source = record.format(fmt)
     want = described(record.features)
     notes = sorted(f.qualifiers["note"][0] for f in record.features)
@@ -127,6 +135,10 @@ def flat_files(p, gen):
         exact(sorted(i.metadata["note"].strip('"') for i in seq.interval_metadata._intervals), notes, f"a {fmt} record {how} has other notes", f"{fmt}: notes ({how})", WHY)
         exact((seq.metadata["LOCUS"]["locus_name"], seq.metadata["LOCUS"]["shape"], seq.metadata["VERSION"], seq.metadata["LOCUS"]["size"]), ("AB000001", record.annotations["topology"], "AB000001.2", length),
               f"a {fmt} record {how} has another name, version, shape or length", f"{fmt}: first line ({how})", WHY)
+        if papers:
+            got = [tuple(" ".join(r.get(k, "").split()).strip(' ";.') for k in ("AUTHORS", "TITLE", "JOURNAL")) for r in seq.metadata.get("REFERENCE", [])]
+            harness.code("print(seq.metadata.get('REFERENCE'))")
+            exact(got, [tuple(x.strip(".") for x in (r.authors, r.title, r.journal)) for r in papers], f"a {fmt} record {how} has other references", f"{fmt}: references ({how})", WHY)
         if how == "read":
             harness.code("out = io.StringIO()", f"seq.write(out, format={fmt!r})", f"seq = DNA.read(io.StringIO(out.getvalue()), format={fmt!r})", show)
             out = io.StringIO()
@@ -190,6 +202,12 @@ def annotated_alignment(p, gen):
     rows, columns = p.int(2, 5), p.int(5, 90)
     letters, labels = aligned(gen, rows, columns, "RNA", gaps=0.05), ids(rows, "seq")
     about = {"ID": "UPSK", "DE": words(gen, 1, 5), "AU": "Doe J"}
+    if p.bool():
+        about["RN"] = [{"RM": str(10000 + i), "RT": words(gen, 1, 6), "RA": "Doe J, Roe R", "RL": f"Nature 2020;{i + 1}:1-9."} for i in range(p.int(1, 3))]
+    trees = p.pick([None, None, "one", "named"])
+    if trees:
+        newick = "(" + ",".join(f"{x}:0.{i + 1}" for i, x in enumerate(labels)) + ");"
+        about["NH"] = newick if trees == "one" else {f"tree{i + 1}": newick for i in range(p.int(1, 2))}
     fold = ["".join(gen.choice(list("<>.-"), columns)) for _ in range(rows + 1)]
     each = [{"AC": f"X{i:05d}", "DE": words(gen, 1, 3)} for i in range(rows)]
     seqs = [f"RNA({x!r}, metadata={m!r}, positional_metadata={{'SS': list({f!r})}})" for x, m, f in zip(letters, each, fold)]
@@ -200,7 +218,8 @@ def annotated_alignment(p, gen):
     out = io.StringIO()
     msa.write(out, format="stockholm")
     again = TabularMSA.read(io.StringIO(out.getvalue()), constructor=RNA)
-    got = (dict(again.metadata), "".join(again.positional_metadata["SS_cons"]), [(str(s), {k: v for k, v in s.metadata.items() if k != "id"}, "".join(s.positional_metadata["SS"])) for s in again])
+    plain = {k: [dict(r) for r in v] if k == "RN" else v if isinstance(v, str) else dict(v) for k, v in again.metadata.items()}
+    got = (plain, "".join(again.positional_metadata["SS_cons"]), [(str(s), {k: v for k, v in s.metadata.items() if k != "id"}, "".join(s.positional_metadata["SS"])) for s in again])
     exact(got, (about, fold[-1], list(zip(letters, each, fold))), "a written and read Stockholm alignment has other annotations", "stockholm: annotations", WHY)
     other = AlignIO.read(io.StringIO(out.getvalue()), "stockholm")
     exact(([str(r.seq) for r in other], other.column_annotations.get("secondary_structure")), (letters, fold[-1]), "Biopython reads another alignment from the Stockholm file of scikit-bio", "stockholm: Biopython reads the file", WHY)
@@ -231,7 +250,56 @@ def features(p, gen):
     exact(got, sorted(wanted), "features written to GFF3 and read again are different", "gff3: round trip", WHY)
 
 
-MODES = [plain_files, plain_files, flat_files, flat_files, alignment_files, alignment_files, annotated_alignment, features]
+def quality_file(p, gen):
+    """FASTA with the qualities in a second file (QUAL)"""
+    n = p.int(1, 5)
+    labels, about = names(p, gen, n), [words(gen, 0, 3) for _ in range(n)]
+    letters = [sequence(gen, p.int(1, 120), "DNA") for _ in range(n)]
+    quality = [gen.integers(0, 94, len(x)).tolist() for x in letters]
+    records = [SeqRecord(Seq(s), id=i, name=i, description=f"{i} {a}".strip(), letter_annotations={"phred_quality": q}) for s, i, a, q in zip(letters, labels, about, quality)]
+    fasta, qual = ("".join(r.format(f) for r in records) for f in ("fasta", "qual"))
+    harness.code(f"fasta, qual = {fasta!r}, {qual!r}", "seqs = list(skbio.io.read(io.StringIO(fasta), format='fasta', qual=io.StringIO(qual), constructor=DNA))",
+                 "print([(s.metadata['id'], s.metadata['description'], str(s), s.positional_metadata['quality'].tolist()) for s in seqs])", imports=IMPORTS)
+    seqs = list(skbio.io.read(io.StringIO(fasta), format="fasta", qual=io.StringIO(qual), constructor=DNA))
+    want = list(zip(labels, about, letters, quality))
+    exact([(s.metadata["id"], s.metadata["description"], str(s), s.positional_metadata["quality"].tolist()) for s in seqs], want, "FASTA and QUAL files give other records than Biopython wrote", "qual: read", WHY)
+    width = harness.setting("max_width", p.pick([None, 60, 20]), None)
+    harness.code("out, scores = io.StringIO(), io.StringIO()", f"skbio.io.write((s for s in seqs), format='fasta', into=out, qual=scores, max_width={width})", "print(out.getvalue(), scores.getvalue())")
+    out, scores = io.StringIO(), io.StringIO()
+    skbio.io.write((s for s in seqs), format="fasta", into=out, qual=scores, max_width=width)
+    a, b = list(SeqIO.parse(io.StringIO(out.getvalue()), "fasta")), list(SeqIO.parse(io.StringIO(scores.getvalue()), "qual"))
+    exact([(x.id, x.description, str(x.seq), y.id, y.letter_annotations["phred_quality"]) for x, y in zip(a, b)], [(r.id, r.description, str(r.seq), r.id, q) for r, q in zip(records, quality)],
+          "Biopython reads other records from the FASTA and QUAL files of scikit-bio", "qual: write", WHY)
+
+
+def spliced(p, gen):
+    """GFF3 features with several parts and several values"""
+    length, im, want = 500, IntervalMetadata(500), []
+    harness.code(f"im = IntervalMetadata({length})", imports=IMPORTS)
+    for i in range(p.int(1, 4)):
+        cuts = sorted(int(x) for x in gen.choice(length, p.pick([2, 4, 6]), replace=False))
+        bounds = list(zip(cuts[::2], cuts[1::2]))
+        about = {"type": str(gen.choice(["gene", "mRNA"])), "source": "Prodigal", "strand": str(gen.choice(["+", "-"])), "ID": f"f{i}", "Alias": [f"a{i}", f"b{i}"]}
+        harness.code(f"im.add({bounds}, metadata={about!r})")
+        im.add(bounds, metadata=dict(about))
+        want.append((about["type"], bounds[0][0] + 1, bounds[-1][1], about["strand"], f"Alias=a{i},b{i};ID=f{i}"))
+        if len(bounds) > 1:
+            want += [("exon" if about["type"] == "gene" else "mRNA", a + 1, b, about["strand"], f"Parent=f{i}") for a, b in bounds]
+    parts = harness.setting("skip_subregion", p.pick([False, False, True]), True)
+    if parts:
+        want = [x for x in want if not x[-1].startswith("Parent")]
+    out, owner = io.StringIO(), p.pick(["IntervalMetadata", "DNA"])
+    if owner == "DNA":
+        harness.code(f"im = DNA('A' * {length}, metadata={{'id': 'chr1'}}, interval_metadata=im)", "out = io.StringIO()", f"im.write(out, format='gff3', skip_subregion={parts})", "print(out.getvalue())")
+        DNA("A" * length, metadata={"id": "chr1"}, interval_metadata=im).write(out, format="gff3", skip_subregion=parts)
+    else:
+        harness.code("out = io.StringIO()", f"im.write(out, format='gff3', seq_id='chr1', skip_subregion={parts})", "print(out.getvalue())")
+        im.write(out, format="gff3", seq_id="chr1", skip_subregion=parts)
+    lines = [x.split("\t") for x in out.getvalue().split("##FASTA")[0].splitlines() if x and not x.startswith("#")]
+    exact(sorted((x[2], int(x[3]), int(x[4]), x[6], x[8]) for x in lines), sorted(want), "the GFF3 file has other parts of the features", f"gff3: features with several parts ({owner})", WHY)
+
+
+MODES = [quality_file, spliced, plain_files, plain_files, flat_files, flat_files, alignment_files, alignment_files, annotated_alignment, features]
 
 
 def test_one_input(data: bytes) -> None:

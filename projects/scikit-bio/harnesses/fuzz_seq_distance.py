@@ -95,6 +95,20 @@ def reference(model, a, b, letters, freqs=None, gamma=None, pseudocount=None, pr
     return -sum(c * math.log(x) for c, x in terms)
 
 
+def custom(p, kind, rows):
+    """align_dists with a function of the user: it gets each pair without the columns that have a gap"""
+    shared = harness.setting("shared_by_all", p.bool(), True)
+    harness.code(f"msa = TabularMSA([{kind}(s) for s in {rows!r}])", f"print(align_dists(msa, lambda a, b: len(a) + a.mismatches(b).sum() / 1000, shared_by_all={shared}).data.tolist())")
+    got = align_dists(TabularMSA([TYPES[kind](s) for s in rows]), lambda a, b: len(a) + a.mismatches(b).sum() / 1000, shared_by_all=shared)
+    n, want = len(rows), np.zeros((len(rows), len(rows)))
+    for i in range(n):
+        for j in range(n):
+            if i != j:
+                keep = [k for k in range(len(rows[0])) if all(r[k] not in "-." for r in (rows if shared else (rows[i], rows[j])))]
+                want[i, j] = len(keep) + sum(rows[i][k] != rows[j][k] for k in keep) / 1000
+    equal(np.asarray(got.data), want, f"align_dists with a function and shared_by_all={shared} uses other columns than those without a gap", f"align_dists with a function, shared_by_all={shared}", WHY)
+
+
 def test_one_input(data: bytes) -> None:
     p = harness.Params(data)
     gen = rng(p)
@@ -143,6 +157,9 @@ def test_one_input(data: bytes) -> None:
     if want is not None:
         equal(got, want, f"{model} differs from its formula", f"{model} equals its formula", WHY, rtol=1e-6)
         equal(function(b, a, **options), got, f"{model} changes when the two sequences are exchanged", f"{model} is symmetric", WHY, rtol=1e-6)
+    if p.int(0, 4) == 0:
+        custom(p, kind, rows)
+        return
     shared = harness.setting("shared_by_all", p.bool(), True)
     msa = TabularMSA(seqs, index=ids(len(rows)))
     harness.code(f"msa = TabularMSA([{kind}(s) for s in {rows!r}])", f"print(align_dists(msa, {model!r}, shared_by_all={shared}{source}).data.tolist())")

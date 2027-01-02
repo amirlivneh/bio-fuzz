@@ -102,6 +102,27 @@ def navigate(p, gen):
     harness.check(deepest in below and ref.depth[deepest] == ref.depth[at] + deep, "BPTree.deepest_node is not a deepest node", check="BPTree: deepest_node", expected=deep, got=deepest, why=WHY)
 
 
+def grid(p, gen, t, ref, kind):
+    """Queries as PyTorch or JAX arrays, and every node of one list with every node of another"""
+    import torch
+
+    library = p.pick(["numpy", "torch", "jax"])
+    if library == "jax":
+        import jax
+
+        jax.config.update("jax_enable_x64", True)
+    build, source = {"numpy": (np.array, "np.array"), "torch": (torch.tensor, "torch.tensor"), "jax": (lambda x: jax.numpy.asarray(np.array(x)), "jax.numpy.array")}[library]
+    a, b = ([int(x) for x in gen.choice(ref.pre, p.int(1, 6))] for _ in range(2))
+    lines = {x: ref.lineage(x) for x in {*a, *b}}
+    want = [[next(u for u in lines[x] if u in lines[y]) for y in b] for x in a]
+    extra = {"numpy": [], "torch": ["import torch"], "jax": ["import jax", "jax.config.update('jax_enable_x64', True)"]}[library]
+    harness.code(*extra, f"print(t.lca_batch({source}({[[x] for x in a]}), {source}({b}), engine={kind!r}).tolist())", f"print(t.parent_batch({source}({a}), engine={kind!r}).tolist())")
+    got = t.lca_batch(build([[x] for x in a]), build(b), engine=kind)
+    exact(type(got).__module__.split(".")[0].replace("jaxlib", "jax"), library, "lca_batch returns an array of another library", "BPTree: lca_batch, type of array", WHY)
+    exact(got.tolist(), want, "lca_batch of every pair gives other common ancestors", "BPTree: lca_batch of every pair", WHY)
+    exact(t.parent_batch(build(a), engine=kind).tolist(), [-1 if ref.parent[x] is None else ref.parent[x] for x in a], "parent_batch gives other parents", "BPTree: parent_batch", WHY)
+
+
 def batches(p, gen):
     model, t, names = draw(p, gen)
     ref = Reference(model)
@@ -112,14 +133,18 @@ def batches(p, gen):
     harness.code(f"a, b, levels = (np.array(x) for x in ({a.tolist()}, {b.tolist()}, {levels.tolist()}))", f"print(t.lca_batch(a, b, engine={kind!r}).tolist())", f"print(t.close_batch(a, engine={kind!r}).tolist())",
                  f"print(t.parent_batch(a, engine={kind!r}).tolist())", f"print(t.level_ancestor_batch(a, levels, engine={kind!r}).tolist())")
     lines = [(ref.lineage(int(x)), ref.lineage(int(y))) for x, y in zip(a, b)]
+    if p.int(0, 2) == 0:
+        grid(p, gen, t, ref, kind)
+        return
     exact(t.lca_batch(a, b, engine=kind).tolist(), [next(x for x in u if x in v) for u, v in lines], "lca_batch gives other common ancestors", "BPTree: lca_batch", WHY)
     exact(t.close_batch(a, engine=kind).tolist(), [ref.close[int(x)] for x in a], "close_batch gives other positions", "BPTree: close_batch", WHY)
     exact(t.parent_batch(a, engine=kind).tolist(), [-1 if ref.parent[int(x)] is None else ref.parent[int(x)] for x in a], "parent_batch gives other parents", "BPTree: parent_batch", WHY)
     exact(t.level_ancestor_batch(a, levels, engine=kind).tolist(), [u[int(k)] if k else -1 for (u, _), k in zip(lines, levels)], "level_ancestor_batch gives other ancestors", "BPTree: level_ancestor_batch", WHY)
-    some = [names[int(i)] for i in gen.permutation(len(names))[: p.int(2, len(names))]]
+    everything = p.int(0, 3) == 0
+    some = [n.name for n in model.tips()] if everything else [names[int(i)] for i in gen.permutation(len(names))[: p.int(2, len(names))]]
     unit = not harness.setting("use_length", p.bool(), True)
-    harness.code(f"dm = t.cophenet({some!r}, use_length={not unit}, engine={kind!r})", "print(dm.ids, dm.data.tolist())")
-    got = t.cophenet(some, use_length=not unit, engine=kind)
+    harness.code(f"dm = t.cophenet({None if everything else some!r}, use_length={not unit}, engine={kind!r})", "print(dm.ids, dm.data.tolist())")
+    got = t.cophenet(None if everything else some, use_length=not unit, engine=kind)
     pick = [names.index(x) for x in some]
     exact(list(got.ids), some, "BPTree.cophenet gives other names or another order", "BPTree: cophenet names", WHY)
     equal(got.data, distances(model, names, unit)[np.ix_(pick, pick)], "BPTree.cophenet differs from the branches between the tips", "BPTree: cophenet", WHY)

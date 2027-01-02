@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
 """Fuzz scikit-bio's tree building from distances: ``nj``, ``bionj``, ``upgma``, ``gme``, ``bme``, ``nni`` and ``spr``.
 
-Each input is a distance matrix of 4 to 10 taxa: the exact distances of a random tree, or those with noise. Checks:
+Each input is a distance matrix of 4 to 10 taxa (up to 30 for runs with two threads): the exact distances of a random tree, or those with noise. Checks:
 
 1. Exact distances give back the tree they came from, with every branch length.
 2. Neighbor joining and BioNJ equal plain implementations of the published algorithms on noisy distances too.
 3. UPGMA and WPGMA equal SciPy's hierarchical clustering.
 4. Branch lengths of the minimum evolution methods equal the least squares fit of the tree to the distances, or the
    balanced formula of Pauplin.
-5. NNI and SPR never return a longer tree than they got, and no single NNI swap makes the result shorter.
+5. Runs with two threads, from a small number of taxa on, give the same trees as the formulas above.
+6. NNI and SPR never return a longer tree than they got, and no single NNI swap makes the result shorter.
 """
+
+import os
+
+os.environ["OMP_NUM_THREADS"] = "2"  # the parallel code of scikit-bio runs only with more than one thread
 
 import numpy as np
 from scipy.cluster.hierarchy import cophenet, linkage
@@ -26,8 +31,8 @@ IMPORTS = ["from skbio import DistanceMatrix, TreeNode", "from skbio.tree import
 WHY = "A phylogeny is built from distances with these functions. A wrong branch or length is a wrong evolutionary history."
 
 
-def draw(p, gen, noise):
-    names = ids(p.int(4, 10), "t")
+def draw(p, gen, noise, hi=10):
+    names = ids(p.int(4, hi), "t")
     model = tree(gen, names, unrooted=True)
     data = matrix(gen, model, names, noise)
     condensed = harness.setting("condensed", p.pick([False, False, True]), False)
@@ -91,7 +96,7 @@ def neighbor_joining(p, gen):
     if p.int(0, 3) == 0:
         options["inplace"] = harness.setting("inplace", True, False)
     if p.int(0, 3) == 0:
-        options["parallel"] = harness.setting("parallel", True, False)
+        options["parallel"] = harness.setting("parallel", p.pick([True, 4, 6]), False)
     harness.code(f"tree = {name}(dm, {', '.join(f'{k}={v!r}' for k, v in options.items())})", "print(tree)")
     got = fn(dm, **options)
     if not noise:
@@ -197,11 +202,14 @@ def swaps(root: Node):
 
 def minimum_evolution(p, gen):
     noise = p.pick([0, 0.05, 0.2])
-    names, model, data, dm = draw(p, gen, noise)
+    wide = p.int(0, 3) == 0  # the parallel steps start at some number of taxa
+    names, model, data, dm = draw(p, gen, noise, 30 if wide else 10)
     how = p.pick(["gme", "bme", "nni", "nni", "spr", "spr"])
     options = {"neg_as_zero": False}
-    if p.int(0, 3) == 0:
-        options["parallel"] = harness.setting("parallel", True, False)
+    if wide or p.int(0, 3) == 0:
+        options["parallel"] = harness.setting("parallel", p.pick([True, 2, 4]), False)
+        if p.bool():
+            options["factor"] = harness.setting("factor", p.pick([1, 2, 8]), 4)
     more = "".join(f", {k}={v!r}" for k, v in options.items())
     start = None
     if how in ("gme", "bme"):
@@ -229,6 +237,8 @@ def minimum_evolution(p, gen):
         start = Node(None, None, [*a.children, Node(b.name, 0.0, b.children)])
     before = total(fitted(start, data, names, balanced))
     harness.check(total(found) <= before + slack, f"{name} returns a longer tree than it was given", check=f"{name}: not longer", expected=before, got=total(found), why=WHY)
+    if len(names) > 14:
+        return  # too many trees to compare with
     best = min(total(fitted(t, data, names, balanced)) for t in swaps(found))
     harness.check(total(found) <= best + slack, f"{name} stops although one more swap of neighbors makes the tree shorter", check=f"{name}: finished", expected=best, got=total(found), why=WHY)
 

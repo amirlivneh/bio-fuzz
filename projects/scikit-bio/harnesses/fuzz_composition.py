@@ -13,6 +13,7 @@ references are the formulas of the documentation in plain NumPy and SciPy. Check
 
 import numpy as np
 from scipy import stats
+from statsmodels.stats.multitest import multipletests
 from skgen import closed, counts, equal, exact, ids, rng, text, tree
 
 from biofuzz import harness
@@ -145,10 +146,16 @@ def adjusted(values, method):
     if method is None:
         return values
     n, order = len(values), np.argsort(values)
+    if method == "bonferroni":
+        return np.minimum(values * n, 1)
+    if method == "fdr_tsbh":
+        return multipletests(values, method=method)[1]
     if method == "holm":
         steps = np.maximum.accumulate(values[order] * (n - np.arange(n)))
     else:
         steps = np.minimum.accumulate((values[order] * n / (np.arange(n) + 1))[::-1])[::-1]
+    if method == "by":
+        steps = steps * (1 / (np.arange(n) + 1)).sum()
     out = np.empty(n)
     out[order] = np.minimum(steps, 1)
     return out
@@ -165,11 +172,14 @@ def groups_table(p, gen, groups=2):
 def ancom_test(p, gen):
     x, names, labels = groups_table(p, gen, p.pick([2, 2, 3]))
     x = x + 1
-    method = harness.setting("p_adjust", p.pick(["holm", "holm", "bh", None]), "holm")
+    method = harness.setting("p_adjust", p.pick(["holm", "holm", "bh", "by", "bonferroni", "fdr_tsbh", None]), "holm")
     test = harness.setting("sig_test", p.pick(["f_oneway", "kruskal"]), "f_oneway")
     alpha = harness.setting("alpha", p.pick([0.05, 0.1]), 0.05)
-    harness.code(f"table = np.array({text(x)})", f"result, percentiles = ancom(table, {names!r}, alpha={alpha}, p_adjust={method!r}, sig_test={test!r})", "print(result['W'].tolist())", imports=IMPORTS)
-    result, percentiles = ancom(x, names, alpha=alpha, p_adjust=method, sig_test=test)
+    shares = p.pick([None, None, [50.0], [10.0, 90.0, 33.0], []])
+    chosen = harness.setting("percentiles", shares, None)
+    harness.code(f"table = np.array({text(x)})", f"result, percentiles = ancom(table, {names!r}, alpha={alpha}, p_adjust={method!r}, sig_test={test!r}, percentiles={chosen})", "print(result['W'].tolist())", imports=IMPORTS)
+    result, percentiles = ancom(x, names, alpha=alpha, p_adjust=method, sig_test=test, percentiles=chosen)
+    shares = [0.0, 25.0, 50.0, 75.0, 100.0] if chosen is None else sorted(chosen)
     logs, k = np.log(x), x.shape[1]
     want, close = [], False
     for i in range(k):
@@ -181,8 +191,11 @@ def ancom_test(p, gen):
         want.append(int((values < alpha).sum()))
     if not close:
         exact(result["W"].tolist(), want, "ancom counts another number of ratios that differ between the groups", f"ancom: W ({'corrected' if method else 'not corrected'})", WHY)
-    got = np.array([[percentiles[(q, g)].iloc[i] for q in (0.0, 25.0, 50.0, 75.0, 100.0) for g in sorted(set(names))] for i in range(k)], dtype=float)
-    want = np.array([[np.percentile(x[labels == g, i], q) for q in (0, 25, 50, 75, 100) for g in sorted(set(labels.tolist()))] for i in range(k)])
+    if not shares:
+        exact(percentiles.shape, (0, 0), "ancom gives percentiles that were not asked for", "ancom: no percentiles", WHY)
+        return
+    got = np.array([[percentiles[(q, g)].iloc[i] for q in shares for g in sorted(set(names))] for i in range(k)], dtype=float)
+    want = np.array([[np.percentile(x[labels == g, i], q) for q in shares for g in sorted(set(labels.tolist()))] for i in range(k)])
     equal(got, want, "ancom gives other percentiles than NumPy", "ancom: percentiles", WHY)
 
 

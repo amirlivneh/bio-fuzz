@@ -487,7 +487,35 @@ def cached(p, gen):
     exact([n.name for n in t.traverse() if hasattr(n, "below") or hasattr(n, "under")], [], "Old collected values stay on the nodes after an edit", "cache_attr: cleared", WHY)
 
 
-MODES = [edits, edits, edits, copies, roots, roots, shuffled, shared, taxonomy, tables, cached]
+def lengths(p, gen):
+    """total_length of the whole tree, of a part of it and of the branches between some nodes"""
+    model, t, _ = start(p, gen)
+    nodes = list(model.walk())
+    top = nodes[p.int(0, len(nodes) - 1)] if p.bool() else model
+    inside = list(top.walk())
+    self_too = harness.setting("include_self", p.bool(), False)
+    at = f"t.find({top.name!r})"
+    if p.int(0, 3) == 0:
+        harness.code(f"print({at}.total_length(include_self={self_too}))")
+        equal(t.find(top.name).total_length(include_self=self_too), sum(n.length or 0.0 for n in inside if self_too or n is not top), "total_length differs from the sum of the branches", "total_length", WHY)
+        return
+    some = [inside[int(i)] for i in gen.permutation(len(inside))[: p.int(1, min(6, len(inside)))]]
+    stem = harness.setting("include_stem", p.bool(), False)
+    by_name = p.bool()
+    picked = [n.name for n in some]
+    source = repr(picked) if by_name else f"[t.find(x) for x in {picked!r}]"
+    harness.code(f"print({at}.total_length({source}, include_stem={stem}, include_self={self_too}))")
+    lines = [above(top, n) for n in some]
+    shared_line = [n for n in lines[0] if all(n in line for line in lines)]  # from the last common ancestor up to the top
+    end = shared_line[-1] if stem else shared_line[0]
+    used = {id(n): n for line in lines for n in line[: line.index(end)]}
+    if self_too:
+        used[id(end)] = end
+    got = t.find(top.name).total_length(picked if by_name else [t.find(x) for x in picked], include_stem=stem, include_self=self_too)
+    equal(got, sum(n.length or 0.0 for n in used.values()), "total_length of some nodes differs from the sum of the branches that connect them", "total_length of some nodes", WHY)
+
+
+MODES = [edits, edits, edits, copies, roots, roots, shuffled, shared, taxonomy, tables, cached, lengths]
 
 
 def test_one_input(data: bytes) -> None:

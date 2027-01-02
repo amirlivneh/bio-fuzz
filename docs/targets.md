@@ -336,13 +336,13 @@ Every Scanpy target fuzzes the settings preset too (`scanpy-v1` and `scanpy-v2-p
 
 | Target | Oracles |
 |---|---|
-| `seq` | counting, searching, motifs, masks, editing, complement and translation of DNA, RNA and protein vs plain Python and Biopython; interval features stay on their letters |
-| `seq_distance` | every substitution model (JC69, F81, K2P, F84, TN93, LogDet, ...) vs its published formula, for two sequences and for an alignment with gaps |
+| `seq` | counting, searching, motifs, masks, editing, complement and translation of DNA, RNA and protein vs plain Python and Biopython; construction from bytes, arrays and other sequences; interval features stay on their letters |
+| `seq_distance` | every substitution model (JC69, F81, K2P, F84, TN93, LogDet, ...) vs its published formula, for two sequences and for an alignment with gaps; `align_dists` with a function of the user |
 | `pair_align` | global, local and semi-global alignment with linear and affine gaps vs a plain Gotoh model and Biopython; all best paths; `align_score` |
 | `align_path` | `AlignPath` and `PairAlignPath`: CIGAR, bits, indices and coordinates vs the alignment they came from |
 | `msa` | `TabularMSA` columns, consensus, conservation, gap counts, selection and joins; sum-of-pairs score |
 | `tree` | `TreeNode` distances, rooting (node, branch, outgroup, midpoint), pruning, Robinson-Foulds and path distances, majority rule vs a plain tree and its splits |
-| `tree_edit` | Chains of `TreeNode` edits vs the same edits on a plain tree, with `find`, `lca` and `path` after each one; copies; values of nodes and branches when the root moves; name lookups in every round of `shuffle`; walks; taxonomies, NCBI tables, linkage matrices and arrays |
+| `tree_edit` | Chains of `TreeNode` edits vs the same edits on a plain tree, with `find`, `lca` and `path` after each one; copies; values of nodes and branches when the root moves; name lookups in every round of `shuffle`; walks; taxonomies, NCBI tables, linkage matrices and arrays; `total_length` of some nodes |
 | `sample_stats` | Columns, filters and merges of `SampleMetadata` vs the table, with the terms for missing values; trajectories of `stats.gradient` vs their definitions, also with coordinates from `pcoa`; `chao1_ci`, `esty_ci` and `confidence_bound` vs published formulas and SciPy; pairs from `paired_subsamples` |
 | `substitution` | `jc69`, `k2p`, `f81`, `hky85` and `tn93` vs the matrix exponential of the rates of each model; two short steps vs a long one; `jc69_correct`; `SubstitutionMatrix` as a dictionary, copies and filters |
 | `abundance_tests` | `ancombc` and `ancombc2` vs least squares on the logs, the published standard errors and the definitions of the p-values; another order of the table; the pairwise, global, Dunnett and trend tests vs the main table |
@@ -361,14 +361,14 @@ Every Scanpy target fuzzes the settings preset too (`scanpy-v1` and `scanpy-v2-p
 | `deep_samples` | Diversity metrics of samples with millions of reads: whole numbers vs the same counts with a decimal point, and counts from a BIOM table |
 | `array_libraries` | log-ratio transforms, `mantel`, `permanova`, `center_distance_matrix` and `pcoa` with arrays of PyTorch, JAX and Dask: the same result as with NumPy |
 | `gff_layouts` | GFF3 files in the layouts of NCBI, Ensembl, Prokka and MAKER (directives, sequence section, final semicolon, no attributes, escaped punctuation): the reader returns the features of the file |
-| `tree_build` | NJ and BioNJ vs plain implementations, UPGMA vs SciPy; GME, BME, NNI and SPR vs least squares or balanced branch lengths, and no better swap is left |
-| `compact_tree` | `BPTree` navigation, batches with both engines, shearing and conversion vs a plain tree; Newick names in quotes; jplace edge numbers |
+| `tree_build` | NJ and BioNJ vs plain implementations, UPGMA vs SciPy; GME, BME, NNI and SPR vs least squares or balanced branch lengths, and no better swap is left; the same checks with two threads |
+| `compact_tree` | `BPTree` navigation, batches with both engines and with PyTorch and JAX arrays, shearing and conversion vs a plain tree; Newick names in quotes; jplace edge numbers |
 | `diversity` | 27 alpha metrics and 16 distances vs their formulas; Faith's PD, `phydiv` and UniFrac vs sums over the branches, with both engines and in blocks |
-| `matrix` | `DistanceMatrix` filtering, order, pairs and names, full and condensed, vs NumPy; delimited and PHYLIP files |
+| `matrix` | `DistanceMatrix` filtering, order, pairs and names, full and condensed, vs NumPy; a matrix built from another matrix; delimited and PHYLIP files |
 | `distance_stats` | PERMANOVA, ANOSIM, PERMDISP, Mantel and BIO-ENV vs their formulas and SciPy; p-values vs every possible order of a few samples |
 | `ordination` | PCoA, PCA, CA, RDA and CCA: distances, eigenvalues and scores that multiply back to the table; the ordination file format |
 | `composition` | log ratio transforms, inverses, bases and Aitchison geometry vs their formulas; ANCOM and the Dirichlet-multinomial t-test vs SciPy on the same draws |
-| `seq_files` | FASTA, FASTQ, GenBank, EMBL, Stockholm, CLUSTAL, PHYLIP and GFF3 files exchanged with Biopython in both directions |
+| `seq_files` | FASTA, FASTQ, GenBank, EMBL, Stockholm, CLUSTAL, PHYLIP and GFF3 files exchanged with Biopython in both directions, with references, trees and features of several parts; FASTA with a QUAL file |
 | `annotations` | `IntervalMetadata` steps vs a plain list; `SampleMetadata` vs pandas and SQLite; sample and BLAST tables |
 | `sampling` | subsampling limits and proportions, mixup-style augmentation, the co-speciation test vs SciPy, embeddings vs the plain vectors |
 

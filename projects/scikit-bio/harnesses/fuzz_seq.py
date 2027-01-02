@@ -165,6 +165,7 @@ def edit(p, gen):
         "indices": sorted({int(gen.integers(n)) for _ in range(5)}),
         "mask": gen.random(n) < 0.5,
         "one": lo,
+        "parts": [slice(a, a + int(gen.integers(1, 6))) if gen.random() < 0.6 else a for a in (int(x) for x in gen.integers(0, n, 3))] + [slice(0, 2)],
     }
     how = p.pick(list(kinds))
     key = kinds[how]
@@ -173,8 +174,10 @@ def edit(p, gen):
     if how == "mask" and not key.any():
         return
     got = seq[key]
+    if how == "parts":
+        key = np.concatenate([np.arange(n)[x if isinstance(x, slice) else slice(x, x + 1)] for x in key])
     want = np.array(list(s))[key]
-    source = f"np.array({key.tolist()})" if how == "mask" else repr(key)
+    source = f"np.array({key.tolist()})" if how == "mask" else repr(kinds[how])
     harness.code(f"part = seq[{source}]", "print(str(part), part.positional_metadata['quality'].tolist())")
     exact(str(got), "".join(np.atleast_1d(want)), "Indexing a sequence selects other letters than indexing an array", f"index by {how}: letters", WHY)
     exact(got.positional_metadata["quality"].tolist(), np.atleast_1d(quality[key]).tolist(), "Indexing a sequence selects metadata of other positions", f"index by {how}: positional metadata", WHY)
@@ -275,7 +278,42 @@ def translate(p, gen):
         exact([str(x) for x in seq.translate_six_frames(number, start=start, stop=stop)], proteins, "translate_six_frames differs from six translations", "six frames", WHY)
 
 
-MODES = [bases, masks, search, compare, edit, features, translate]
+def built(p, gen):
+    """The same sequence from bytes, arrays and other sequences, and no later change of the source reaches it"""
+    kind, s = draw(p, gen)
+    cls = TYPES[kind]
+    copy = harness.setting("copy", p.pick([None, None, True]), None)
+    sources = {
+        "bytes": (s.encode(), f"{s.encode()!r}"),
+        "bytearray": (bytearray(s.encode()), f"bytearray({s.encode()!r})"),
+        "codes": (np.frombuffer(s.encode(), np.uint8).copy(), f"np.frombuffer({s.encode()!r}, np.uint8).copy()"),
+        "letters": (np.array(list(s), "|S1"), f"np.array(list({s!r}), '|S1')"),
+        "every second": (np.repeat(np.frombuffer(s.encode(), np.uint8), 2)[::2], f"np.repeat(np.frombuffer({s.encode()!r}, np.uint8), 2)[::2]"),
+        "sequence": (Sequence(s), None),
+        "same type": (cls(s), None),
+    }
+    how = p.pick(list(sources))
+    source, shown = sources[how]
+    if shown is None:
+        source = (Sequence if how == "sequence" else cls)(s, metadata={"id": "s1"}, positional_metadata={"quality": range(len(s))})
+        source.interval_metadata.add([(0, 3)], metadata={"gene": "g"})
+        shown = f"{'Sequence' if how == 'sequence' else kind}({s!r}, metadata={{'id': 's1'}}, positional_metadata={{'quality': range({len(s)})}})"
+    harness.code("import numpy as np", f"source = {shown}", imports=IMPORTS)
+    harness.code(f"seq = {kind}(source, copy={copy})", "print(str(seq), seq.metadata)")
+    seq = cls(source, copy=copy)
+    exact(str(seq), s, f"A sequence made from {how} has other letters", f"sequence from {how}", WHY)
+    if isinstance(source, Sequence):
+        got = (seq.metadata, seq.positional_metadata["quality"].tolist(), [(i.bounds, i.metadata) for i in seq.interval_metadata.query()])
+        exact(got, ({"id": "s1"}, list(range(len(s))), [([(0, 3)], {"gene": "g"})]), "A sequence made from another one has other metadata", "sequence from a sequence: metadata", WHY)
+        seq.metadata["id"] = "changed"
+        exact(source.metadata["id"], "s1", "A change of the new sequence changes the one it was made from", "sequence from a sequence: shared metadata", WHY)
+    elif how != "bytes":
+        source[0] = b"-" if how == "letters" else ord("-")
+        harness.code(f"source[0] = {'b' + repr('-') if how == 'letters' else ord('-')}", "print(str(seq))")
+        exact(str(seq), s, f"A later change of the {how} changes the sequence", f"sequence from {how}: shared memory", WHY)
+
+
+MODES = [built, bases, masks, search, compare, edit, features, translate]
 
 
 def test_one_input(data: bytes) -> None:
