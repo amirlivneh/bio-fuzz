@@ -9,6 +9,7 @@ one of the four uncompressed transfer syntaxes. Checks:
 3. A file that was read and written again, with or without a look at its values, does not change.
 4. A file in one transfer syntax, saved in another, keeps every value.
 5. ``defer_size``, ``specific_tags`` and ``stop_before_pixels`` give the same values as a full read.
+6. A data set without a file header, values from open files, and elements whose VR follows from PixelRepresentation keep their values.
 """
 
 from dcmgen import BIG, DEFLATED, EXPLICIT, IMPLICIT, SYNTAX_NAMES, Element, Script, build, elements, encode, meta, note, rng, same_dataset, save
@@ -118,7 +119,73 @@ def partly(p, gen):
     same_dataset(s, "back", in_order(model), "A value ({vr}) differs when only a part of the file is read", f"partly: {how}", WHY, implicit=syntax == IMPLICIT)
 
 
-MODES = [write, read, convert, partly]
+def bare(p, gen):
+    """A data set without the header of a file, as old archives and network tools store it. ``force=True`` finds out its encoding."""
+    syntax = p.pick(SYNTAXES[:3])
+    implicit, big = syntax == IMPLICIT, syntax == BIG
+    model = [e for e in elements(p, gen) if e.tag >> 16 >= 8]
+    if not any(e.tag == 0x00080060 for e in model):  # a short first element, as in every image
+        model = [Element(0x00080060, "Modality", "CS", ["CT"]), *model]
+    model.sort(key=lambda e: e.tag)
+    note(model)
+    harness.note("transfer syntax", f"{SYNTAX_NAMES[syntax]}, not in the file")
+    s = Script()
+    s.run(f"back = pydicom.dcmread(io.BytesIO({encode(model, implicit, big)!r}), force=True)")
+    same_dataset(s, "back", model, "A value ({vr}) of a file without a header is read wrongly", "bare: values", WHY, implicit=implicit)
+
+
+def streamed(p, gen):
+    """Large values that pydicom copies from open files when it writes."""
+    implicit = p.bool()
+    syntax = IMPLICIT if implicit else EXPLICIT
+    model = elements(p, gen, skip=("SQ",))
+    big = [e for e in model if e.vr in ("OB", "OW", "OL", "OF", "OD", "OV") and e.values]
+    if not big:
+        vr = p.pick(["OB", "OW"])
+        big = [Element(0x7FE00010, "PixelData", vr, [bytes(gen.integers(0, 256, p.int(1, 40) * 2, dtype="uint8"))])]
+        model = [e for e in model if e.tag < 0x7FE00010] + big
+    note(model)
+    s = Script()
+    s.run("ds = pydicom.Dataset()")
+    for e in model:
+        value = f"io.BytesIO({e.values[0]!r})" if e in big else repr(e.literal)
+        s.run(f"ds.add_new(0x{e.tag:08X}, {e.vr!r}, {value})")
+    meta(s, syntax)
+    for _ in range(p.int(1, 2)):  # a second save starts at the same place
+        save(s)
+    s.run("back = pydicom.dcmread(file)")
+    if implicit and big[0].keyword == "PixelData":
+        big[0].vr = "OW"  # the only VR of pixels in this syntax (PS3.5, annex A.1)
+    same_dataset(s, "back", model, "A value ({vr}) from an open file differs after the data set is written and read", "streamed: values", WHY, implicit=implicit)
+
+
+def signs(p, gen):
+    """Elements whose VR (US or SS, OB or OW) follows from PixelRepresentation, in a data set or in the one around it."""
+    signed = p.bool()
+    low, high = (-(2**15), 2**15 - 1) if signed else (0, 2**16 - 1)
+    names = ["SmallestImagePixelValue", "LargestImagePixelValue", "SmallestPixelValueInSeries", "LargestPixelValueInSeries", "PixelPaddingValue", "PixelPaddingRangeLimit", "RealWorldValueFirstValueMapped", "RealWorldValueLastValueMapped"]
+    vr = "SS" if signed else "US"
+    s = Script()
+    s.run("ds, item = pydicom.Dataset(), pydicom.Dataset()", f"ds.BitsAllocated, ds.PixelRepresentation = 16, {int(signed)}")
+    places = {}
+    for name in names:
+        if p.bool():
+            places[name] = p.pick(["ds", "item"]), int(gen.integers(low, high, endpoint=True))
+            s.run(f"{places[name][0]}.{name} = {places[name][1]}")
+    s.run("ds.ReferencedImageSequence = [item]")
+    harness.note("pixels", "signed" if signed else "unsigned")
+    first, second = p.pick([EXPLICIT, IMPLICIT, BIG]), p.pick([EXPLICIT, IMPLICIT, BIG])
+    meta(s, first)
+    save(s)
+    s.run("item = (ds := pydicom.dcmread(file)).ReferencedImageSequence[0]")
+    for name, (place, value) in places.items():
+        s.check(f"(str({place}[{name!r}].VR), {place}.{name})", (vr, value), "A pixel value has another sign or value after the data set is written and read back", "signs: file", WHY)
+    s.run(f"ds.file_meta.TransferSyntaxUID = {second!r}", "second = io.BytesIO()", f"pydicom.dcmwrite(second, ds, implicit_vr={second == IMPLICIT}, little_endian={second != BIG})", "second.seek(0)", "item = (ds := pydicom.dcmread(second)).ReferencedImageSequence[0]")
+    for name, (place, value) in places.items():
+        s.check(f"(str({place}[{name!r}].VR), {place}.{name})", (vr, value), "A pixel value has another sign or value after the file is saved in another transfer syntax", "signs: converted", WHY)
+
+
+MODES = [write, read, convert, partly, bare, streamed, signs]
 
 
 def test_one_input(data: bytes) -> None:

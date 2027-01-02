@@ -192,7 +192,18 @@ def modality(p, gen, s):
 def voi(p, gen, s):
     pixels, stored, signed = picture(p, gen, s)
     data_set(s, stored, signed)
+    kind = p.pick(["table", "table", "both", "none"])
+    if kind == "none":
+        s.check(f"pydicom.pixels.processing.{p.pick(['apply_voi', 'apply_voi_lut', 'apply_windowing', 'apply_modality_lut'])}(pixels, ds).tolist()", pixels.tolist(), "An image without a table or a window changes", "voi: none", WHY)
+        return
     want = lut_item(p, gen, s, pixels, p.pick([8, 12, 16, 10]), "VOILUTSequence")
+    if kind == "both":
+        s.run(f"ds.WindowCenter, ds.WindowWidth = {float(round(pixels.mean(), 1))}, {float(max(2, round(np.ptp(pixels))))}")
+        prefer = p.bool()
+        other = "apply_voi" if prefer else "apply_windowing"
+        s.check(f"pydicom.pixels.processing.apply_voi_lut(pixels, ds, prefer_lut={prefer}).tolist() == pydicom.pixels.processing.{other}(pixels, ds).tolist()", True, "apply_voi_lut does not use the table or the window as prefer_lut says", "voi: prefer_lut", WHY)
+        if not prefer:
+            return
     s.run(f"shown = pydicom.pixels.processing.{p.pick(['apply_voi', 'apply_voi_lut'])}(pixels, ds)")
     s.check("shown.tolist()", want.tolist(), "apply_voi gives other values than the table of the file", "voi: table", WHY)
 

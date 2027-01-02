@@ -61,7 +61,7 @@ def test_one_input(data: bytes) -> None:
                 s.check(f"sorted(str(i.SOPInstanceUID) for i in {name}.find(PatientID='P{patient}'))", sorted(u for u, v in model.items() if v[0] == patient), "find gives other images than those with the value", f"{check}: find", WHY)
 
         for _ in range(p.int(2, 6)):
-            act = p.pick(["add", "write", "remove", "reload", "copy", "add"])
+            act = p.pick(["add", "write", "remove", "reload", "copy", "add", "update"])
             if act == "add":
                 for _ in range(p.int(1, 4)):
                     a, b, c, d = p.int(1, 3), p.int(1, 2), p.int(1, 2), p.int(1, 4)
@@ -80,7 +80,12 @@ def test_one_input(data: bytes) -> None:
                     written = True
                 s.check("sum(len(files) for _, _, files in os.walk(path)) - 1  # images on the disk", len(model), "The folder of a file set holds another number of images than the file set", "write: files", WHY)
             elif act == "reload" and written and "write" in steps[-1:]:
-                s.run("fs = FileSet(os.path.join(path, 'DICOMDIR'))")
+                s.run(p.pick(["fs = FileSet(os.path.join(path, 'DICOMDIR'))", "fs = FileSet(pydicom.dcmread(os.path.join(path, 'DICOMDIR')))"]))
+            elif act == "update" and written and "reload" in steps[-1:] and len(model) > 1:  # only the DICOMDIR is written again
+                victim = sorted(model)[p.int(0, len(model) - 1)]
+                s.run(f"fs.remove(fs.find(SOPInstanceUID={victim!r}))", "fs.write(use_existing=True)")
+                del model[victim]
+                s.check("sum(len(files) for _, _, files in os.walk(path)) - 1  # images on the disk", len(model), "The folder of a file set holds another number of images than the file set", "update: files", WHY)
             elif act == "copy" and model and written:
                 places += 1
                 s.run(f"other = os.path.join(folder, 'set{places}')", "os.mkdir(other)", "twin = fs.copy(other)")

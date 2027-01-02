@@ -429,19 +429,19 @@ the same commit ([`biofuzz/programs.py`](../biofuzz/programs.py)). It counts bcf
 
 | Target | Oracles |
 |---|---|
-| `file_roundtrip` | data sets with every value representation, nested sequences and private elements: the written bytes vs a small encoder of the DICOM standard; the values after write and read in four transfer syntaxes; files with and without sequence lengths; a file that is saved without an edit; `defer_size`, `specific_tags` and `stop_before_pixels` |
+| `file_roundtrip` | data sets with every value representation, nested sequences and private elements: the written bytes vs a small encoder of the DICOM standard; the values after write and read in four transfer syntaxes; files with and without sequence lengths; a file that is saved without an edit; `defer_size`, `specific_tags` and `stop_before_pixels`; a data set without a file header; values from open files; pixel values whose sign follows from PixelRepresentation |
 | `charsets` | names, descriptions and comments in 13 languages and their DICOM character sets, also in sequences: the same text after write and read, after a change to UTF-8, and from bytes that Python's codecs encode |
-| `json` | the JSON of a data set vs a model of PS3.18, annex F; the values after a way back; bulk data behind a URI |
-| `values` | decimal and integer strings, dates, times and names vs Python's `float` and `datetime`: the same value and text after a pickle, a copy and a file; the digits that a decimal string of 16 characters can keep |
+| `json` | the JSON of a data set vs a model of PS3.18, annex F, with names in three scripts; the values after a way back; bulk data behind a URI |
+| `values` | decimal and integer strings, dates, times and names vs Python's `float` and `datetime`: the same value and text after a pickle, a copy and a file; the digits that a decimal string of 16 characters can keep; names from bytes in a character set |
 | `dataset_edit` | chains of edits of a data set vs the same edits of a dictionary; copies that stay as they were; slices and groups |
 | `codify` | the code that `codify` writes creates a data set with the same values |
-| `pixels_native` | images of 1 to 32 bits, gray and color, in pixel and plane order, with data in the unused bits, vs the array that was packed: all frames, one frame, `iter_pixels`, `set_pixel_data`; bit-packed frames; SimpleITK reads the same file |
-| `compress` | RLE, JPEG-LS and JPEG 2000 with every decoder and every encoder except GDCM: no lost pixel, near-lossless within its limit; compress, decompress and compress again |
+| `pixels_native` | images of 1 to 32 bits, gray and color, in pixel and plane order, with data in the unused bits, vs the array that was packed: all frames, one frame, `iter_pixels`, `set_pixel_data`; bit-packed frames; SimpleITK reads the same file; 8-bit pixels as swapped words in big-endian files; `ds_out` and `view_only` |
+| `compress` | RLE, JPEG-LS and JPEG 2000 with every decoder and every encoder except GDCM: no lost pixel, near-lossless within its limit; compress, decompress and compress again; containers with unused bytes, arrays in both byte orders, big-endian files, deflated frames |
 | `decoders` | JPEG, lossless JPEG, JPEG-LS, JPEG 2000 and HTJ2K images from imagecodecs: each decoder plugin vs the original image |
 | `encaps` | fragments, basic and extended offset tables: every frame vs the bytes that went in; containers from buffers vs from bytes |
 | `luts` | palettes (plain, segmented, by name), modality, VOI and presentation tables, windows and color conversion vs the formulas of PS3.3 and ITU-T T.871 |
 | `waveforms_overlays` | ECG samples in raw form and in their unit; overlay drawings, vs the arrays that were packed |
-| `fileset` | DICOMDIR file sets: the images, their patients, studies and series, and the files on the disk after adding, removing, writing, reading and copying |
+| `fileset` | DICOMDIR file sets: the images, their patients, studies and series, and the files on the disk after adding, removing, writing, reading and copying; a new DICOMDIR for files that stay |
 | `tools` | `pydicom show`, private blocks of several makers, `leanread`, repair hooks, names from parts, the older pixel data handlers, pixel data from open files, strict validation, codes of structured reports, and the ways to walk, cut and list a data set |
 | `record_types` | DICOMDIR records of 27 kinds of files and of records that a user defines: type, level, elements and offsets, before and after the file set is read again |
 

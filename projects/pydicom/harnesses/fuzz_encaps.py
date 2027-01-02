@@ -121,6 +121,14 @@ def buffers(p, gen):
     start = p.int(0, len(eval(want, s.names)) - 1)
     s.run(f"_ = buffer.seek({start})")
     s.check(f"buffer.read({size}) == {want}[{start}:{start + size}]", True, "Reading a container from a position gives other bytes", "buffers: seek", WHY)
+    total = len(eval(want, s.names))  # noqa: S307
+    back = p.int(1, total)
+    s.run(f"_ = buffer.seek({-back}, 2)")
+    s.check(f"buffer.read({size}) == {want}[{total - back}:{total - back + size}]", True, "Reading a container from a position before its end gives other bytes", "buffers: seek", WHY)
+    here = min(total - back + size, total)
+    step = p.int(-here, total - here)
+    s.run(f"_ = buffer.seek({step}, 1)")
+    s.check(f"(buffer.tell(), buffer.read({size}) == {want}[{here + step}:{here + step + size}])", (here + step, True), "Reading a container after a relative move gives other bytes", "buffers: seek", WHY)
 
 
 MODES = [ours, foreign, buffers]

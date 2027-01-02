@@ -9,6 +9,7 @@ Checks, with Python's own ``datetime``, ``decimal`` and ``float`` as the referen
 3. DA, TM and DT have the date, the time and the time zone of their text, and give the text back.
 4. The parts of a person name are those of its text, and ``from_named_components`` puts them together again.
 5. ``MultiValue`` behaves like a list.
+6. A name from bytes in a character set, and a number from a number of another kind, keep their value.
 """
 
 import datetime
@@ -174,7 +175,39 @@ def lists(p, gen):
     s.check(f"[{cast}(v) for v in other.{keyword}]", plain, "The values of an element differ after a copy or a pickle", "lists: copy", WHY)
 
 
-MODES = [formatted, numbers, dates, names, lists]
+def named_bytes(p, gen):
+    """The parts of a name as another program stores them: bytes in the character set of the file."""
+    codec, sets = p.pick([("iso2022_jp", ["", "ISO 2022 IR 87"]), ("utf-8", ["ISO_IR 192"]), ("euc_kr", ["", "ISO 2022 IR 149"])])
+    family, given = ("김", "희중") if codec == "euc_kr" else ("山田", "太郎")
+    first = person(gen).split("^")
+    first += [""] * (2 - len(first))
+    escape = (lambda text: b"\x1b$)C" + text.encode(codec)) if codec == "euc_kr" else (lambda text: text.encode(codec))
+    s = Script("from pydicom.valuerep import PersonName", "from pydicom.charset import convert_encodings")
+    s.run(f"name = PersonName.from_named_components(family_name={first[0].encode()!r}, given_name={first[1].encode()!r}, family_name_ideographic={escape(family)!r}, given_name_ideographic={escape(given)!r}, encodings=convert_encodings({sets!r}))")
+    s.check("str(name)", f"{first[0]}^{first[1]}={family}^{given}", "from_named_components puts a person name of bytes together wrongly", "names: bytes", WHY)
+    veterinary = p.bool()
+    if veterinary:
+        s.run("pet = PersonName.from_named_components_veterinary(responsible_party_name='Smith', patient_name='Rex')")
+        s.check("str(pet)", "Smith^Rex", "from_named_components_veterinary puts a name together wrongly", "names: veterinary", WHY)
+
+
+def converted(p, gen):
+    """A number of one kind made from a number of another kind."""
+    s = Script("from decimal import Decimal", "from pydicom.valuerep import DSdecimal, DSfloat")
+    text = decimal(gen)
+    first, second = p.pick(["DSfloat", "DSdecimal"]), "DSfloat"
+    if first == "DSdecimal" and p.bool():  # a DSdecimal from a float is refused, as documented
+        second = "DSdecimal"
+    s.run(f"value = {first}({text!r})", f"other = {second}(value)")
+    s.check("float(other)", float(text), f"{second} from a {first} has another number", "numbers: converted", WHY)
+    if first == second:
+        s.check("str(other)", text, f"{second} from a {first} does not keep its text", "numbers: converted text", WHY)
+    x = number(p, gen)
+    s.run(f"made = {first}({x!r}, auto_format=True)" if first == "DSfloat" else f"made = {first}(Decimal({str(x)!r}), auto_format=True)", f"again = {first}(made)")
+    s.check("(str(again), again.auto_format, len(str(again)) <= 16)", (str(s["made"]), True, True), "A number with auto_format changes when it is copied", "numbers: converted auto_format", WHY)
+
+
+MODES = [formatted, numbers, dates, names, lists, named_bytes, converted]
 
 
 def test_one_input(data: bytes) -> None:

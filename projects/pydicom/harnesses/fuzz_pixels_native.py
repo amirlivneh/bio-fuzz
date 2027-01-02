@@ -9,6 +9,7 @@ without data in the unused bits. The bytes are packed here with NumPy, by the ru
 3. ``set_pixel_data`` followed by a file round trip gives the image back.
 4. ``pack_bits``, ``get_packed_frame`` and ``concatenate_packed_frames`` keep every bit of a segmentation.
 5. SimpleITK reads the same image from the same file.
+6. A path gives the image too, and ``ds_out`` the elements that describe it. ``view_only`` gives the same numbers.
 """
 
 import os
@@ -203,7 +204,74 @@ def compared(p, gen):
         s.same_image("other.squeeze()", "pixels.squeeze()", "SimpleITK reads another image from a file that pydicom wrote", "native: SimpleITK", WHY)
 
 
-MODES = [read, written, bits, floating, compared, read]
+def swapped(p, gen):
+    """Pixels of 8 bits as 16-bit words, whose bytes are swapped in a big-endian file (PS3.5, 8.1.1 and annex A.3)."""
+    color = p.bool()
+    frames, rows, columns = p.pick([1, 2, 3, 4]), p.int(2, 11), p.int(2, 11)
+    s = Script("import pydicom.pixels")
+    shape = (frames, rows, columns) + ((3,) if color else ())
+    s.array("pixels", gen.integers(0, 256, shape).astype("uint8"))
+    s.run("ds = pydicom.Dataset()")
+    module(s, (rows, columns), frames, 3 if color else 1, "RGB" if color else "MONOCHROME2", 8, 8, False)
+    describe(frames, (rows, columns), "RGB" if color else "MONOCHROME2", 8, 8, False)
+    s.run("data = pixels.tobytes()", "data = np.frombuffer(data + bytes(len(data) % 2), 'u2').byteswap().tobytes()", "ds.add_new('PixelData', 'OW', data)")
+    meta(s, BIG)
+    source = "ds"
+    if p.bool():
+        save(s)
+        source = p.pick(["ds", "file"])
+        if source == "ds":
+            s.run("ds = pydicom.dcmread(file)")
+    s.run(f"got = pydicom.pixels.pixel_array({source})")
+    s.same_image("got", "pixels" if frames > 1 else "pixels[0]", "pixel_array gives another image than 8-bit pixels hold that are stored as 16-bit words (OW) in big-endian order", "swapped: pixel_array", WHY)
+    index = p.int(0, frames - 1)
+    s.run(f"one = pydicom.pixels.pixel_array({source}, index={index})")
+    s.same_image("one", f"pixels[{index}]", "pixel_array gives another image for one frame of 8-bit pixels that are stored as 16-bit words (OW) in big-endian order", "swapped: index", WHY)
+
+
+def paths(p, gen):
+    """The image of a file by its path, with the other elements in ``ds_out``."""
+    s = Script("import os, pathlib", "import pydicom.pixels")
+    _, frames, _, photometric, *_ = stored_image(p, gen, s)
+    s.run("ds.PatientID, ds.WindowCenter, ds.WindowWidth = 'P1', 40, 400")
+    meta(s, p.pick([EXPLICIT, IMPLICIT]))
+    options = ", raw=True" if photometric.startswith("YBR") else ""
+    with tempfile.TemporaryDirectory() as folder:
+        s.names["path"] = os.path.join(folder, "image.dcm")
+        harness.code("path = 'image.dcm'")
+        s.run("ds.save_as(path, enforce_file_format=True)", "out = pydicom.Dataset()")
+        source = p.pick(["path", "pathlib.Path(path)", "io.BytesIO(open(path, 'rb').read())"])
+        tags = p.pick(["", ", specific_tags=[0x00100020]"])
+        if p.bool():
+            s.run(f"got = pydicom.pixels.pixel_array({source}, ds_out=out{tags}{options})")
+            s.same_image("got", "pixels" if frames > 1 else "pixels[0]", "pixel_array gives another image for a path than the file holds", "paths: pixel_array", WHY)
+        else:
+            s.run(f"got = np.stack([frame.copy() for frame in pydicom.pixels.iter_pixels({source}, ds_out=out{tags}{options})])")
+            s.same_image("got", "pixels", "iter_pixels gives another image for a path than the file holds", "paths: iter_pixels", WHY)
+        names = ["Rows", "Columns", "SamplesPerPixel", "PhotometricInterpretation", "BitsAllocated", "BitsStored", "HighBit", "PixelRepresentation", "WindowCenter", "WindowWidth"] + (["PatientID"] if tags else [])
+        s.check(f"[name for name in {names} if out.get(name) != ds[name].value]", [], "ds_out gets other values than the file holds", "paths: ds_out", WHY)
+        s.check("str(out.file_meta.TransferSyntaxUID)", str(s["ds"].file_meta.TransferSyntaxUID), "ds_out gets another transfer syntax than the file has", "paths: ds_out", WHY)
+
+
+def views(p, gen):
+    """``view_only`` gives the same numbers without a copy, and ``pack_bits`` takes bytes too."""
+    s = Script("import pydicom.pixels", "from pydicom.pixels import pack_bits, unpack_bits")
+    if p.bool():
+        _, frames, _, photometric, *_ = stored_image(p, gen, s)
+        meta(s, EXPLICIT)
+        raw = photometric.startswith("YBR")
+        s.run(f"got = pydicom.pixels.pixel_array(ds, view_only=True{', raw=True' if raw else ''})")
+        s.same_image("got", "pixels" if frames > 1 else "pixels[0]", "pixel_array gives another image with view_only", "views: image", WHY)
+        return
+    size = p.int(1, 60)
+    s.run(f"bits = {(gen.random(size) < 0.5).astype('uint8').tobytes()!r}")
+    want = np.packbits(np.frombuffer(s["bits"], "u1"), bitorder="little").tobytes()
+    pad = p.bool()
+    s.check(f"pack_bits({p.pick(['bits', 'bytearray(bits)'])}, pad={pad})", want + bytes(len(want) % 2 if pad else 0), "pack_bits gives other bits than the bytes hold", "views: pack", WHY)
+    s.check(f"bytes(unpack_bits({want!r}, as_array=False))[:{size}] == bits", True, "unpack_bits gives other values than the bits", "views: unpack", WHY)
+
+
+MODES = [read, written, bits, floating, compared, swapped, paths, views]
 
 
 def test_one_input(data: bytes) -> None:

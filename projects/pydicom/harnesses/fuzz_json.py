@@ -11,7 +11,7 @@ Each input is a data set with random elements of every value representation. Che
 import base64
 import json
 
-from dcmgen import BINARY, Script, build, elements, note, rng, same_dataset
+from dcmgen import BINARY, Element, Script, build, elements, note, person, rng, same_dataset
 
 from biofuzz import harness
 
@@ -33,7 +33,7 @@ def model_json(model) -> dict:
                 entry["InlineBinary"] = base64.b64encode(e.values[0]).decode()
         elif e.values:
             if e.vr == "PN":
-                entry["Value"] = [dict(zip(("Alphabetic", "Ideographic", "Phonetic"), v.split("="))) for v in e.values]
+                entry["Value"] = [{k: part for k, part in zip(("Alphabetic", "Ideographic", "Phonetic"), v.split("=")) if part} for v in e.values]
             elif e.vr == "AT":
                 entry["Value"] = [f"{v:08X}" for v in e.values]
             elif e.vr == "DS":
@@ -65,8 +65,21 @@ def first_difference(got, want, path=""):
     return None
 
 
+def asian(p, model):
+    """Some of the names get their ideographic and phonetic parts."""
+    for e in model:
+        if e.vr == "SQ":
+            for item in e.values:
+                asian(p, item)
+        elif e.vr == "PN" and e.values and p.bool():
+            e.values = [v + p.pick(["=山田^太郎", "=山田^太郎=やまだ^たろう"]) for v in e.values]
+
+
 def there(p, gen):
     model = elements(p, gen, private=True)
+    if not any(e.vr == "PN" for e in model) and p.bool():
+        model = sorted([e for e in model if e.tag != 0x00100010] + [Element(0x00100010, "PatientName", "PN", [person(gen)])], key=lambda e: e.tag)
+    asian(p, model)
     note(model)
     s = Script("import json")
     build(s, model)

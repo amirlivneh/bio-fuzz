@@ -34,7 +34,7 @@ def test_one_input(data: bytes) -> None:
     copies = []
     done = []
     for step in range(p.int(1, 6)):
-        act = p.pick(["set", "delete", "update", "pop", "copy", "item", "slice", "group", "private", "append", "setdefault"])
+        act = p.pick(["set", "delete", "cut", "update", "pop", "copy", "item", "slice", "group", "private", "append", "setdefault"])
         extra = [e for e in elements(p, gen, most=2, depth=0) if e.vr != "SQ"]
         tags = sorted(model)
         victim = model[tags[p.int(0, len(tags) - 1)]] if tags else None
@@ -43,9 +43,13 @@ def test_one_input(data: bytes) -> None:
             build(s, extra, new=False)
             model.update({e.tag: e for e in extra})
         elif act == "delete" and victim:
-            how = p.pick([f"del ds.{victim.keyword}", f"del ds[0x{victim.tag:08X}]", f"del ds[{victim.keyword!r}]"]) if victim.keyword else f"del ds[0x{victim.tag:08X}]"
+            how = p.pick([f"del ds.{victim.keyword}", f"del ds[0x{victim.tag:08X}]", f"del ds[{victim.keyword!r}]", f"del ds[pydicom.tag.Tag(0x{victim.tag:08X})]"]) if victim.keyword else f"del ds[0x{victim.tag:08X}]"
             s.run(how)
             del model[victim.tag]
+        elif act == "cut" and victim:
+            low, high = sorted([p.pick([0x00080000, 0x00100000, 0x00180000]), p.pick([0x00280000, 0x00400000, 0x30080000])])
+            s.run(f"del ds[0x{low:08X}:0x{high:08X}]")
+            model = {t: e for t, e in model.items() if not low <= t < high}
         elif act == "pop" and victim:
             s.run(f"_ = ds.pop(0x{victim.tag:08X})")
             del model[victim.tag]
