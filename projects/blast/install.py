@@ -15,7 +15,7 @@ import urllib.request
 from pathlib import Path
 
 LATEST = "https://ftp.ncbi.nlm.nih.gov/blast/executables/blast+/LATEST/"
-PROGRAMS = {"blastn", "blastp", "blastx", "tblastn", "tblastx", "makeblastdb", "blastdbcmd", "blastdb_aliastool", "blast_formatter"}
+PROGRAMS = {"blastn", "blastp", "blastx", "tblastn", "tblastx", "psiblast", "makeblastdb", "blastdbcmd", "blastdb_aliastool", "blast_formatter"}
 
 
 def newest(ending: str) -> str:

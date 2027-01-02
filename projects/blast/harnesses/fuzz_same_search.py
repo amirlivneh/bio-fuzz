@@ -4,15 +4,78 @@
 ``one by one``: all queries in one run, or a run for each. ``order``: the subjects in another order. ``database``: a database made
 by ``makeblastdb``, or the FASTA file. ``threads``: one thread, or several, in both ways to share the work. ``strands``: both strands in
 one run, or a run for each. ``part of the query`` and ``part of the subject``: a part given by its places, or cut out before.
+``psiblast``: one round, or ``blastp``; the last round, or its saved matrix. Hits of a ``pattern`` must have the pattern.
 The size of the search space is fixed, so the E-values are the same too.
 """
+
+import re
 
 import blastgen as bg
 
 from biofuzz import harness
 
-WAYS = ["one by one", "order", "database", "threads", "strands", "part of the query", "part of the subject"]
+WAYS = ["one by one", "order", "database", "threads", "strands", "part of the query", "part of the subject", "psiblast", "saved matrix", "pattern"]
 WHY = "Both calls ask for the same search. Hits that appear in only one of them are lost or made up without a warning."
+
+
+PSI = ("psiblast", "saved matrix", "pattern")
+
+
+def profile(p, s: bg.Search, way: str) -> None:
+    """``psiblast``: one round is ``blastp``, a saved matrix gives the hits of its round, and hits of a pattern have the pattern."""
+    # A strict -evalue makes the first step of blastp stricter (see fuzz_filters.py), and a masked pattern is not found.
+    for name in ("-comp_based_stats", "-use_sw_tback", *(["-evalue"] if way == "psiblast" else ["-seg"] if way == "pattern" else [])):
+        if name in s.options:
+            at = s.options.index(name)
+            del s.options[at:at + 1 + (name != "-use_sw_tback")]
+    s.options += ["-comp_based_stats", p.pick(["0", "1"]), "-word_size", "3", "-threshold", "11", "-window_size", "40"]  # the defaults of the two programs differ
+    name = next(iter(s.queries))
+    s.queries = {name: s.queries[name]}
+    s.note()
+    call = lambda program, *extra: [program, *bg.command(s, [*bg.HIT, "qseq", "sseq"], *extra, subject=("-db", "db"), outfmt="7")[1:]]  # noqa: E731
+    with bg.Folder() as folder:
+        folder.fasta("query.fa", s.queries)
+        folder.fasta("subject.fa", s.subjects)
+        prepare = ["makeblastdb", "-in", "subject.fa", "-dbtype", "prot", "-out", "db"]
+        if folder.run(*prepare) is None:
+            return
+        rounds = p.int(2, 3)
+        if way == "psiblast":
+            commands = [call("blastp"), call("psiblast", "-num_iterations", 1)]
+        elif way == "saved matrix":
+            limit = p.pick(["0.002", "0.05", "1"])
+            commands = [call("psiblast", "-num_iterations", rounds, "-inclusion_ethresh", limit, "-out_pssm", "matrix.asn"), [x for x in call("psiblast", "-in_pssm", "matrix.asn") if x not in ("-query", "query.fa")]]
+        else:
+            text = s.queries[name]
+            at = p.int(0, max(0, len(text) - 8))
+            letters = text[at:at + 6]
+            pattern = f"{letters[0]}-[{''.join(dict.fromkeys(letters[1] + 'AL'))}]-x-{letters[3]}-x(1,2)" + (f"-{letters[5]}" if p.bool() else "")
+            (folder.path / "pattern.txt").write_text(f"ID  drawn\nPA  {pattern}\n")
+            harness.note("pattern", pattern)
+            commands = [call("psiblast", "-phi_pattern", "pattern.txt")]
+        outputs = [folder.run(*c) for c in commands]
+        if None in outputs:
+            return
+        # the hits of the last round; the comments of format 7 tell where a round starts
+        rows = [[line for line in re.split(r"# Iteration: \d+", t)[-1].splitlines() if "\t" in line and line[0] != "#"] for t in outputs]
+        harness.feature("profile", way, min(len(rows[0]), 4))
+
+        def fail(check, expected, got):
+            if (folder.path / "pattern.txt").exists():
+                harness.code(f"open('pattern.txt', 'w').write({(folder.path / 'pattern.txt').read_text()!r})")
+            bg.script(folder, prepare, *commands)
+            harness.code("print(done.stdout)")
+            harness.check(False, f"psiblast gives other hits than it should ({way})", check=f"same search: {check}", expected=expected, got=got, why=WHY)
+
+        if way == "pattern":
+            wanted = re.compile(pattern.replace("-", "").replace("x(1,2)", ".{1,2}").replace("x", "."))
+            for line in rows[0]:
+                q, t = (x.replace("-", "").upper() for x in line.split("\t")[-2:])
+                if not (wanted.search(q) and wanted.search(t)):
+                    fail("pattern", f"{pattern} in both sequences", line)
+            return
+        if sorted(rows[0]) != sorted(rows[1]):
+            fail(way, [x for x in rows[0] if x not in rows[1]][:3], [x for x in rows[1] if x not in rows[0]][:3])
 
 
 def test_one_input(data: bytes) -> None:
@@ -20,8 +83,12 @@ def test_one_input(data: bytes) -> None:
         return
     p = harness.Params(data)
     way = p.pick(WAYS)
-    s = bg.draw(p, [x for x in bg.PROGRAMS if x in bg.QUERY_DNA] if way == "strands" else bg.PROGRAMS)
+    s = bg.draw(p, [x for x in bg.PROGRAMS if x in bg.QUERY_DNA] if way == "strands" else ["blastp"] if way in PSI else bg.PROGRAMS)
     s.options += ["-searchsp", "10000000"]
+    if way in PSI:
+        harness.note("compared", way)
+        profile(p, s, way)
+        return
     if way in ("one by one", "strands") and s.program in ("blastx", "tblastn", "tblastx") and (s.program == "tblastx" or "-ungapped" in s.options):
         # Without gaps, BLAST groups weak hits, and the rule uses the average length of all queries in the run. So the weak
         # hits of one query may change with the other queries, on purpose (CalculateLinkHSPCutoffs).

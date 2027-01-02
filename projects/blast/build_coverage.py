@@ -19,6 +19,7 @@ from pathlib import Path
 from install import PROGRAMS, download, newest
 
 LLVM = "18"
+# GitHub keeps the finished build until the release or the text of this file changes. After a change of PROGRAMS, change this date: 2027-01-02.
 # BLAST's own code. The rest of NCBI's C++ toolkit (files, networks, data types) is neither recorded nor counted.
 OWN = ["algo/blast", "app/blast", "app/blastdb", "objtools/blast", "objtools/align_format"]
 SOURCES = {".c", ".cpp", ".h", ".hpp", ".inl"}

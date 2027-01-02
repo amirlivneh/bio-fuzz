@@ -13,7 +13,7 @@ import blastgen as bg
 
 from biofuzz import harness
 
-FORMATS = ["5", "0", "7", "10", "15", "16", "11", "17"]
+FORMATS = ["5", "0", "7", "10", "15", "16", "11", "17", "lines", "order"]
 FIELDS = [*bg.HIT, "gaps", "qseq", "sseq"]
 WHY = "Users choose a format for the program that reads it. The hits must not depend on that choice."
 SPACES = re.compile(r' xmlns(:\w+)?="[^"]*"| \w+:schemaLocation="[^"]*"')
@@ -57,6 +57,29 @@ def places(program: str, hit: tuple, kind: str) -> tuple:
     return (*hit[:2], q1, q2, s1, s2, *hit[6:10], hit[10].upper(), hit[11].upper())  # small letters are masked ones
 
 
+def report_hits(text: str) -> list[tuple]:
+    """The aligned letters and their places in the text report, whatever the length of its lines."""
+    out, names, now = [], ["", ""], None
+    for line in text.splitlines():
+        if m := re.match(r"(Query=|>)\s*(\S+)", line):
+            names[m[1] == ">"] = m[2]
+        elif " Score =" in line:
+            now = [*names, int(re.search(r"\((\d+)\)", line)[1]), None, None, None, None, "", ""]
+            out.append(now)
+        elif (m := re.match(r"(Query|Sbjct)\s+(\d+)?\s+(\S+)\s*(\d+)?\s*$", line)) and now:
+            side = m[1] == "Sbjct"
+            first, last = 3 + 2 * side, 4 + 2 * side
+            if m[2] and m[4]:  # a line of gaps has no places
+                now[first] = int(m[2]) if now[first] is None else now[first]
+                now[last] = int(m[4])
+            now[7 + side] += m[3]
+    return [tuple(h) for h in out]
+
+
+# -sorthsps; 0 is the E-value. The key of a hit of the report: query, subject, score, places in the query, places in the subject, letters.
+SORTED = {"0": None, "1": lambda h: -h[2], "2": lambda h: min(h[3:5]), "4": lambda h: min(h[5:7])}
+
+
 def test_one_input(data: bytes) -> None:
     if not bg.installed():
         return
@@ -77,6 +100,30 @@ def test_one_input(data: bytes) -> None:
         if any(bg.starts_with_gap(s, *h[10:12]) for h in table):
             return  # one known bug; fuzz_table.py reports it
         harness.feature("format", number, s.program, s.ungapped, min(len(table), 4))
+        if number == "lines":
+            width = p.pick([60, 10, 100, 1000])
+            report = [*bg.command(s, [], outfmt="0"), "-line_length", str(width)]
+            result = folder.run(*report)
+            want = sorted((h[0], h[1], h[6], *h[2:6], h[10].upper(), h[11].upper()) for h in table)
+            got = sorted((*h[:7], h[7].upper(), h[8].upper()) for h in report_hits(result or ""))
+            if want != got:
+                bg.script(folder, table_command, report)
+                harness.code("print(done.stdout)")
+            harness.check(want == got, f"The text report of {s.program} does not show the alignments of the table", check="format 0: alignments", expected=[h for h in want if h not in got][:3], got=[h for h in got if h not in want][:3], why=WHY)
+            return
+        if number == "order":
+            how = p.pick(list(SORTED))
+            report = [*bg.command(s, [], outfmt="0"), "-sorthsps", how]
+            got = report_hits(folder.run(*report) or "")
+            key = SORTED[how]
+            ok = sorted(h[2] for h in got) == sorted(h[6] for h in table)
+            for a, b in zip(got, got[1:]):
+                ok = ok and (key is None or a[:2] != b[:2] or key(a) <= key(b) + 1e-9)
+            if not ok:
+                bg.script(folder, table_command, report)
+                harness.code("print(done.stdout)")
+            harness.check(ok, f"{s.program} -sorthsps {how} loses a hit or gives the wrong order", check=f"format 0: -sorthsps {how}", expected="the same hits in the new order", got=[h[:7] for h in got][:6], why=WHY)
+            return
         other = bg.command(s, FIELDS if number in ("7", "10") else [], outfmt=number)
         commands = [table_command, other]
         if number == "11":

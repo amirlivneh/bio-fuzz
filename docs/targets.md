@@ -382,10 +382,10 @@ coverage on the dashboard comes from a second build of the same release, which r
 | Target | What it checks |
 | --- | --- |
 | `table` | Every column of the result table of `blastn`, `blastp`, `blastx`, `tblastn` and `tblastx` vs the same value from the aligned sequences |
-| `formats` | XML, JSON, SAM, comma-separated values, the text report and a saved archive vs the table |
-| `same_search` | One search asked in two ways: all queries or one by one, database or FASTA file, threads, strands, the order of the subjects, a part of a sequence |
+| `formats` | XML, JSON, SAM, comma-separated values, the text report with each line length and order, and a saved archive vs the table |
+| `same_search` | One search asked in two ways: all queries or one by one, database or FASTA file, threads, strands, the order of the subjects, a part of a sequence; `psiblast` with one round, with a saved matrix and with a pattern |
 | `filters` | `-perc_identity`, `-qcov_hsp_perc`, `-evalue`, `-max_hsps`, `-max_target_seqs` and `-subject_besthit` vs the search without them |
-| `database` | `makeblastdb`, then `blastdbcmd`: sequences, names, ranges, strands, lists and alias databases vs the input |
+| `database` | `makeblastdb`, then `blastdbcmd`: sequences, names, titles, species, ranges, strands, lists, several volumes and alias databases vs the input |
 
 **hgvs**:
 

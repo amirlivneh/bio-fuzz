@@ -15,7 +15,7 @@ from biofuzz import harness
 
 DNA, PROTEIN = "ACGT", bg.AMINO
 RARE = {DNA: "NRYSWKMBDHV", PROTEIN: "XBZUOJ*"}
-ACTIONS = ["all", "entry", "range", "several", "fasta", "alias"]
+ACTIONS = ["all", "entry", "range", "several", "fasta", "alias", "parts", "join", "taxa", "titles", "volumes"]
 WHY = "A database is the only copy that later searches and extractions use. A changed sequence, name or range is a wrong result without a warning."
 
 
@@ -65,6 +65,45 @@ def test_one_input(data: bytes) -> None:
         elif action == "fasta":
             get = [*base, "-entry", name, "-line_length", width]
             want = [f">{name} {titles[name]}".rstrip(), *[records[name][i:i + width] for i in range(0, len(records[name]), width)]]
+        elif action == "parts":  # a list of names, ranges and strands
+            rows, want = [], []
+            for n in chosen:
+                a = rng.randint(1, len(records[n]))
+                b = rng.randint(a, len(records[n]))
+                back = letters == DNA and rng.random() < 0.5
+                rows.append(f"{n} {a}-{b}" + (" minus" if back else " plus" if letters == DNA else ""))
+                part = records[n][a - 1:b]
+                want.append(bg.reverse_complement(part) if back else part)
+            (folder.path / "names.txt").write_text("\n".join(rows) + "\n")
+            get = [*base, "-entry_batch", "names.txt", "-outfmt", "%s"]
+        elif action == "join":  # two databases under one name
+            other = {f"more{k}": "".join(rng.choice(letters) for _ in range(rng.randint(1, 300))) for k in range(rng.randint(1, 4))}
+            (folder.path / "other.fa").write_text(bg.fasta(other))
+            commands += [["makeblastdb", "-in", "other.fa", "-dbtype", kind, "-parse_seqids", "-blastdb_version", version, "-out", "db2"],
+                         ["blastdb_aliastool", "-dblist", "db db2", "-dbtype", kind, "-out", "joined", "-title", "joined"]]
+            if folder.run(*commands[1]) is None or folder.run(*commands[2]) is None:
+                return
+            get = ["blastdbcmd", "-db", "joined", "-dbtype", kind, "-entry", "all", "-outfmt", "%a %l %s"]
+            want = [f"{n} {len(t)} {t}" for n, t in (*records.items(), *other.items())]
+        elif action == "taxa":  # the species of each sequence
+            taxa = {n: rng.choice([9606, 10090, 562]) for n in records}
+            (folder.path / "names.txt").write_text("".join(f"{n} {t}\n" for n, t in taxa.items()))
+            commands = [[*make, "-taxid_map", "names.txt"]]
+            if folder.run(*commands[0]) is None:
+                return
+            wanted = rng.choice(list(taxa.values()))
+            if version == 5 and p.bool():
+                get, want = [*base, "-taxids", wanted, "-outfmt", "%a %T %s"], [f"{n} {t} {records[n]}" for n, t in taxa.items() if t == wanted]
+            else:
+                get, want = [*base, "-entry", "all", "-outfmt", "%a %T %s"], [f"{n} {t} {records[n]}" for n, t in taxa.items()]
+        elif action == "titles":
+            get = [*base, "-entry", "all", "-outfmt", "%o;%a;%l;%t"]
+            want = [f"{k};{n};{len(t)};{titles[n]}" for k, (n, t) in enumerate(records.items())]
+        elif action == "volumes":  # a small limit of the file size spreads the sequences over several files
+            commands = [[*make, "-max_file_sz", f"{p.pick([1, 2, 5])}KB"]]
+            if folder.run(*commands[0]) is None:
+                return
+            get, want = [*base, "-entry", "all", "-outfmt", "%a %l %s"], [f"{n} {len(t)} {t}" for n, t in records.items()]
         else:
             (folder.path / "names.txt").write_text("\n".join(chosen) + "\n")
             convert = ["blastdb_aliastool", "-seqid_file_in", "names.txt", "-seqid_file_out", "names.bsl"]
