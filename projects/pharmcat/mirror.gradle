@@ -1,0 +1,16 @@
+// Gradle init script: look for libraries in Google's copy of Maven Central first. Maven Central often refuses GitHub's
+// shared runners with "too many requests" (HTTP 429), for longer than a few retries take. See build_jar in install.py.
+def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+
+beforeSettings { settings ->
+  settings.pluginManagement.repositories {
+    maven { url = mirror }
+    gradlePluginPortal()
+  }
+}
+
+allprojects {
+  repositories {
+    maven { url = mirror }
+  }
+}

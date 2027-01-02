@@ -73,6 +73,7 @@ so that the next check skips the run.
 | `deploy` fails with "Artifact could not be deployed ... total size is less than 10GB" | GitHub Pages counts the size before compression. The coverage pages of all projects had 11.2 GB | `dashboard/build.py` removes unneeded markup from the pages and warns above 8.5 GB |
 | `bisect pharmcat` fails with HTTP 429 from Maven Central | The job installed a project that is tested as a release and has no commits to search | `bisect.yml` starts no job for a project with `release_command` |
 | `file-issues` fails with `RemoteDisconnected` or `IncompleteRead` while it lists the issues | GitHub closed the connection during one of many large reads | Reads are tried up to three times, writes are not (`READ_WAITS` in `biofuzz/issues.py`) |
+| A PharmCAT job fails while it installs, with HTTP 429 from Maven Central in every try | Maven Central refuses GitHub's shared runners for longer than the retries take | Gradle and the coverage build read Google's copy of Maven Central (`projects/pharmcat/mirror.gradle`) |
 
 Add a row for each new cause.
 

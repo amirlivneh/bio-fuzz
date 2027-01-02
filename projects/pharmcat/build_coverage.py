@@ -16,12 +16,13 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from install import REPO, run
+from install import REPO, build_jar, run
 
 HERE = Path(__file__).resolve().parent
 BRANCH = "development"
 JACOCO = "0.8.13"
-MAVEN = "https://repo1.maven.org/maven2/org/jacoco"
+# Google's copy of Maven Central, because Maven Central often answers "too many requests" (see mirror.gradle).
+MAVEN = "https://maven-central.storage-download.googleapis.com/maven2/org/jacoco"
 AGENTS = {"jacocoagent.jar": f"{MAVEN}/org.jacoco.agent/{JACOCO}/org.jacoco.agent-{JACOCO}-runtime.jar",
           "jacococli.jar": f"{MAVEN}/org.jacoco.cli/{JACOCO}/org.jacoco.cli-{JACOCO}-nodeps.jar"}
 # The agent reads only PharmCAT's own classes. The libraries in the same jar are neither recorded nor counted.
@@ -44,7 +45,7 @@ def fetch(url: str, out: Path) -> None:
         except OSError as e:
             if not left:
                 raise SystemExit(f"cannot download {url}: {e}") from e
-            time.sleep(20)  # Maven Central sometimes answers "too many requests"
+            time.sleep(20)
 
 
 def main() -> None:
@@ -56,7 +57,7 @@ def main() -> None:
         source = Path(tmp_s) / "PharmCAT"
         run("git", "clone", "-q", "--filter=blob:none", "--no-checkout", REPO, source, tries=3)
         run("git", "checkout", "-q", head(), cwd=source, tries=3)
-        run("./gradlew", "-q", "--no-daemon", "shadowJar", cwd=source, tries=4)
+        build_jar(source)
         shutil.rmtree(out, ignore_errors=True)
         (out / "bin" / "server").mkdir(parents=True)
         (out / "jacoco").mkdir()

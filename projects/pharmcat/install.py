@@ -22,8 +22,20 @@ def run(*command, cwd=None, tries: int = 1) -> str:
         if done.returncode == 0:
             return done.stdout.strip()
         if left:
-            time.sleep(20)  # Maven Central sometimes answers "too many requests"
+            time.sleep(20)
     raise SystemExit(f"{command[0]} failed with code {done.returncode}")
+
+
+def build_jar(source: Path) -> None:
+    """Build the jar with the copy of Maven Central that mirror.gradle names. The second try does without the copy."""
+    gradle = ["./gradlew", "-q", "--no-daemon", "shadowJar"]  # the repository's wrapper names the version of Gradle
+    for options in (["-I", HERE / "mirror.gradle"], []):
+        try:
+            run(*gradle, *options, cwd=source)
+            return
+        except SystemExit:
+            time.sleep(20)
+    run(*gradle, "-I", HERE / "mirror.gradle", cwd=source, tries=2)
 
 
 def main() -> None:
@@ -33,8 +45,7 @@ def main() -> None:
         run("git", "clone", "-q", "--filter=blob:none", "--no-checkout", REPO, source, tries=3)
         run("git", "checkout", "-q", sys.argv[1], cwd=source, tries=3)
         version = run("git", "describe", "--tags", cwd=source)
-        # The repository's own Gradle wrapper names the version of Gradle.
-        run("./gradlew", "-q", "--no-daemon", "shadowJar", cwd=source, tries=4)
+        build_jar(source)
         shutil.rmtree(home, ignore_errors=True)
         (home / "server").mkdir(parents=True)
         jar, = (source / "build" / "libs").glob("*-all.jar")
