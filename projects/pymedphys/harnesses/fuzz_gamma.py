@@ -264,6 +264,11 @@ def promised(p, gen):
         want = (int((plain[done] <= 1).sum()), int(done.sum()))
         exact((counts.passed, counts.analysed), want, "gamma_pass_counts counts other points", "gamma_pass_counts", WHY)
         exact((base.counts.passed, base.counts.analysed), want, "the counts of the result differ from its values", "gamma_pass_counts", WHY)
+        rows = [np.ma.masked_invalid(row) for row in plain] if dims > 1 else [np.ma.masked_invalid(plain), np.ma.masked_invalid(plain)]
+        harness.code(f"print(pymedphys.gamma_pass_counts([np.ma.masked_invalid(row) for row in {'plain' if dims > 1 else '[plain, plain]'}]))")
+        counted = pymedphys.gamma_pass_counts(rows)
+        twice = 1 if dims > 1 else 2
+        exact((counted.passed, counted.analysed), (want[0] * twice, want[1] * twice), "gamma_pass_counts counts other points for a list of masked arrays", "gamma_pass_counts: masked arrays", WHY)
         if want[1]:
             equal(counts.percent_passed, 100 * want[0] / want[1], "percent_passed is wrong", "gamma_pass_counts", WHY)
         k = p.int(0, dims - 1)

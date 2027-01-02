@@ -7,6 +7,8 @@ Checks:
 2. Converting back gives the same points, lengths do not change, and two steps equal the direct conversion.
 """
 
+import tempfile
+
 import numpy as np
 from pmpgen import equal, rng, text
 
@@ -66,7 +68,29 @@ def test_one_input(data: bytes) -> None:
     to_dicom["IEC fixed"][:3, :3], to_dicom["IEC fixed"][:3, 3] = rotation.T, iso
     matrix = np.linalg.inv(to_dicom[target]) @ to_dicom[source]
     options = {"setup": setup} if room else {}
-    got = cs.convert_points(points, source, target, **options)
+    form = p.pick(["array", "array", "array", "unmasked", "file", "masked", "list"])
+    given = points
+    if form == "unmasked":  # a masked array that hides nothing is an ordinary array
+        given = np.ma.array(points, mask=p.pick([np.ma.nomask, False]))
+    elif form == "masked":
+        hidden = np.zeros(points.shape, bool)
+        hidden[p.int(0, len(points) - 1), p.int(0, 2)] = True
+        given = np.ma.array(points, mask=hidden)
+    elif form == "list":
+        given = points.tolist()
+    elif form == "file":
+        with tempfile.TemporaryDirectory() as folder:
+            np.save(f"{folder}/points.npy", points)
+            given = np.load(f"{folder}/points.npy", mmap_mode="r")
+    if form == "masked":
+        harness.code(f"masked = np.ma.array(points, mask={hidden.tolist()})", f"print(cs.convert_points(masked, {source!r}, {target!r}{', setup=setup' if room else ''}))")
+        try:
+            out = cs.convert_points(given, source, target, **options)
+        except (TypeError, ValueError):
+            return  # refused, so no hidden value is used
+        harness.check(np.ma.getmaskarray(out).any(), "convert_points uses a coordinate that the mask hides", check="coordinate systems: masked points", expected="a masked result or an error", got=out, why=WHY)
+        return
+    got = cs.convert_points(given, source, target, **options)
     want = (np.c_[points, np.ones(len(points))] @ matrix.T)[:, :3]
     equal(got, want, "convert_points differs from the rotations of IEC 61217", "coordinate systems: convert_points", WHY, atol=1e-8)
     equal(cs.transform(source, target, **options), matrix, "transform differs from the rotations of IEC 61217", "coordinate systems: transform", WHY, atol=1e-8)

@@ -136,6 +136,14 @@ def structure(rings):
                 ROIContourSequence=[item(ReferencedROINumber=1, ContourSequence=contours)])
 
 
+def as_bytes(organ):
+    """The structure set with the outlines as PS3.5 6.2.2 stores values above 64 kB: bytes of unknown type"""
+    for contour in organ.ROIContourSequence[0].ContourSequence:
+        raw = "\\".join(str(v) for v in contour.ContourData).encode()
+        contour[0x30060050] = pydicom.DataElement(0x30060050, "UN", raw + b" " * (len(raw) % 2))
+    return organ
+
+
 def organ(p, gen):
     parts = scene(p, gen, None, (p.int(1, 4), p.int(4, 8), p.int(4, 8)))
     at, dose = voxels(parts)
@@ -157,6 +165,10 @@ def organ(p, gen):
         return
     ds = build(parts)
     harness.code("from pymedphys._dicom import dose", source(item), source(structure), f"organ = structure({rings})", "print(dose.get_dose_grid_structure_mask('organ', organ, ds).astype(int).tolist())")
+    make = structure
+    if p.int(0, 2) == 0:
+        make = lambda rings: as_bytes(structure(rings))  # noqa: E731
+        harness.code(source(as_bytes), "print(dose.get_dose_grid_structure_mask('organ', as_bytes(organ), ds).astype(int).tolist())")
     want, sure = np.zeros(dose.shape, bool), np.ones(dose.shape, bool)
     for z, ring in rings:
         k = int(np.argmin(np.abs(planes - z)))
@@ -164,9 +176,9 @@ def organ(p, gen):
         points = shapely.points(at[k, :, :, 0], at[k, :, :, 1])
         want[k] = shapely.contains(polygon, points)
         sure[k] = shapely.distance(polygon.exterior, points) > 1e-6
-    got = dose_module.get_dose_grid_structure_mask("organ", structure(rings), ds)
+    got = dose_module.get_dose_grid_structure_mask("organ", make(rings), ds)
     exact(got[sure].tolist(), want[sure].tolist(), "the mask of an organ marks other voxels than those within its outline", "structure mask", WHY)
-    inside = dose_module.find_dose_within_structure("organ", structure(rings), ds)
+    inside = dose_module.find_dose_within_structure("organ", make(rings), ds)
     equal(np.sort(np.asarray(inside, float)), np.sort(dose[got]), "the doses within an organ are not those of its voxels", "doses within a structure", WHY)
     if got.any() and np.allclose(np.diff(np.abs(np.diff(planes))), 0):
         from matplotlib import pyplot as plt
@@ -179,6 +191,61 @@ def organ(p, gen):
         level = float(gen.uniform(0, dose[got].max()))
         if np.abs(dose[got] - level).min() > 1e-9:
             equal(np.interp(level, x, y), 100 * (dose[got] > level).mean(), "the dose-volume histogram gives another volume than the voxels above that dose", "dose-volume histogram", WHY, atol=1e-6)
+
+
+def coded(value, meaning, scheme="DCM", **more):
+    return item(CodeValue=value, CodingSchemeDesignator=scheme, CodeMeaning=meaning, **more)
+
+
+def declare(ds, medium=None, tissue=None, model=None, sensitive=(), scheme=None, effect=None):
+    """What a planning system states about a dose: how it was calculated and what the file shows"""
+    if medium:
+        ds.add_new(0x30040084, "CS", medium)
+    if tissue:
+        ds.TissueHeterogeneityCorrection = tissue
+    if model:
+        one = item()
+        one.add_new(0x3004007F, "LO", model)
+        one.add_new(0x30040082, "CS", "COMMISSIONED")
+        ds.add_new(0x30040080, "SQ", [one])
+    if effect:
+        ds.add_new(0x30040023, "SQ", [coded(*effect)])
+    if sensitive:
+        ds.add_new(0x0008001D, "SQ", [coded(*c) for c in sensitive])
+    if scheme:
+        ds.CodingSchemeIdentificationSequence = [item(CodingSchemeDesignator="99TEST", CodingSchemeUID=scheme, CodingSchemeName="Test")]
+    return ds
+
+
+def read_as(ds, syntax):
+    """The dataset after a file in the given transfer syntax"""
+    ds.file_meta.TransferSyntaxUID = syntax
+    return saved(ds)
+
+
+def declared(p, gen, datasets):
+    """Declarations that all doses share stay on the sum. A dose that declares another one is refused."""
+    about = dict(medium=p.pick([None, "DOSE_TO_WATER", "DOSE_TO_MEDIUM"]), tissue=p.pick([None, "IMAGE", "WATER"]), model=p.pick([None, "AAA 15.6", "Monte Carlo"]))
+    syntax = p.pick([None, "1.2.840.10008.1.2", "1.2.840.10008.1.2.1"])
+    shown = [[], [], []][: len(datasets)] + [[]] * (len(datasets) - 3)
+    if p.bool():
+        about["scheme"] = "1.2.3.99"
+        kinds = [("131390", "No sensitive content"), ("131393", "Identifying Content"), ("A1", "Local finding", "99TEST")]
+        shown = [[p.pick(kinds)] if p.bool() else [] for _ in datasets]
+    odd = p.pick([None, None, "medium", "tissue", "model"])
+    out = []
+    harness.code(source(saved), source(coded), source(declare), source(read_as), imports=["import io"])
+    for k, ds in enumerate(datasets):
+        mine = dict(about, sensitive=shown[k])
+        if odd and k == len(datasets) - 1:
+            mine[odd] = {"medium": "DOSE_TO_WATER" if about["medium"] != "DOSE_TO_WATER" else "DOSE_TO_MEDIUM", "tissue": "ROI_OVERRIDE", "model": "Pencil beam"}[odd]
+        ds = declare(ds, **mine)
+        harness.code(f"declare(doses[{k}], **{mine})")
+        if syntax:
+            ds = read_as(ds, syntax)
+            harness.code(f"doses[{k}] = read_as(doses[{k}], {syntax!r})")
+        out.append(ds)
+    return out, about, shown, odd
 
 
 def total(p, gen):
@@ -194,11 +261,31 @@ def total(p, gen):
         ds.ReferencedRTPlanSequence = [item(ReferencedSOPClassUID=pydicom.uid.RTPlanStorage, ReferencedSOPInstanceUID=f"1.2.3.5.{k + 1}")]
         datasets.append(ds)
         want = want + pixels * scaling
+    stated = p.bool()
     names = ", ".join(["ds"] + [f"ds{k}" for k in range(1, n)])
     harness.code(source(item), f"doses = [{names}]", "for k, one in enumerate(doses, 1):", "    one.SOPInstanceUID = f'1.2.3.4.{k}'",
                  "    one.ReferencedRTPlanSequence = [item(ReferencedSOPClassUID=pydicom.uid.RTPlanStorage, ReferencedSOPInstanceUID=f'1.2.3.5.{k}')]",
-                 "from pymedphys._dicom import dose", "total = dose.sum_doses_in_datasets(doses)", "print((total.pixel_array * float(total.DoseGridScaling)).tolist())")
-    result = saved(dose_module.sum_doses_in_datasets(datasets))
+                 "from pymedphys._dicom import dose")
+    if stated:
+        datasets, about, shown, odd = declared(p, gen, datasets)
+    harness.code("total = dose.sum_doses_in_datasets(doses)", "print((total.pixel_array * float(total.DoseGridScaling)).tolist())")
+    if stated and odd:
+        try:
+            dose_module.sum_doses_in_datasets(datasets)
+        except ValueError:
+            return
+        harness.check(False, "doses that were calculated in different ways are added", check="sum of doses: declarations differ", expected="a ValueError", got="a sum", why=WHY)
+    result = dose_module.sum_doses_in_datasets(datasets)
+    if stated:
+        harness.code("print(total)")
+        element = result.get(0x30040084)
+        exact(element and element.value, about["medium"], "the sum of doses states another medium than the doses", "sum of doses: declarations", WHY)
+        exact(result.get("TissueHeterogeneityCorrection"), about["tissue"], "the sum of doses states another heterogeneity correction than the doses", "sum of doses: declarations", WHY)
+        models = result[0x30040080].value if 0x30040080 in result else []
+        exact([str(m[0x3004007F].value) for m in models], [about["model"]] if about["model"] else [], "the sum of doses states another calculation model than the doses", "sum of doses: declarations", WHY)
+        kept = {str(c.CodeValue) for c in result[0x0008001D].value} if 0x0008001D in result else set()
+        exact(sorted(kept), sorted({c[0] for codes in shown for c in codes} - {"131390"}), "the sum of doses does not list the sensitive content of its doses", "sum of doses: sensitive content", WHY)
+    result = saved(result)
     got = result.pixel_array.reshape(want.shape) * float(result.DoseGridScaling)
     equal(got, want, "the sum of doses differs from the doses added at each voxel", "sum of doses", WHY, atol=max(float(result.DoseGridScaling), 1e-7))
     axes, _ = table(parts)

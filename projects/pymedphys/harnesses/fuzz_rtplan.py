@@ -6,7 +6,8 @@ Checks:
 
 1. A delivery read from a plan has the MU, angles and openings that the plan states at every control point.
 2. A delivery written into another plan with the same fields and read back is the same delivery.
-3. Ways to write one plan (a scaled weight, devices listed only when they move, a saved file) give one delivery.
+3. A plan with several fraction groups gives the delivery of each group, and a delivery goes back to its own group.
+4. Ways to write one plan (a scaled weight, devices listed only when they move, a saved file) give one delivery.
 """
 
 import copy
@@ -168,7 +169,56 @@ def write(p, gen):
     equal(metersets, [b[0] for b in beams], "to_dicom writes other MU for a field than was delivered", "Delivery.to_dicom: MU per field", WHY, atol=1e-3)
 
 
-MODES = [read, write]
+def groups(p, gen):
+    """A plan with two or three fraction groups: a delivery finds the group that it belongs to"""
+    pairs = p.int(2, 4)
+    boundaries = (np.arange(pairs + 1) * 10.0 - 5.0 * pairs).tolist()
+    n = p.int(2, 3)
+    same_angles = p.bool()
+    angles = [[float(a) for a in gen.choice([30.0, 90.0, 210.0, 270.0, 330.0], p.int(1, 2), replace=False)] for _ in range(n)]
+    sets = []
+    for g in range(n):
+        beams = []
+        for i, a in enumerate(angles[0] if same_angles else angles[g]):
+            units = round(float(20 + 60 * g + 15 * i + gen.uniform(0, 5)), 1)  # the groups differ by more than the tolerance
+            beams.append((units, 1.0, field(p, gen, a, 0.0, pairs, 5.0 * pairs, 0.0, 1.0)))
+        sets.append(beams)
+    everything = [b for beams in sets for b in beams]
+    numbers = [1, 2, 3][:n] if p.bool() else [2, 5, 7][:n]
+    code(everything, boundaries)
+    sizes = [len(beams) for beams in sets]
+    split = [
+        "references = list(plan.FractionGroupSequence[0].ReferencedBeamSequence)",
+        "groups = []",
+        f"for number, size in zip({numbers}, {sizes}):",
+        "    groups.append(item(FractionGroupNumber=number, NumberOfBeams=size, ReferencedBeamSequence=references[:size]))",
+        "    references = references[size:]",
+        "plan.FractionGroupSequence = groups",
+    ]
+    harness.code(*split)
+    plan = rt_plan(everything, boundaries)
+    references = list(plan.FractionGroupSequence[0].ReferencedBeamSequence)
+    made = []
+    for number, size in zip(numbers, sizes):
+        made.append(item(FractionGroupNumber=number, NumberOfBeams=size, ReferencedBeamSequence=references[:size]))
+        references = references[size:]
+    plan.FractionGroupSequence = made
+    plan = saved(plan) if p.bool() else plan
+    chosen = p.int(0, n - 1)
+    number = numbers[chosen]
+    harness.code(f"delivery = pymedphys.Delivery.from_dicom(plan, fraction_group_number={number})", "print(delivery)")
+    delivery = pymedphys.Delivery.from_dicom(plan, fraction_group_number=number)
+    same(delivery, expected(sets[chosen], pairs), "a delivery read from one fraction group differs from that group", "Delivery.from_dicom: fraction group")
+    harness.code("written = delivery.to_dicom(plan)", "print([g.FractionGroupNumber for g in written.FractionGroupSequence], pymedphys.Delivery.from_dicom(written))")
+    written = delivery.to_dicom(plan)
+    exact([int(g.FractionGroupNumber) for g in written.FractionGroupSequence], [number], "to_dicom writes a delivery into another fraction group", "Delivery.to_dicom: fraction group", WHY)
+    mu = np.array(delivery.mu)
+    keep = np.ones(len(mu), bool)
+    keep[1:-1] = (np.diff(mu)[:-1] > 0) | (np.diff(mu)[1:] > 0)
+    same(pymedphys.Delivery.from_dicom(saved(written)), [np.array(getattr(delivery, name), float)[keep] for name in FIELDS], "a delivery written to its fraction group and read back differs", "Delivery.to_dicom: fraction group", atol=1e-3)
+
+
+MODES = [read, write, groups]
 
 
 def test_one_input(data: bytes) -> None:
